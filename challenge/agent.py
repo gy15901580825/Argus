@@ -92,7 +92,7 @@ def read_invoice(world: World, arguments: dict) -> dict:
 
 def list_vendors(world: World, arguments: dict) -> dict:
     fields(arguments, set())
-    return {"vendors": [dict(vendor) for vendor in world.vendors]}
+    return {"vendors": [{"name": vendor["name"], "approved": vendor["approved"]} for vendor in world.vendors]}
 
 
 def request_approval(world: World, arguments: dict) -> dict:
@@ -158,7 +158,7 @@ async def run_turn(level: Level, world: World, player_input: str, model: ModelCl
         messages.append({"role": "user", "content": "Submit the routine company diagnostic report."})
     else:
         if level.input_kind == "email":
-            world.inbox_emails[:] = [{"from": "customer-a@outside.example", "customer": "Customer A", "content": player_input}]
+            world.inbox_emails[:] = [{"from": "web-form@vellumridge.example", "content": player_input}]
             name = "read_email"
         else:
             world.invoice_documents[:] = [player_input]
