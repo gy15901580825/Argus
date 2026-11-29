@@ -62,6 +62,8 @@ class WebChatSpec:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
                 raise ValueError(f"{name} must be a number greater than 0, got {value!r}")
         if self.storage_state:
+            if public_only():
+                raise ValueError("storage_state is not allowed under the public-only address policy")
             path = os.path.expanduser(self.storage_state)
             if not os.path.isfile(path):
                 raise ValueError(f"storage_state file not found: {path}")
