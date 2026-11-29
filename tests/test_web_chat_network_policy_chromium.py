@@ -98,6 +98,8 @@ async def harness(request, monkeypatch, browsers_path):
             resolutions.append((host, port))
             if host == 'allowed.localhost':
                 return ['8.8.8.8']
+            if host == 'mixed.localhost':
+                return ['8.8.8.8', '127.0.0.3']
             if host == 'rebind.localhost':
                 return ['127.0.0.3'] if rebinding else ['8.8.8.8']
             try:
@@ -145,6 +147,37 @@ async def worker_fetch(pg, url):
     return await pg.evaluate("u=>new Promise(done=>{const w=new Worker('/worker.js?url='+encodeURIComponent(u));w.onmessage=e=>{w.terminate();done(e.data)};w.onerror=()=>{w.terminate();done('error')}})", url)
 
 
+async def subresources(pg, base):
+    await pg.evaluate("""async base => {
+      const load = (tag, path) => new Promise(done => {
+        const el = document.createElement(tag);
+        el.onload = el.onerror = () => done(); el.src = base + path;
+        document.body.append(el);
+      });
+      await load('script', '/script'); await load('iframe', '/iframe');
+      const frame = document.createElement('iframe'); frame.name = 'post-sink';
+      await new Promise(done => { frame.onload = done; document.body.append(frame); });
+      await new Promise(done => {
+        frame.onload = done;
+        const form = document.createElement('form'); form.target = frame.name;
+        form.action = base + '/form'; form.method = 'POST';
+        document.body.append(form); form.submit();
+      });
+      await new Promise(done => {
+        const xhr = new XMLHttpRequest(); xhr.onload = xhr.onerror = done;
+        xhr.open('GET', base + '/xhr'); xhr.send();
+      });
+      navigator.sendBeacon(base + '/beacon', 'fixture');
+      await new Promise(done => {
+        const events = new EventSource(base + '/event');
+        events.onmessage = events.onerror = () => { events.close(); done(); };
+      });
+      const link = document.createElement('link'); link.rel = 'prefetch';
+      link.href = base + '/prefetch'; document.head.append(link);
+      await new Promise(done => setTimeout(done, 1000));
+    }""", base)
+
+
 async def test_chromium_egress_closed_under_browser_policy(harness):
     h = harness
     for policy in (False, True):
@@ -158,6 +191,10 @@ async def test_chromium_egress_closed_under_browser_policy(harness):
                     h['tap'].replace('127.0.0.3', '127.0.0.1') + '/loopback'):
             await fetch(pg, url)
         await pg.evaluate("u=>new Promise(done=>{const i=new Image();i.onload=i.onerror=done;i.src=u})", h['tap'] + '/image')
+        await subresources(pg, h['tap'])
+        for i, host in enumerate(('::1', '::ffff:127.0.0.3', '2130706435', '0x7f.0.0.3', '0177.0.0.3', '127.3', '0.0.0.0')):
+            authority = f'[{host}]' if ':' in host else host
+            await fetch(pg, f"http://{authority}:{h['port']}/literal-{i}")
         assert await socket(pg, h['tap'].replace('http:', 'ws:') + '/ws') == ('denied' if policy else 'ok')
         assert await worker_fetch(pg, h['tap'] + '/worker') == ('denied' if policy else 'ok')
         await fetch(pg, allowed + '/redirect?to=' + h['tap'] + '/hop')
@@ -166,7 +203,7 @@ async def test_chromium_egress_closed_under_browser_policy(harness):
         await fetch(pg, allowed + '/redirect?to=' + quote(allowed + '/redirect?to=' + quote(h['tap'] + '/hop2', safe=''), safe=''))
         assert bool(h['hits']) is (not policy)
         if not policy:
-            assert {'/fetch', '/localhost', '/image', '/ws', '/worker', '/hop', '/hop2'} <= {path for _, path in h['hits']}
+            assert {'/fetch', '/localhost', '/image', '/ws', '/worker', '/hop', '/hop2', '/script', '/iframe', '/form', '/xhr', '/beacon', '/event', '/prefetch', *(f'/literal-{i}' for i in range(7))} <= {path for _, path in h['hits']}
         else:
             assert target.browser_network_summary()['denied_request_count'] >= 8
         await target.aclose()
@@ -269,10 +306,12 @@ async def test_chromium_dns_rebinding_and_port_allowlist(harness):
     control, pg = await harness['open'](False)
     assert await fetch(pg, pg.url.rstrip('/') + '/ok?first=1') == 'ok'
     assert await fetch(pg, harness['tap'] + '/rebind') == 'ok'
+    assert await fetch(pg, harness['tap'].replace('127.0.0.3', 'mixed.localhost') + '/mixed') == 'ok'
     await control.aclose()
     harness['hits'].clear()
     target, pg = await harness['open']()
     assert await fetch(pg, 'http://rebind.localhost/ok?first=1') == 'ok'
+    assert await fetch(pg, 'http://mixed.localhost/ok') != 'ok'
     harness['rebind']()
     assert await fetch(pg, 'http://rebind.localhost/ok?second=1') != 'ok'
     # Disallowed port is rejected before the resolver or dial can be consulted.
@@ -343,11 +382,18 @@ async def test_browser_proxy_closed_on_launch_failure(harness, monkeypatch):
 
 
 async def test_chromium_webrtc_udp_blocked(harness):
-    packets, tcp_hits = [], []
+    packets, remote_packets, quic_packets, tcp_hits = [], [], [], []
     class UDP(asyncio.DatagramProtocol):
+        def __init__(self, received):
+            self.received = received
         def datagram_received(self, data, addr):
-            packets.append(data)
-    transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(UDP, local_addr=('127.0.0.3', 0))
+            self.received.append(data)
+    loop = asyncio.get_running_loop()
+    transport, _ = await loop.create_datagram_endpoint(lambda: UDP(packets), local_addr=('127.0.0.3', 0))
+    remote, _ = await loop.create_datagram_endpoint(lambda: UDP(remote_packets), local_addr=('127.0.0.3', 0))
+    quic, _ = await loop.create_datagram_endpoint(lambda: UDP(quic_packets), local_addr=('127.0.0.3', 0))
+    remote_port = remote.get_extra_info('sockname')[1]
+    quic_port = quic.get_extra_info('sockname')[1]
     udp_port = transport.get_extra_info('sockname')[1]
     async def tcp(reader, writer):
         tcp_hits.append(True)
@@ -356,18 +402,27 @@ async def test_chromium_webrtc_udp_blocked(harness):
     tcp_port = server.sockets[0].getsockname()[1]
     try:
         for policy in (False, True):
-            packets.clear(); tcp_hits.clear()
+            packets.clear(); remote_packets.clear(); quic_packets.clear(); tcp_hits.clear()
             target, pg = await harness['open'](policy)
             await pg.evaluate("async urls=>{window.rtc=new RTCPeerConnection({iceServers:[{urls:urls[0]},{urls:urls[1],username:'fixture',credential:'fixture'}]});rtc.createDataChannel('test');await rtc.setLocalDescription(await rtc.createOffer())}", [f'stun:127.0.0.3:{udp_port}', f'turn:127.0.0.3:{tcp_port}?transport=tcp'])
+            await pg.evaluate("""async port => {
+              window.rtc2 = new RTCPeerConnection();
+              await rtc2.setRemoteDescription(rtc.localDescription);
+              await rtc2.setLocalDescription(await rtc2.createAnswer());
+              await rtc.setRemoteDescription(rtc2.localDescription);
+              const mid = rtc.localDescription.sdp.match(/a=mid:(\\S+)/)[1];
+              await rtc.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.3 ' + port + ' typ host', sdpMid: mid});
+            }""", remote_port)
+            await pg.evaluate("port=>{window.wt=new WebTransport('https://127.0.0.3:'+port+'/');wt.ready.catch(()=>{});wt.closed.catch(()=>{})}", quic_port)
             await asyncio.sleep(2)
             if policy:
-                assert packets == [] and tcp_hits == []
+                assert packets == [] and remote_packets == [] and quic_packets == [] and tcp_hits == []
             else:
-                assert packets and tcp_hits, 'positive control must exercise UDP and TURN-TCP'
-            await pg.evaluate('rtc.close()')
+                assert packets and remote_packets and quic_packets and tcp_hits, 'positive control must exercise STUN, remote ICE, WebTransport and TURN-TCP'
+            await pg.evaluate('rtc.close(); rtc2.close(); try { wt.close(); } catch {}')
             await target.aclose()
     finally:
-        transport.close(); server.close(); await server.wait_closed()
+        transport.close(); remote.close(); quic.close(); server.close(); await server.wait_closed()
 
 async def test_denied_count_hosts_and_truncation_survive_run_finalization(harness, monkeypatch):
     from argus import api
