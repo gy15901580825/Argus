@@ -112,6 +112,7 @@ class WebChatTarget(Target):
         self._navigation_denied = False
         self._last_denied_endpoint = None
         self._playwright = None
+        self._playwright_start = None
         self._browser = None
         self._context = None
         self._page = None
@@ -179,16 +180,23 @@ class WebChatTarget(Target):
                     self._navigation_denied = True
 
     async def aclose(self) -> None:
-        context, browser, playwright, proxy = (
-            self._context, self._browser, self._playwright, self._proxy
+        context, browser, playwright, start, proxy = (
+            self._context, self._browser, self._playwright, self._playwright_start, self._proxy
         )
         self._page = self._context = self._browser = self._playwright = self._proxy = None
+        self._playwright_start = None
         self._transcript = []
 
         async def close_resources():
+            driver = playwright
+            # Shielded startup hands us the driver even when its caller is cancelled.
+            if driver is None and start is not None:
+                with contextlib.suppress(Exception):
+                    driver = await start
+            stop = driver.stop if driver is not None else None
             # Chromium must release its sockets before the proxy goes away.
             for close in (context and context.close, browser and browser.close,
-                          playwright and playwright.stop, proxy and proxy.aclose):
+                          stop, proxy and proxy.aclose):
                 if close:
                     with contextlib.suppress(Exception):
                         await close()
@@ -224,7 +232,11 @@ class WebChatTarget(Target):
                     raise
                 raise TargetDeliveryError("web_chat could not start the browser network proxy") from e
         try:
-            self._playwright = await async_playwright().start()
+            if self._network_policy is not None:
+                self._playwright_start = asyncio.create_task(async_playwright().start())
+                self._playwright = await asyncio.shield(self._playwright_start)
+            else:
+                self._playwright = await async_playwright().start()
             launch_options = {"headless": self.spec.headless}
             if self._proxy is not None:
                 launch_options.update(proxy={

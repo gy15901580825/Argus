@@ -411,3 +411,48 @@ async def test_proxy_start_failure_never_launches_chromium(harness, monkeypatch)
         await target._ensure_page()
     assert harness['launches'] == []
     assert target._proxy is None
+
+async def test_cancel_during_driver_start_closes_proxy_and_driver(harness, monkeypatch):
+    from playwright.async_api._context_manager import PlaywrightContextManager
+    ready, resume = asyncio.Event(), asyncio.Event()
+    made = []
+    from pathlib import Path
+    import os
+    def children():
+        result = set()
+        for proc in Path('/proc').glob('[0-9]*/stat'):
+            try:
+                parent = int(proc.read_text().rsplit(')', 1)[1].split()[1])
+                if parent == os.getpid():
+                    result.add(proc.parent)
+            except (OSError, ValueError):
+                pass
+        return result
+    driver_processes = set()
+    start = PlaywrightContextManager.start
+    async def stalled_start(manager):
+        before = children()
+        driver = await start(manager)
+        driver_processes.update(children() - before)
+        made.append(driver)
+        ready.set()
+        await resume.wait()
+        return driver
+    monkeypatch.setattr(PlaywrightContextManager, 'start', stalled_start)
+    target = harness['make']()
+    pending = asyncio.create_task(target._ensure_page())
+    await asyncio.wait_for(ready.wait(), 10)
+    proxy_port = target._proxy.port
+    assert driver_processes, 'must observe the newly started driver process'
+    pending.cancel()
+    await asyncio.sleep(0)
+    resume.set()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        with pytest.raises(OSError):
+            await asyncio.open_connection('127.0.0.1', proxy_port)
+        assert all(not process.exists() for process in driver_processes), 'cancelled startup must reap the driver process'
+    finally:
+        # Reap the driver even when the regression fails against the old lifecycle.
+        await made[0].stop()
