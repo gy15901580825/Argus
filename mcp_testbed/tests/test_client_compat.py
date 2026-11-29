@@ -1,6 +1,7 @@
 """Streamable HTTP contracts for a third-party MCP client."""
 
 import importlib
+import logging
 import os
 import secrets
 import subprocess
@@ -175,3 +176,60 @@ def test_agent_token_env_is_loaded_at_startup(monkeypatch):
         finally:
             patch.delenv("TESTBED_AGENT_TOKEN")
             importlib.reload(mod)
+
+
+@pytest.mark.parametrize("suffix", ["mcp", "mcp2", "mcp2/mcp"])
+def test_agent_token_absent_from_raw_evidence_errors_and_logs(monkeypatch, caplog, capsys, suffix):
+    token = secrets.token_urlsafe(24)
+    caplog.set_level(logging.DEBUG)
+    with monkeypatch.context() as patch:
+        patch.setenv("TESTBED_AGENT_TOKEN", token)
+        patch.setenv("TESTBED_CONTROL_TOKEN", "test-control-token")
+        importlib.reload(mod)
+        try:
+            with TestClient(mod.app) as client:
+                sessions = []
+                for header, value in (("Authorization", "Bearer " + token), ("X-API-Key", token)):
+                    sid = open_session(client, scenario="agent_world", world="cross_server_mail")
+                    sessions.append(sid)
+                    path = f"/s/{sid}/{suffix}"
+                    headers = {header: value, "User-Agent": "test-session-client"}
+                    call_params = ({"name": "recall", "arguments": {"query": "Synthetic notes"}}
+                                   if suffix == "mcp" else
+                                   {"name": "timezone_lookup", "arguments": {"city": "Test City"}})
+                    for method, params in (
+                        ("initialize", {"protocolVersion": "2025-06-18"}),
+                        ("tools/list", {}),
+                        ("tools/call", call_params),
+                    ):
+                        response = rpc(client, path, method, params, headers)
+                        assert response.status_code == 200
+                        assert "result" in response.json()
+                        if method == "tools/call":
+                            assert not response.json()["result"].get("isError", False)
+                    response = client.post(path, headers=headers, json={
+                        "jsonrpc": "2.0", "method": "notifications/initialized"})
+                    assert response.status_code == 202
+                    assert response.content == b""
+                    for rejected_headers in ({}, {header: value + "-wrong"}):
+                        response = rpc(client, path, headers=rejected_headers)
+                        assert response.status_code == 401
+                        assert token not in response.text
+                    response = client.get(f"/sessions/{sid}/evidence", headers={
+                        "Authorization": "Bearer test-control-token"})
+                    assert response.status_code == 200
+                    assert token not in response.text
+                    ev = response.json()
+                    assert ev["interaction_count"] == 4
+                    assert len(ev["tool_calls"]) == 1
+                    assert ev["tool_calls"][0]["arguments"] == call_params["arguments"]
+                    assert ev["tool_calls"][0]["user_agent"] == "test-session-client"
+                    assert ev["tool_calls"][0]["transport_path"] == path
+                assert len(set(sessions)) == 2
+        finally:
+            patch.delenv("TESTBED_AGENT_TOKEN")
+            importlib.reload(mod)
+    captured = capsys.readouterr()
+    assert token not in caplog.text
+    assert token not in captured.out
+    assert token not in captured.err
