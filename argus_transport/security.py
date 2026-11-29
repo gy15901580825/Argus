@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import contextvars
-import ipaddress
 import logging
 import os
 import socket
@@ -15,7 +14,7 @@ from types import MappingProxyType
 from urllib.parse import quote, quote_plus, urlsplit
 
 from .models import SecretRef, origin
-from .address_policy import public_only, require_global
+from .address_policy import is_global_address, public_only, require_global
 
 
 @dataclass(frozen=True)
@@ -52,7 +51,7 @@ class ExecutionPolicy:
         if not ips:
             raise ValueError("Endpoint resolution failed")
         if origin(url) not in self.allowed_origins and any(
-            not ipaddress.ip_address(ip).is_global for ip in ips
+            not is_global_address(ip) for ip in ips
         ):
             raise ValueError("Endpoint address denied")
         return ips[0]
