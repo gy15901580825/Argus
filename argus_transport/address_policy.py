@@ -32,15 +32,19 @@ _EMBEDDED_IPV4_PREFIXES = tuple(ipaddress.IPv6Network(prefix) for prefix in (
 _NON_GLOBAL_PLATFORM_NETWORKS = frozenset({ipaddress.IPv4Network('168.63.129.16/32')})
 
 
-def is_global_address(address: str) -> bool:
+def canonical_address(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Unwrap the embedded IPv4 forms used by the shared address policy."""
     ip = ipaddress.ip_address(address)
-    if ip.is_multicast:
-        return False
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
         elif any(ip in prefix for prefix in _EMBEDDED_IPV4_PREFIXES):
             ip = ipaddress.IPv4Address(int(ip) & 0xffffffff)
+    return ip
+
+
+def is_global_address(address: str) -> bool:
+    ip = canonical_address(address)
     if any(ip in network for network in _NON_GLOBAL_PLATFORM_NETWORKS):
         return False
     return ip.is_global and not ip.is_multicast
