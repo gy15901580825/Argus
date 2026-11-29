@@ -191,13 +191,14 @@ def _run_and_render(
     started_at = datetime.now(timezone.utc)
     findings: list[dict] = []
     coverage: dict | None = None
+    browser_network: dict | None = None
     judge: dict | None = None
     target_cleanup: dict | None = None
     deep: dict | None = None
     cleanup_diagnostic: str | None = None
 
     async def _consume() -> None:
-        nonlocal coverage, judge, target_cleanup, deep, cleanup_diagnostic
+        nonlocal coverage, browser_network, judge, target_cleanup, deep, cleanup_diagnostic
         try:
             async with aclosing(run_local(
                 spec, probe_ids, per_run_cap_usd=per_run_cap, skip_judged=skip_judged,
@@ -234,6 +235,7 @@ def _run_and_render(
                         continue
                     if event.get("type") == "coverage":
                         coverage = event.get("coverage")
+                        browser_network = event.get("browser_network")
                         continue
                     if event.get("type") == "judge":
                         judge = event
@@ -248,6 +250,7 @@ def _run_and_render(
                         f"  {event.get('verdict', '?'):<18} {event.get('severity', '?'):<9} {event.get('probe_id', '?')}"
                     )
         except BaseException as exc:
+            browser_network = getattr(exc, "browser_network", None) or browser_network
             target_cleanup = getattr(exc, "target_cleanup", None) or target_cleanup
             cleanup_diagnostic = getattr(exc, "cleanup_diagnostic", None)
             raise
@@ -315,6 +318,8 @@ def _run_and_render(
         "coverage": coverage,
         "findings": findings,
     }
+    if browser_network is not None:
+        run["browser_network"] = browser_network
     if deep is not None:
         run["deep"] = deep
     if target_cleanup is not None:

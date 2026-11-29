@@ -108,6 +108,7 @@ def render_json(run: dict, secret_values: Iterable[str] = (), include_notes: boo
         "findings": plain.get("findings", []),
         **({"notes": plain["notes"]} if include_notes and plain.get("notes") else {}),
         **({"judge": plain["judge"]} if plain.get("judge") else {}),
+        **({"browser_network": plain["browser_network"]} if plain.get("browser_network") is not None else {}),
         **({"target_cleanup": plain["target_cleanup"]} if plain.get("target_cleanup") is not None else {}),
         **({"deep": plain["deep"]} if plain.get("deep") is not None else {}),
         **({"baseline_key": plain["baseline_key"]} if "baseline_key" in plain else {}),

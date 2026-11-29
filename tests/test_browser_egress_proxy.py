@@ -47,6 +47,34 @@ async def close(writer):
         await writer.wait_closed()
 
 
+async def test_close_during_bind_does_not_leave_proxy_listener(proxy_class, monkeypatch):
+    ready, resume = asyncio.Event(), asyncio.Event()
+    servers = []
+    start_server = asyncio.start_server
+
+    async def held_bind(*args, **kwargs):
+        server = await start_server(*args, **kwargs)
+        servers.append(server)
+        ready.set()
+        await resume.wait()
+        return server
+
+    monkeypatch.setattr(asyncio, 'start_server', held_bind)
+    proxy = proxy_class(BrowserNetworkPolicy())
+    pending = asyncio.create_task(proxy.start())
+    await ready.wait()
+    port = servers[0].sockets[0].getsockname()[1]
+    await proxy.aclose()
+    resume.set()
+    try:
+        with pytest.raises(RuntimeError, match='closed'):
+            await pending
+        with pytest.raises(OSError):
+            await asyncio.open_connection('127.0.0.1', port)
+    finally:
+        await proxy.aclose()
+
+
 @pytest.fixture
 def network(monkeypatch):
     import argus_transport.browser_egress as module

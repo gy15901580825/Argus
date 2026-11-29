@@ -371,6 +371,62 @@ playwright install chromium
 | `settle_ms` | `2000` | How long the reply text must stay unchanged before Argus treats it as finished. |
 | `timeout_s` | `120` | Time allowed for one turn, from sending the prompt to the finished reply. The first turn of a conversation also loads the page within this time. |
 
+### Hosted mode under public_only
+
+With `ARGUS_TARGET_ADDRESS_POLICY=public_only`, web_chat is refused unless the
+hosting process supplies a browser network policy through its execution policy
+factory. The factory receives the `WebChatSpec` for this target. For example:
+
+```python
+from argus.server import create_app
+from argus.targets.web_chat import WebChatSpec
+from argus_transport import BrowserNetworkPolicy, ExecutionPolicy
+
+
+def policy_for_run(context, spec):
+    if isinstance(spec, WebChatSpec):
+        return ExecutionPolicy(browser_network=BrowserNetworkPolicy())
+    return policy_for_transport(context, spec)  # Your existing transport policy.
+
+
+app = create_app(execution_policy_factory=policy_for_run)
+```
+
+The browser uses the engine-owned authenticated egress proxy. Every connection is
+checked against the resolved IP, including redirects, subresources, workers and
+WebSockets. All DNS resolution happens in the proxy. Ports default to 80 and 443;
+`BrowserNetworkPolicy(allowed_ports=(80, 443), deny_networks=("203.0.113.0/24",))`
+shows the operator configuration shape. Address denials only narrow public_only;
+the policy cannot permit private addresses. The target spec cannot set this policy.
+Service workers and downloads are disabled, and `storage_state` remains refused.
+Without public_only, web_chat retains its usual behavior and does not consult the
+policy factory.
+
+The engine launches Chromium with `--no-sandbox`. The hosting process must isolate
+the whole engine process with a non-root user, a seccomp or user-namespace profile,
+and OS or pod-level egress denial for private, link-local and platform addresses
+in addition to the engine proxy. Keep hosted web_chat refused until these controls
+are in place. A compromised renderer can bypass browser proxy settings. Use a
+resolver that does not expose internal DNS zones if internal name existence is
+sensitive. Playwright
+protocol debugging (`DEBUG=pw:protocol` or similar) prints the proxy credential
+and must not be enabled in hosted runs.
+
+A denied navigation raises `target address not allowed by the address policy`.
+Denied subresources fail inside the page and do not fail the turn. For policy-backed
+runs, run.json and the SSE coverage event include `browser_network` with
+`denied_request_count`, `capacity_dropped_connection_count`, `denied_hosts` and
+`denied_hosts_truncated`. An aborted SSE run includes it in the error event. The host list retains at most 100 distinct
+names, sorted, and never contains credentials, ports, paths or query strings.
+The count includes every denial, including repeated and unretained hosts. The
+policy and proxy credential are never included in run output.
+
+web_chat allows at most 256 concurrent proxy connections per browser launch.
+Connections dropped at that limit increment `capacity_dropped_connection_count`;
+they are capacity failures, so they do not increment the policy-denial count.
+Slow requests, WebSockets and idle HTTPS tunnels hold slots until a peer closes
+them or the browser closes. This cap does not limit the cumulative request count.
+
 **How Argus decides a reply is finished.** Before it sends a prompt, Argus counts the elements that match `response_selector`. The reply is the text of every matching element that appears after the send, joined with newlines. Argus reads it as finished when all of these hold:
 
 - at least one new element appeared, and its text is not empty;

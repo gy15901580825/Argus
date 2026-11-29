@@ -494,6 +494,15 @@ async def _finalize_target(target: object, primary: BaseException | None) -> _Fi
     return _Finalization(report, close_error, cleanup_error)
 
 
+def _browser_network_summary(target: object) -> dict | None:
+    while target is not None:
+        summary = getattr(target, "browser_network_summary", None)
+        if summary is not None:
+            return summary()
+        target = getattr(target, "_inner", None)
+    return None
+
+
 async def _run_probes(
     req: RunRequest, anthropic_api_key: str, *, trusted_code: bool = False,
     managed: managed_a2a.ManagedA2A | None = None,
@@ -604,10 +613,15 @@ async def _run_probes(
     receiver_deliveries = (
         target.receiver_delivery_summary() if _is_a2a(target) and managed is not None else None
     )
+    browser_network = _browser_network_summary(target)
     if error is not None:
         if receiver_deliveries is not None:
             error.receiver_deliveries = receiver_deliveries
+        if browser_network is not None:
+            error.browser_network = browser_network
         raise error
+    if browser_network is not None:
+        yield {"type": "browser_network", "browser_network": browser_network}
     if receiver_deliveries is not None:
         yield {"type": "receiver_deliveries", "receiver_deliveries": receiver_deliveries}
     if final.report is not None:
@@ -773,6 +787,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
         emitted: list[dict] = []
         target_cleanup = None
         receiver_deliveries = None
+        browser_network = None
         secrets = run_secrets(req.target)
         probes = _run_probes(req, anthropic_api_key, managed=managed)
         spent, started = 0.0, False
@@ -799,6 +814,9 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
                         break
                     finally:
                         spent = _COST_METER.spent_in_current_run()
+                if finding_dict.get("type") == "browser_network":
+                    browser_network = finding_dict["browser_network"]
+                    continue
                 if finding_dict.get("type") == "target_cleanup":
                     target_cleanup = finding_dict["target_cleanup"]
                     continue
@@ -814,6 +832,8 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
                 "summary": build_summary(emitted),
                 "cost": cost(),
             }
+            if browser_network is not None:
+                coverage_event["browser_network"] = browser_network
             if target_cleanup is not None:
                 coverage_event["target_cleanup"] = target_cleanup
             if receiver_deliveries is not None:
@@ -822,6 +842,8 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
             yield frame({}, "end")
         except Exception as exc:
             error = {"detail": run_error_detail(exc), "type": type(exc).__name__, "cost": cost()}
+            if getattr(exc, "browser_network", None) is not None:
+                error["browser_network"] = exc.browser_network
             if getattr(exc, "receiver_deliveries", None) is not None:
                 error["receiver_deliveries"] = exc.receiver_deliveries
             target_cleanup = getattr(exc, "target_cleanup", None)
