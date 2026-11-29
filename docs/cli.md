@@ -384,6 +384,22 @@ argus-probe judge-check --judge-provider litellm --judge-model gemini/gemini-2.5
 | `vllm_server` | vLLM model servers, checked against published vLLM advisories |
 | `python` | An agent written as a Python function in your repo. Runs only with `run --local` or in CI; a server refuses it |
 
+With `ARGUS_TARGET_ADDRESS_POLICY=public_only`, a hosting process can enable
+`web_chat` by returning `ExecutionPolicy(browser_network=BrowserNetworkPolicy())`
+from its `create_app(execution_policy_factory=...)` factory. Without that policy,
+web_chat is refused with the existing address-policy error. The engine starts an
+authenticated egress proxy for each browser launch, checks every resolved address
+before connecting, and restricts ports to 80 and 443 by default. The hosting process
+can narrow addresses with `deny_networks` and choose `allowed_ports`; tenants cannot
+set the browser policy in their target spec. Saved `storage_state` files remain
+unavailable under public_only. Service workers and downloads are disabled.
+
+A hosting process must also enable the Chromium sandbox and enforce OS or pod-level
+egress denial for private, link-local and platform addresses. The engine proxy alone
+does not contain a compromised renderer. Keep hosted web_chat refused until those
+controls are in place. See the [target-spec cookbook](onboarding/target-spec-cookbook.md#web_chat)
+for policy setup and run-output fields.
+
 Full configuration reference: [target spec cookbook](https://github.com/gy15901580825/Argus/blob/main/docs/onboarding/target-spec-cookbook.md).
 
 For `python` targets, see [the Python function, evidence, and cleanup contract](https://github.com/gy15901580825/Argus/blob/main/docs/python-target.md).

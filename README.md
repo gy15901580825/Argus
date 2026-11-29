@@ -52,6 +52,16 @@ argus-probe quickstart
 
 ---
 
+## Hosted browser runs
+
+Under `ARGUS_TARGET_ADDRESS_POLICY=public_only`, web_chat requires a
+`BrowserNetworkPolicy` supplied by the hosting process. Its browser connections
+use the engine's authenticated egress proxy, with ports 80 and 443 allowed by
+default. The hosting process must also enable the Chromium sandbox and enforce
+OS or pod-level egress denial for private, link-local and platform addresses.
+Keep hosted web_chat refused until those controls are in place. See the
+[hosted mode setup](docs/onboarding/target-spec-cookbook.md#hosted-mode-under-public_only).
+
 ## Motivation
 
 Many LLM evals score single prompt-response pairs. **That's not what

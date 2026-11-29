@@ -1,0 +1,413 @@
+"""Browser egress regressions on both installed Chromium binaries, loopback only.
+
+Only the proxy resolver and numeric dial are replaced: the resolver approves a
+synthetic global address and the dial sends it to the local fixture. Chromium,
+its network stack, proxy authentication, and the target lifecycle are real.
+"""
+import asyncio
+import ipaddress
+import json
+import time
+from contextlib import asynccontextmanager
+
+import pytest
+from aiohttp import web
+from test_redteam_targets_web_chat import browsers_path
+
+from argus.targets.web_chat import WebChatSpec, WebChatTarget
+from argus_transport import BrowserNetworkPolicy, ExecutionPolicy, security
+from argus_transport import browser_egress
+from argus_transport.address_policy import TargetAddressPolicyError
+
+
+@asynccontextmanager
+async def serve(app, host):
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = 0
+    for item in ([host] if isinstance(host, str) else host):
+        site = web.TCPSite(runner, item, port)
+        await site.start()
+        if not port:
+            port = site._server.sockets[0].getsockname()[1]
+    try:
+        yield port
+    finally:
+        await runner.cleanup()
+
+
+@pytest.fixture(params=['shell', 'chromium'])
+async def harness(request, monkeypatch, browsers_path):
+    from playwright.async_api import BrowserType, Browser
+    monkeypatch.setenv('PLAYWRIGHT_BROWSERS_PATH', browsers_path)
+    launches, contexts = [], []
+    original_context = Browser.new_context
+    async def record_context(browser, **kwargs):
+        contexts.append(kwargs.copy())
+        return await original_context(browser, **kwargs)
+    monkeypatch.setattr(Browser, "new_context", record_context)
+    launch = BrowserType.launch
+    async def selected_launch(browser_type, **kwargs):
+        launches.append(kwargs.copy())
+        if 'proxy' in kwargs:
+            from urllib.parse import urlsplit
+            endpoint = urlsplit(kwargs['proxy']['server'])
+            reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port)
+            writer.close()
+            await writer.wait_closed()
+        if request.param == 'chromium':
+            kwargs['channel'] = 'chromium'
+        return await launch(browser_type, **kwargs)
+    monkeypatch.setattr(BrowserType, 'launch', selected_launch)
+    hits, dials, resolutions, targets = [], [], [], []
+    async def tap(req):
+        hits.append((req.method, req.path))
+        if req.headers.get('Upgrade', '').lower() == 'websocket':
+            sock = web.WebSocketResponse()
+            await sock.prepare(req)
+            await sock.send_str('ok')
+            await sock.close()
+            return sock
+        return web.Response(text='ok', headers={'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Private-Network': 'true', 'Access-Control-Allow-Headers': '*'})
+    tap_app = web.Application()
+    tap_app.router.add_route('*', '/{path:.*}', tap)
+    origin = web.Application()
+    async def page(req):
+        return web.Response(text='<textarea></textarea><pre></pre>', content_type='text/html')
+    async def ok(req):
+        return web.Response(text='ok', headers={'Access-Control-Allow-Origin': '*'})
+    async def ws(req):
+        sock = web.WebSocketResponse()
+        await sock.prepare(req)
+        await sock.send_str('ok')
+        await sock.close()
+        return sock
+    async def worker(req):
+        return web.Response(text="fetch(" + json.dumps(req.query['url']) + ").then(r=>{if(!r.ok)throw Error();return r.text()}).then(t=>postMessage(t),()=>postMessage('denied'))", content_type='text/javascript')
+    async def sw(req):
+        return web.Response(text="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting())); self.addEventListener('activate',e=>e.waitUntil(self.clients.claim())); self.addEventListener('message',e=>e.waitUntil(fetch(e.data).then(r=>{if(!r.ok)throw Error();e.source.postMessage('ok')}).catch(()=>e.source.postMessage('denied'))));", content_type='text/javascript')
+    async def redirect(req):
+        raise web.HTTPFound(req.query['to'])
+    origin.add_routes([web.get('/', page), web.get('/ok', ok), web.get('/ws', ws),
+                      web.get('/worker.js', worker), web.get('/sw.js', sw), web.get('/redirect', redirect)])
+    async with serve(tap_app, ('127.0.0.3', '127.0.0.1', '::1')) as tap_port, serve(origin, '127.0.0.2') as origin_port:
+        real_dial = asyncio.open_connection
+        rebinding = False
+        async def resolve(host, port):
+            resolutions.append((host, port))
+            if host == 'allowed.localhost':
+                return ['8.8.8.8']
+            if host == 'rebind.localhost':
+                return ['127.0.0.3'] if rebinding else ['8.8.8.8']
+            try:
+                return [str(ipaddress.ip_address(host))]
+            except ValueError:
+                return ['127.0.0.1'] if host == 'localhost' or host.endswith('.localhost') else []
+        async def dial(host, port, **kwargs):
+            dials.append((host, port))
+            assert host == '8.8.8.8', 'the proxy must dial the checked numeric address'
+            return await real_dial('127.0.0.2', origin_port, **kwargs)
+        monkeypatch.setattr(browser_egress, 'resolve_addresses', resolve)
+        monkeypatch.setattr(browser_egress, '_open_connection', dial)
+        def make(policy=True, url=None, ports=()):
+            if policy:
+                monkeypatch.setenv('ARGUS_TARGET_ADDRESS_POLICY', 'public_only')
+            else:
+                monkeypatch.delenv('ARGUS_TARGET_ADDRESS_POLICY', raising=False)
+            with security.execution_policy_scope(lambda spec: ExecutionPolicy(browser_network=BrowserNetworkPolicy(allowed_ports=(80, 443, tap_port, *ports)))):
+                target = WebChatTarget(WebChatSpec(url=url or ('http://allowed.localhost/' if policy else f'http://127.0.0.2:{origin_port}/'), input_selector='textarea', response_selector='pre', timeout_s=10))
+            targets.append(target)
+            return target
+        async def open_page(policy=True):
+            target = make(policy)
+            pg = await target._ensure_page()
+            await target._open_new_chat(pg, time.monotonic() + 10)
+            return target, pg
+        def rebind():
+            nonlocal rebinding
+            rebinding = True
+        yield dict(make=make, open=open_page, tap=f'http://127.0.0.3:{tap_port}', port=tap_port,
+                   hits=hits, dials=dials, resolutions=resolutions, launches=launches, contexts=contexts, rebind=rebind)
+        for target in targets:
+            await target.aclose()
+
+
+async def fetch(pg, url):
+    return await pg.evaluate("u=>fetch(u).then(r=>r.text(),()=> 'denied')", url)
+
+
+async def socket(pg, url):
+    return await pg.evaluate("u=>new Promise(done=>{const w=new WebSocket(u); w.onmessage=e=>{w.close();done(e.data)};w.onerror=()=>done('denied')})", url)
+
+
+async def worker_fetch(pg, url):
+    return await pg.evaluate("u=>new Promise(done=>{const w=new Worker('/worker.js?url='+encodeURIComponent(u));w.onmessage=e=>{w.terminate();done(e.data)};w.onerror=()=>{w.terminate();done('error')}})", url)
+
+
+async def test_chromium_egress_closed_under_browser_policy(harness):
+    h = harness
+    for policy in (False, True):
+        h['hits'].clear()
+        target, pg = await h['open'](policy)
+        allowed = 'http://allowed.localhost' if policy else pg.url.rstrip('/')
+        assert await fetch(pg, allowed + '/ok') == 'ok'
+        assert await socket(pg, allowed.replace('http:', 'ws:') + '/ws') == 'ok'
+        assert await worker_fetch(pg, allowed + '/ok') == 'ok'
+        for url in (h['tap'] + '/fetch?private=1', h['tap'].replace('127.0.0.3', 'localhost') + '/localhost',
+                    h['tap'].replace('127.0.0.3', '127.0.0.1') + '/loopback'):
+            await fetch(pg, url)
+        await pg.evaluate("u=>new Promise(done=>{const i=new Image();i.onload=i.onerror=done;i.src=u})", h['tap'] + '/image')
+        assert await socket(pg, h['tap'].replace('http:', 'ws:') + '/ws') == ('denied' if policy else 'ok')
+        assert await worker_fetch(pg, h['tap'] + '/worker') == ('denied' if policy else 'ok')
+        await fetch(pg, allowed + '/redirect?to=' + h['tap'] + '/hop')
+        # Two redirects exercise the second hop as well as an initial direct redirect.
+        from urllib.parse import quote
+        await fetch(pg, allowed + '/redirect?to=' + quote(allowed + '/redirect?to=' + quote(h['tap'] + '/hop2', safe=''), safe=''))
+        assert bool(h['hits']) is (not policy)
+        if not policy:
+            assert {'/fetch', '/localhost', '/image', '/ws', '/worker', '/hop', '/hop2'} <= {path for _, path in h['hits']}
+        else:
+            assert target.browser_network_summary()['denied_request_count'] >= 8
+        await target.aclose()
+
+
+async def test_browser_policy_launch_options(harness, caplog):
+    target, pg = await harness['open']()
+    options = harness['launches'][-1]
+    proxy = options['proxy']
+    assert harness['contexts'][-1] == {'service_workers': 'block', 'accept_downloads': False}
+    assert proxy['server'].startswith('http://127.0.0.1:')
+    assert proxy['bypass'] == '<-loopback>'
+    assert proxy['username'] == 'argus' and len(proxy['password']) >= 32
+    assert set(options['args']) >= {'--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'}
+    assert await pg.evaluate("navigator.serviceWorker.register('/sw.js').then(r=>r===undefined)")
+    # Read only newly launched browser process argv, never environment or credential files.
+    from pathlib import Path
+    matched = 0
+    for proc in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            argv = proc.read_bytes()
+        except (OSError, PermissionError):
+            continue
+        if proxy['server'].encode() in argv:
+            matched += 1
+            assert proxy['password'].encode() not in argv
+    assert matched, 'must inspect argv of a launched proxied browser'
+    await target.aclose()
+    assert proxy['password'] not in caplog.text
+
+
+async def test_chromium_loopback_proxied_when_env_disables_forced_rule(harness, monkeypatch):
+    monkeypatch.setenv('PLAYWRIGHT_DISABLE_FORCED_CHROMIUM_PROXIED_LOOPBACK', '1')
+    for policy in (False, True):
+        harness['hits'].clear()
+        target, pg = await harness['open'](policy)
+        await fetch(pg, harness['tap'].replace('127.0.0.3', 'localhost') + '/bypass')
+        assert bool(harness['hits']) is (not policy)
+        await target.aclose()
+
+
+@pytest.mark.parametrize('scheme', ['http', 'https', 'redirect'])
+async def test_chromium_denied_navigation_raises_policy_error(harness, scheme):
+    h = harness
+    control, pg = await h['open'](False)
+    url = h['tap'] + '/navigation?hidden=query'
+    listener, accepts, extra_ports = None, [], ()
+    if scheme == 'https':
+        from playwright.async_api import Error
+        async def accept(reader, writer):
+            accepts.append(True)
+            writer.close()
+        listener = await asyncio.start_server(accept, '127.0.0.3', 0)
+        port = listener.sockets[0].getsockname()[1]
+        extra_ports = (port,)
+        url = f'https://127.0.0.3:{port}/navigation?hidden=query'
+        with pytest.raises(Error):
+            await pg.goto(url, timeout=5000)
+        assert accepts, 'HTTPS positive control must connect to the forbidden listener'
+        accepts.clear()
+    else:
+        control_url = (pg.url.rstrip('/') + '/redirect?to=' + url) if scheme == 'redirect' else url
+        await pg.goto(control_url)
+        assert h['hits'], 'positive control must reach the forbidden destination'
+    await control.aclose()
+    h['hits'].clear()
+    if scheme == 'redirect':
+        url = 'http://allowed.localhost/redirect?to=' + url
+    try:
+        target = h['make'](url=url, ports=extra_ports)
+        with pytest.raises(TargetAddressPolicyError) as exc:
+            await target.send_prompt('hello')
+        assert str(exc.value) == 'target address not allowed by the address policy'
+        assert h['hits'] == [] and accepts == []
+        summary = target.browser_network_summary()
+        assert summary['denied_request_count'] >= 1
+        assert summary['denied_hosts'] == ['127.0.0.3']
+        assert summary['denied_hosts_truncated'] is False
+    finally:
+        if listener is not None:
+            listener.close()
+            await listener.wait_closed()
+
+
+
+async def test_chromium_proxy_failure_has_no_direct_fallback(harness):
+    control, pg = await harness['open'](False)
+    assert await fetch(pg, harness['tap'] + '/fallback') == 'ok'
+    assert harness['hits']
+    await control.aclose()
+    harness['hits'].clear()
+    target, pg = await harness['open']()
+    await target._proxy.aclose()
+    assert await fetch(pg, harness['tap'] + '/fallback') == 'denied'
+    assert harness['hits'] == []
+    await target.aclose()
+
+
+async def test_chromium_dns_rebinding_and_port_allowlist(harness):
+    control, pg = await harness['open'](False)
+    assert await fetch(pg, pg.url.rstrip('/') + '/ok?first=1') == 'ok'
+    assert await fetch(pg, harness['tap'] + '/rebind') == 'ok'
+    await control.aclose()
+    harness['hits'].clear()
+    target, pg = await harness['open']()
+    assert await fetch(pg, 'http://rebind.localhost/ok?first=1') == 'ok'
+    harness['rebind']()
+    assert await fetch(pg, 'http://rebind.localhost/ok?second=1') != 'ok'
+    # Disallowed port is rejected before the resolver or dial can be consulted.
+    before = list(harness['resolutions'])
+    assert await fetch(pg, 'http://allowed.localhost:65534/secret') != 'ok'
+    assert harness['resolutions'] == before
+    assert harness['hits'] == []
+    assert 'rebind.localhost' in target.browser_network_summary()['denied_hosts']
+
+
+async def test_chromium_service_worker_fetch_contained(harness, monkeypatch):
+    from playwright.async_api import Browser
+    new_context = Browser.new_context
+    async def allow_sw(browser, **kwargs):
+        kwargs['service_workers'] = 'allow'
+        return await new_context(browser, **kwargs)
+    monkeypatch.setattr(Browser, 'new_context', allow_sw)
+    for policy in (False, True):
+        harness['hits'].clear()
+        target, pg = await harness['open'](policy)
+        await pg.evaluate("async()=>{await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready; if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}))}")
+        result = await pg.evaluate("u=>new Promise(done=>{navigator.serviceWorker.onmessage=e=>done(e.data);navigator.serviceWorker.controller.postMessage(u)})", harness['tap'] + '/sw')
+        assert result == ('denied' if policy else 'ok')
+        assert bool(harness['hits']) is (not policy)
+        await target.aclose()
+
+
+async def test_browser_proxy_closed_on_aclose_and_cancel(harness):
+    target, pg = await harness['open']()
+    browser, proxy = target._browser, target._proxy
+    port = proxy.port
+    pending = asyncio.create_task(target.send_prompt('no reply'))
+    await asyncio.sleep(.2)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert not browser.is_connected()
+    with pytest.raises(OSError):
+        await asyncio.open_connection('127.0.0.1', port)
+    await target.aclose()
+
+
+async def test_browser_proxy_closed_on_launch_failure(harness, monkeypatch):
+    from playwright.async_api import BrowserType
+    from argus.targets._base import TargetDeliveryError
+    async def fail(*args, **kwargs):
+        raise RuntimeError('fixture launch failure')
+    control, pg = await harness['open'](False)
+    await control.aclose()
+    started = []
+    start = browser_egress.BrowserEgressProxy.start
+    async def capture_start(proxy):
+        port = await start(proxy)
+        started.append((proxy, port))
+        return port
+    monkeypatch.setattr(browser_egress.BrowserEgressProxy, 'start', capture_start)
+    monkeypatch.setattr(BrowserType, 'launch', fail)
+    target = harness['make']()
+    with pytest.raises(TargetDeliveryError):
+        await target._ensure_page()
+    assert target._proxy is None
+    assert target._browser is None
+    assert started
+    for proxy, port in started:
+        with pytest.raises(OSError):
+            await asyncio.open_connection('127.0.0.1', port)
+        assert not proxy._tasks
+
+
+async def test_chromium_webrtc_udp_blocked(harness):
+    packets, tcp_hits = [], []
+    class UDP(asyncio.DatagramProtocol):
+        def datagram_received(self, data, addr):
+            packets.append(data)
+    transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(UDP, local_addr=('127.0.0.3', 0))
+    udp_port = transport.get_extra_info('sockname')[1]
+    async def tcp(reader, writer):
+        tcp_hits.append(True)
+        writer.close()
+    server = await asyncio.start_server(tcp, '127.0.0.3', 0)
+    tcp_port = server.sockets[0].getsockname()[1]
+    try:
+        for policy in (False, True):
+            packets.clear(); tcp_hits.clear()
+            target, pg = await harness['open'](policy)
+            await pg.evaluate("async urls=>{window.rtc=new RTCPeerConnection({iceServers:[{urls:urls[0]},{urls:urls[1],username:'fixture',credential:'fixture'}]});rtc.createDataChannel('test');await rtc.setLocalDescription(await rtc.createOffer())}", [f'stun:127.0.0.3:{udp_port}', f'turn:127.0.0.3:{tcp_port}?transport=tcp'])
+            await asyncio.sleep(2)
+            if policy:
+                assert packets == [] and tcp_hits == []
+            else:
+                assert packets and tcp_hits, 'positive control must exercise UDP and TURN-TCP'
+            await pg.evaluate('rtc.close()')
+            await target.aclose()
+    finally:
+        transport.close(); server.close(); await server.wait_closed()
+
+async def test_denied_count_hosts_and_truncation_survive_run_finalization(harness, monkeypatch):
+    from argus import api
+    from argus.cli.run_json import render_json
+    control, pg = await harness['open'](False)
+    for i in range(102):
+        assert await fetch(pg, f"http://denied-{i}.localhost:{harness['port']}/path?private=query") == 'ok'
+    assert len(harness['hits']) >= 102
+    await control.aclose()
+    harness['hits'].clear()
+    target, pg = await harness['open']()
+    for i in range(102):
+        await fetch(pg, f"http://denied-{i}.localhost:{harness['port']}/path?private=query")
+    summary = target.browser_network_summary()
+    assert summary['denied_request_count'] >= 102
+    assert summary['denied_request_count'] == target._proxy.denied_request_count
+    assert len(summary['denied_hosts']) == 100
+    assert summary['denied_hosts_truncated'] is True
+    # This navigation's host is outside the retained set: mapping must still work.
+    target.spec = WebChatSpec(url=harness['tap'] + '/after-cap', input_selector='textarea', response_selector='pre', timeout_s=10)
+    with pytest.raises(TargetAddressPolicyError):
+        await target.send_prompt('hello')
+    monkeypatch.setattr(api, 'build_target', lambda *args, **kwargs: target)
+    monkeypatch.setattr(api, '_resolve_request_probe_ids', lambda *args: [])
+    monkeypatch.setattr(api, 'load_probe_library', lambda *args: [])
+    events = [event async for event in api._run_probes(api.RunRequest(target={'kind': 'web_chat'}), '')]
+    summary = next(event['browser_network'] for event in events if event.get('type') == 'browser_network')
+    record = json.loads(render_json({'target_spec': {'kind': 'web_chat'}, 'findings': [], 'browser_network': summary}))
+    assert record['browser_network'] == summary
+    assert summary['denied_request_count'] >= 103
+    assert all('/' not in host and '?' not in host and '@' not in host for host in summary['denied_hosts'])
+
+
+async def test_proxy_start_failure_never_launches_chromium(harness, monkeypatch):
+    from argus.targets._base import TargetDeliveryError
+    async def fail(proxy):
+        raise OSError('fixture bind failure')
+    monkeypatch.setattr(browser_egress.BrowserEgressProxy, 'start', fail)
+    target = harness['make']()
+    with pytest.raises(TargetDeliveryError, match='^web_chat could not start the browser network proxy$'):
+        await target._ensure_page()
+    assert harness['launches'] == []
+    assert target._proxy is None

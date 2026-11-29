@@ -1,4 +1,4 @@
-"""Offline policy delivery; browser egress remains refused until proxy wiring."""
+"""Offline browser policy delivery and compatibility."""
 import asyncio
 import ipaddress
 
@@ -53,7 +53,7 @@ async def test_factory_receives_web_chat_spec_under_public_only(
     assert stub_playwright == []
 
 
-@pytest.mark.parametrize("mode", ["absent", "empty", "raises", "supplied"])
+@pytest.mark.parametrize("mode", ["absent", "empty", "raises"])
 async def test_public_only_without_browser_policy_is_refused(
     monkeypatch, stub_playwright, mode,
 ):
@@ -69,8 +69,6 @@ async def test_public_only_without_browser_policy_is_refused(
         calls.append(spec)
         if mode == "raises":
             raise RuntimeError("private factory details")
-        if mode == "supplied":
-            return ExecutionPolicy(browser_network=security.BrowserNetworkPolicy())
         return ExecutionPolicy()
 
     async with httpx.AsyncClient(
@@ -113,8 +111,12 @@ def test_nested_web_chat_follows_browser_policy(monkeypatch, stub_playwright, ki
     outer = {"kind": kind, "testbed_url": "http://127.0.0.1:1", "sandbox": True, "inner": _SPEC}
     if kind == "testbed_agent":
         outer["environment"] = "mcp"
-    with security.execution_policy_scope(factory), pytest.raises(TargetAddressPolicyError):
-        build_target(outer)
+    with security.execution_policy_scope(factory):
+        if supplied:
+            build_target(outer)
+        else:
+            with pytest.raises(TargetAddressPolicyError):
+                build_target(outer)
     assert calls == [WebChatSpec(**_SPEC)]
     assert stub_playwright == []
 

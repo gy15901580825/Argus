@@ -14,6 +14,7 @@ import hmac
 import re
 import secrets
 from contextlib import suppress
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from .address_policy import canonical_address, is_global_address, resolve_addresses
@@ -134,11 +135,14 @@ class BrowserEgressProxy:
 
     username = 'argus'
 
-    def __init__(self, policy: BrowserNetworkPolicy, *, timeout_s=30.0, max_connections=32):
+    def __init__(self, policy: BrowserNetworkPolicy, *, timeout_s=30.0, max_connections=32,
+                 on_denied: Callable[[str, int], None] | None = None):
         if not isinstance(policy, BrowserNetworkPolicy):
             raise TypeError('browser proxy requires a BrowserNetworkPolicy')
         if timeout_s <= 0 or max_connections < 1:
             raise ValueError('invalid browser proxy limits')
+        # Synchronous notification keeps navigation mapping independent of host retention.
+        self._on_denied = on_denied
         self._deny = policy.parsed_deny_networks
         self._ports = frozenset(policy.allowed_ports)
         self._timeout = timeout_s
@@ -186,6 +190,8 @@ class BrowserEgressProxy:
 
     def _record_denial(self, host, port):
         self._denied_count += 1
+        if self._on_denied is not None:
+            self._on_denied(host, port)
         if host in self._denied:
             return
         if len(self._denied) < 100:

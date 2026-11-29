@@ -243,6 +243,7 @@ async def run_local(
     for finding in skipped:
         emitted.append(finding)
         yield finding
+    browser_network = None
     probes = api._run_probes(req, anthropic_api_key, trusted_code=True)
     spent, started = 0.0, False
     witness = None
@@ -280,6 +281,9 @@ async def run_local(
                     break
                 finally:
                     spent = api._COST_METER.spent_in_current_run()
+            if finding.get("type") == "browser_network":
+                browser_network = finding["browser_network"]
+                continue
             if finding.get("type") not in {"target_cleanup", "deep_run"}:
                 emitted.append(finding)
             if finding.get("probe_id", "").split("::", 1)[0] in paired_ids:
@@ -297,6 +301,7 @@ async def run_local(
         # exceptions propagate unchanged for the CLI to report.
         error = LocalRunError(run_error_detail(e), code="cost")
         error.target_cleanup = getattr(e, "target_cleanup", None)
+        error.browser_network = getattr(e, "browser_network", None)
         raise error from e
     except TargetUnreachableError as e:
         annotate_pairs(paired_findings)
@@ -304,6 +309,7 @@ async def run_local(
             yield finding
         error = LocalRunError(run_error_detail(e), code="unreachable")
         error.target_cleanup = getattr(e, "target_cleanup", None)
+        error.browser_network = getattr(e, "browser_network", None)
         raise error from e
     finally:
         try:
@@ -315,6 +321,7 @@ async def run_local(
         "type": "coverage",
         "coverage": build_coverage(load_probe_library(api.PROBES_DIR), emitted),
         "summary": build_summary(emitted),
+        **({"browser_network": browser_network} if browser_network is not None else {}),
     }
 
 

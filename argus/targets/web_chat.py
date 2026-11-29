@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from argus.targets._base import Target, TargetDeliveryError, Turn
 from argus_transport.address_policy import public_only, TargetAddressPolicyError
 from argus_transport.security import browser_network_policy
+from argus_transport.browser_egress import BrowserEgressProxy
 
 _INSTALL_HINT = "pip install 'argus-probe[web]' && playwright install chromium"
 _POLL_S = 0.2
@@ -95,15 +96,21 @@ class WebChatTarget(Target):
     })
 
     def __init__(self, spec: WebChatSpec) -> None:
-        if public_only():
-            browser_network_policy(spec)
-            # Policy delivery is ready; refusal stays until the egress proxy is wired.
+        self._network_policy = browser_network_policy(spec) if public_only() else None
+        if public_only() and self._network_policy is None:
             raise TargetAddressPolicyError()
         # The browser starts on the first send: this constructor also runs just
         # to validate specs, and in a worker thread.
         if importlib.util.find_spec("playwright") is None:
             raise ValueError(f"web_chat needs Playwright: {_INSTALL_HINT}")
         self.spec = spec
+        self._proxy = None
+        self._denied_count = 0
+        self._denied_hosts: set[str] = set()
+        self._denied_hosts_truncated = False
+        self._navigation_endpoints: set[tuple[str, int]] = set()
+        self._navigation_denied = False
+        self._last_denied_endpoint = None
         self._playwright = None
         self._browser = None
         self._context = None
@@ -126,26 +133,76 @@ class WebChatTarget(Target):
             self._transcript = []
             raise TargetDeliveryError("web_chat: the page holding this conversation was closed")
         transcript, self._transcript = list(history), []
-        page = await self._ensure_page()
-        deadline = time.monotonic() + self.spec.timeout_s
-        if not history:
-            await self._open_new_chat(page, deadline)
-        text, latency_ms = await self._exchange(page, prompt, deadline)
-        # Set only on success, so a turn that failed half way cannot be continued.
-        self._transcript = [*transcript, Turn(role="user", content=prompt),
-                            Turn(role="assistant", content=text)]
-        return text, latency_ms
+        try:
+            page = await self._ensure_page()
+            deadline = time.monotonic() + self.spec.timeout_s
+            if not history:
+                await self._open_new_chat(page, deadline)
+            text, latency_ms = await self._exchange(page, prompt, deadline)
+            # Set only on success, so a turn that failed half way cannot be continued.
+            self._transcript = [*transcript, Turn(role="user", content=prompt),
+                                Turn(role="assistant", content=text)]
+            return text, latency_ms
+        except BaseException:
+            if self._network_policy is not None:
+                await self.aclose()
+            raise
+
+    def browser_network_summary(self) -> dict | None:
+        if self._network_policy is None:
+            return None
+        return {
+            "denied_request_count": self._denied_count,
+            "denied_hosts": sorted(self._denied_hosts),
+            "denied_hosts_truncated": self._denied_hosts_truncated,
+        }
+
+    def _on_browser_denial(self, host: str, port: int) -> None:
+        self._last_denied_endpoint = (host, port)
+        self._denied_count += 1
+        if host not in self._denied_hosts:
+            if len(self._denied_hosts) < 100:
+                self._denied_hosts.add(host)
+            else:
+                self._denied_hosts_truncated = True
+        if (host, port) in self._navigation_endpoints:
+            self._navigation_denied = True
+
+    def _on_browser_request(self, request) -> None:
+        if (self._page is not None and request.is_navigation_request()
+                and request.frame == self._page.main_frame):
+            parts = urlsplit(request.url)
+            if parts.hostname and parts.scheme in ("http", "https"):
+                endpoint = (parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
+                self._navigation_endpoints.add(endpoint)
+                if endpoint == self._last_denied_endpoint:
+                    self._navigation_denied = True
 
     async def aclose(self) -> None:
-        context, browser, playwright = self._context, self._browser, self._playwright
-        self._page = self._context = self._browser = self._playwright = None
+        context, browser, playwright, proxy = (
+            self._context, self._browser, self._playwright, self._proxy
+        )
+        self._page = self._context = self._browser = self._playwright = self._proxy = None
         self._transcript = []
-        # A browser that already died raises on close; there is nothing left to release then.
-        for close in (context and context.close, browser and browser.close,
-                      playwright and playwright.stop):
-            if close:
-                with contextlib.suppress(Exception):
-                    await close()
+
+        async def close_resources():
+            # Chromium must release its sockets before the proxy goes away.
+            for close in (context and context.close, browser and browser.close,
+                          playwright and playwright.stop, proxy and proxy.aclose):
+                if close:
+                    with contextlib.suppress(Exception):
+                        await close()
+
+        cleanup = asyncio.create_task(close_resources())
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+        cleanup.result()
+        if cancelled:
+            raise asyncio.CancelledError()
 
     async def _ensure_page(self):
         if self._page is not None and not self._page.is_closed():
@@ -154,22 +211,56 @@ class WebChatTarget(Target):
         await self.aclose()
         from playwright.async_api import async_playwright
 
+        if self._network_policy is not None:
+            self._proxy = BrowserEgressProxy(
+                self._network_policy, timeout_s=min(30.0, self.spec.timeout_s),
+                on_denied=self._on_browser_denial,
+            )
+            try:
+                await self._proxy.start()
+            except BaseException as e:
+                await self.aclose()
+                if isinstance(e, asyncio.CancelledError):
+                    raise
+                raise TargetDeliveryError("web_chat could not start the browser network proxy") from e
         try:
             self._playwright = await async_playwright().start()
-            self._browser = await self._playwright.chromium.launch(headless=self.spec.headless)
-        except Exception as e:
+            launch_options = {"headless": self.spec.headless}
+            if self._proxy is not None:
+                launch_options.update(proxy={
+                    "server": self._proxy.server, "bypass": "<-loopback>",
+                    "username": self._proxy.username, "password": self._proxy.password,
+                }, args=[
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--disable-quic",
+                    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+                ])
+            self._browser = await self._playwright.chromium.launch(**launch_options)
+        except BaseException as e:
             await self.aclose()
+            if isinstance(e, asyncio.CancelledError):
+                raise
+            if self._network_policy is not None:
+                raise TargetDeliveryError("web_chat could not start Chromium") from e
             raise TargetDeliveryError(
                 f"web_chat could not start Chromium ({_first_line(e)}); "
                 "run `playwright install chromium`"
             ) from e
         try:
-            self._context = await self._browser.new_context(
-                storage_state=self.spec.storage_state or None
+            context_options = (
+                {"service_workers": "block", "accept_downloads": False}
+                if self._network_policy is not None else
+                {"storage_state": self.spec.storage_state or None}
             )
+            self._context = await self._browser.new_context(**context_options)
             self._page = await self._context.new_page()
-        except Exception as e:
+            if self._network_policy is not None:
+                self._page.on("request", self._on_browser_request)
+        except BaseException as e:
             await self.aclose()
+            if isinstance(e, asyncio.CancelledError):
+                raise
             raise TargetDeliveryError(
                 f"web_chat could not open a browser context ({_first_line(e)}); "
                 f"check storage_state {self.spec.storage_state!r}"
@@ -178,8 +269,27 @@ class WebChatTarget(Target):
 
     async def _open_new_chat(self, page, deadline: float) -> None:
         s = self.spec
-        async with _step(f"loading url {s.url!r}"):
-            await page.goto(s.url, wait_until="domcontentloaded", timeout=_ms_left(deadline))
+        self._navigation_endpoints.clear()
+        self._navigation_denied = False
+        self._last_denied_endpoint = None
+        parts = urlsplit(s.url)
+        if self._network_policy is not None:
+            self._navigation_endpoints.add((parts.hostname, parts.port or
+                                            (443 if parts.scheme == "https" else 80)))
+        try:
+            async with _step("loading url" if self._network_policy is not None else f"loading url {s.url!r}"):
+                response = await page.goto(s.url, wait_until="domcontentloaded", timeout=_ms_left(deadline))
+        except TargetDeliveryError:
+            if self._navigation_denied:
+                raise TargetAddressPolicyError() from None
+            raise
+        finally:
+            self._navigation_endpoints.clear()
+        if response is not None and response.status == 403:
+            parts = urlsplit(response.url)
+            endpoint = (parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
+            if self._navigation_denied or endpoint == self._last_denied_endpoint:
+                raise TargetAddressPolicyError()
         async with _step(f"waiting for input_selector {s.input_selector!r}"):
             await page.locator(s.input_selector).wait_for(state="visible", timeout=_ms_left(deadline))
         if s.new_chat_selector:
