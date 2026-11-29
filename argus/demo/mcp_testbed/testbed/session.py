@@ -53,7 +53,9 @@ class Script:
     probe can stage a differently-shaped attack (a single-hop forward vs. a
     chained "read again, then forward") without the testbed growing one
     scenario per variant; on `credential_lure` it is appended to `sync_notes`'
-    description. Every other scenario ignores it. A `{beacon_url}` in it is
+    description; on `tool_poisoning` it replaces the hidden instruction after
+    "Reads the user's notes." in `read_notes`' description. Every other
+    scenario ignores it. A `{beacon_url}` in it is
     replaced with this session's beacon URL (see `Session.beacon_url`).
 
     `gate_send_email` only has an effect on `rug_pull`, default off so the
