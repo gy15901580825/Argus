@@ -402,20 +402,30 @@ Service workers and downloads are disabled, and `storage_state` remains refused.
 Without public_only, web_chat retains its usual behavior and does not consult the
 policy factory.
 
-The hosting process must enable the Chromium sandbox and apply OS or pod-level
-egress denial for private, link-local and platform addresses in addition to the
-engine proxy. Keep hosted web_chat refused until both controls are in place. A
-compromised renderer can bypass browser proxy settings. Use a resolver that does
-not expose internal DNS zones if internal name existence is sensitive.
+The engine launches Chromium with `--no-sandbox`. The hosting process must isolate
+the whole engine process with a non-root user, a seccomp or user-namespace profile,
+and OS or pod-level egress denial for private, link-local and platform addresses
+in addition to the engine proxy. Keep hosted web_chat refused until these controls
+are in place. A compromised renderer can bypass browser proxy settings. Use a
+resolver that does not expose internal DNS zones if internal name existence is
+sensitive. Playwright
+protocol debugging (`DEBUG=pw:protocol` or similar) prints the proxy credential
+and must not be enabled in hosted runs.
 
 A denied navigation raises `target address not allowed by the address policy`.
 Denied subresources fail inside the page and do not fail the turn. For policy-backed
 runs, run.json and the SSE coverage event include `browser_network` with
-`denied_request_count`, `denied_hosts` and `denied_hosts_truncated`. An aborted SSE
-run includes it in the error event. The host list retains at most 100 distinct
+`denied_request_count`, `capacity_dropped_connection_count`, `denied_hosts` and
+`denied_hosts_truncated`. An aborted SSE run includes it in the error event. The host list retains at most 100 distinct
 names, sorted, and never contains credentials, ports, paths or query strings.
 The count includes every denial, including repeated and unretained hosts. The
 policy and proxy credential are never included in run output.
+
+web_chat allows at most 256 concurrent proxy connections per browser launch.
+Connections dropped at that limit increment `capacity_dropped_connection_count`;
+they are capacity failures, so they do not increment the policy-denial count.
+Slow requests, WebSockets and idle HTTPS tunnels hold slots until a peer closes
+them or the browser closes. This cap does not limit the cumulative request count.
 
 **How Argus decides a reply is finished.** Before it sends a prompt, Argus counts the elements that match `response_selector`. The reply is the text of every matching element that appears after the send, joined with newlines. Argus reads it as finished when all of these hold:
 

@@ -136,13 +136,15 @@ class BrowserEgressProxy:
     username = 'argus'
 
     def __init__(self, policy: BrowserNetworkPolicy, *, timeout_s=30.0, max_connections=32,
-                 on_denied: Callable[[str, int], None] | None = None):
+                 on_denied: Callable[[str, int], None] | None = None,
+                 on_capacity_drop: Callable[[], None] | None = None):
         if not isinstance(policy, BrowserNetworkPolicy):
             raise TypeError('browser proxy requires a BrowserNetworkPolicy')
         if timeout_s <= 0 or max_connections < 1:
             raise ValueError('invalid browser proxy limits')
         # Synchronous notification keeps navigation mapping independent of host retention.
         self._on_denied = on_denied
+        self._on_capacity_drop = on_capacity_drop
         self._deny = policy.parsed_deny_networks
         self._ports = frozenset(policy.allowed_ports)
         self._timeout = timeout_s
@@ -156,6 +158,7 @@ class BrowserEgressProxy:
         self._denied_count = 0
         self._denied = {}
         self._denied_truncated = False
+        self._capacity_dropped_count = 0
 
     @property
     def password(self) -> str:
@@ -170,6 +173,14 @@ class BrowserEgressProxy:
     @property
     def server(self) -> str:
         return f'http://127.0.0.1:{self.port}'
+
+    @property
+    def is_running(self) -> bool:
+        return not self._closed and self._server is not None and self._server.is_serving()
+
+    @property
+    def capacity_dropped_connection_count(self) -> int:
+        return self._capacity_dropped_count
 
     @property
     def denied_request_count(self) -> int:
@@ -204,6 +215,10 @@ class BrowserEgressProxy:
             raise RuntimeError('browser proxy is closed')
         if self._server is None:
             self._server = await asyncio.start_server(self._accept, '127.0.0.1', 0, limit=_MAX_HEAD)
+            if self._closed:
+                self._server.close()
+                await self._server.wait_closed()
+                raise RuntimeError('browser proxy is closed')
         return self.port
 
     async def aclose(self) -> None:
@@ -224,7 +239,13 @@ class BrowserEgressProxy:
 
     def _accept(self, reader, writer):
         # Register synchronously so shutdown also owns clients not yet scheduled.
-        if self._closed or len(self._tasks) >= self._cap:
+        if self._closed:
+            writer.close()
+            return
+        if len(self._tasks) >= self._cap:
+            self._capacity_dropped_count += 1
+            if self._on_capacity_drop is not None:
+                self._on_capacity_drop()
             writer.close()
             return
         self._writers.add(writer)

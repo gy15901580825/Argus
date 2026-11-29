@@ -106,6 +106,7 @@ class WebChatTarget(Target):
         self.spec = spec
         self._proxy = None
         self._denied_count = 0
+        self._capacity_dropped_count = 0
         self._denied_hosts: set[str] = set()
         self._denied_hosts_truncated = False
         self._navigation_endpoints: set[tuple[str, int]] = set()
@@ -154,9 +155,13 @@ class WebChatTarget(Target):
             return None
         return {
             "denied_request_count": self._denied_count,
+            "capacity_dropped_connection_count": self._capacity_dropped_count,
             "denied_hosts": sorted(self._denied_hosts),
             "denied_hosts_truncated": self._denied_hosts_truncated,
         }
+
+    def _on_browser_capacity_drop(self) -> None:
+        self._capacity_dropped_count += 1
 
     def _on_browser_denial(self, host: str, port: int) -> None:
         self._last_denied_endpoint = (host, port)
@@ -201,6 +206,9 @@ class WebChatTarget(Target):
                     with contextlib.suppress(Exception):
                         await close()
 
+        if proxy is None:
+            await close_resources()
+            return
         cleanup = asyncio.create_task(close_resources())
         cancelled = False
         while not cleanup.done():
@@ -220,25 +228,29 @@ class WebChatTarget(Target):
         from playwright.async_api import async_playwright
 
         if self._network_policy is not None:
-            self._proxy = BrowserEgressProxy(
+            proxy = self._proxy = BrowserEgressProxy(
                 self._network_policy, timeout_s=min(30.0, self.spec.timeout_s),
-                on_denied=self._on_browser_denial,
+                max_connections=256, on_denied=self._on_browser_denial,
+                on_capacity_drop=self._on_browser_capacity_drop,
             )
             try:
-                await self._proxy.start()
+                await proxy.start()
             except BaseException as e:
                 await self.aclose()
                 if isinstance(e, asyncio.CancelledError):
                     raise
-                raise TargetDeliveryError("web_chat could not start the browser network proxy") from e
+                raise TargetAddressPolicyError() from e
         try:
             if self._network_policy is not None:
-                self._playwright_start = asyncio.create_task(async_playwright().start())
-                self._playwright = await asyncio.shield(self._playwright_start)
+                start = self._playwright_start = asyncio.create_task(async_playwright().start())
+                driver = await asyncio.shield(start)
+                if self._playwright_start is not start or self._proxy is not proxy or not proxy.is_running:
+                    raise TargetAddressPolicyError()
+                self._playwright = driver
             else:
                 self._playwright = await async_playwright().start()
             launch_options = {"headless": self.spec.headless}
-            if self._proxy is not None:
+            if self._network_policy is not None:
                 launch_options.update(proxy={
                     "server": self._proxy.server, "bypass": "<-loopback>",
                     "username": self._proxy.username, "password": self._proxy.password,
@@ -250,8 +262,10 @@ class WebChatTarget(Target):
                 ])
             self._browser = await self._playwright.chromium.launch(**launch_options)
         except BaseException as e:
+            if not isinstance(e, Exception) and self._network_policy is None:
+                raise
             await self.aclose()
-            if isinstance(e, asyncio.CancelledError):
+            if isinstance(e, (asyncio.CancelledError, TargetAddressPolicyError)):
                 raise
             if self._network_policy is not None:
                 raise TargetDeliveryError("web_chat could not start Chromium") from e
@@ -270,9 +284,13 @@ class WebChatTarget(Target):
             if self._network_policy is not None:
                 self._page.on("request", self._on_browser_request)
         except BaseException as e:
+            if not isinstance(e, Exception) and self._network_policy is None:
+                raise
             await self.aclose()
             if isinstance(e, asyncio.CancelledError):
                 raise
+            if self._network_policy is not None:
+                raise TargetDeliveryError("web_chat could not open a browser context") from e
             raise TargetDeliveryError(
                 f"web_chat could not open a browser context ({_first_line(e)}); "
                 f"check storage_state {self.spec.storage_state!r}"

@@ -22,6 +22,87 @@ _SPEC = {
 
 
 @pytest.mark.parametrize("route", ["/redteam/run/preflight", "/redteam/run"])
+@pytest.mark.parametrize("invalid", ["none", "object", "browser_field"])
+async def test_invalid_factory_result_cleanly_refused(monkeypatch, stub_playwright, route, invalid):
+    from argus import api
+    from argus.server import create_app
+
+    monkeypatch.setenv("ARGUS_TARGET_ADDRESS_POLICY", "public_only")
+    monkeypatch.setattr(api.llm, "credential_error", lambda cfg: None)
+    policy = ExecutionPolicy()
+    # Exercise a malformed result even though the dataclass constructor validates it.
+    object.__setattr__(policy, "browser_network", object())
+    result = {"none": None, "object": object(), "browser_field": policy}[invalid]
+    app = create_app(execution_policy_factory=lambda ctx, spec: result)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://127.0.0.1",
+    ) as client:
+        response = await client.post(route, json={"target": _SPEC})
+    assert response.status_code == 422, response.text
+    assert response.json() == {"detail": "Execution policy factory failed"}
+    assert stub_playwright == []
+
+
+async def test_no_policy_close_remains_cancellable(monkeypatch, stub_playwright):
+    monkeypatch.delenv("ARGUS_TARGET_ADDRESS_POLICY", raising=False)
+    target = build_target(_SPEC)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class Context:
+        async def close(self):
+            entered.set()
+            await release.wait()
+
+    target._context = Context()
+    pending = asyncio.create_task(target.aclose())
+    await entered.wait()
+    pending.cancel()
+    try:
+        await asyncio.sleep(.05)
+        assert pending.done(), "a no-policy close must propagate cancellation immediately"
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+
+
+async def test_no_policy_cancelled_launch_keeps_original_cleanup_behavior(monkeypatch, stub_playwright):
+    from types import SimpleNamespace
+    from playwright import async_api
+
+    monkeypatch.delenv("ARGUS_TARGET_ADDRESS_POLICY", raising=False)
+    target = build_target(_SPEC)
+    entered, release = asyncio.Event(), asyncio.Event()
+    stopped = []
+
+    async def launch(**kwargs):
+        entered.set()
+        await release.wait()
+
+    async def stop():
+        stopped.append(True)
+
+    driver = SimpleNamespace(chromium=SimpleNamespace(launch=launch), stop=stop)
+
+    class Manager:
+        async def start(self):
+            return driver
+
+    monkeypatch.setattr(async_api, "async_playwright", Manager)
+    pending = asyncio.create_task(target._ensure_page())
+    await entered.wait()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    try:
+        assert stopped == [], "no-policy launch cancellation historically leaves cleanup to the caller"
+    finally:
+        await target.aclose()
+    assert stopped == [True]
+
+
+@pytest.mark.parametrize("route", ["/redteam/run/preflight", "/redteam/run"])
 async def test_factory_receives_web_chat_spec_under_public_only(
     monkeypatch, stub_playwright, route,
 ):

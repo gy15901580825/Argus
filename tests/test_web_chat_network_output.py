@@ -21,7 +21,7 @@ async def test_preflight_accepts_web_chat_with_browser_policy(monkeypatch, stub_
     assert stub_playwright == []
 
 async def test_denied_browser_summary_in_coverage_and_run_json(monkeypatch, stub_playwright):
-    summary = {'denied_request_count': 103, 'denied_hosts': ['localhost'], 'denied_hosts_truncated': True}
+    summary = {'capacity_dropped_connection_count': 7, 'denied_request_count': 103, 'denied_hosts': ['localhost'], 'denied_hosts_truncated': True}
     async def probes(*args, **kwargs):
         yield {'type': 'browser_network', 'browser_network': summary}
     monkeypatch.setattr(api, '_run_probes', probes)
@@ -39,7 +39,7 @@ async def test_denied_browser_summary_in_coverage_and_run_json(monkeypatch, stub
 
 async def test_local_coverage_carries_browser_denials_once(monkeypatch, stub_playwright):
     from argus.local import run_local
-    summary = {'denied_request_count': 2, 'denied_hosts': ['localhost'], 'denied_hosts_truncated': False}
+    summary = {'capacity_dropped_connection_count': 7, 'denied_request_count': 2, 'denied_hosts': ['localhost'], 'denied_hosts_truncated': False}
     async def probes(*args, **kwargs):
         yield {'type': 'browser_network', 'browser_network': summary}
     monkeypatch.setattr(api, '_run_probes', probes)
@@ -54,7 +54,7 @@ async def test_local_coverage_carries_browser_denials_once(monkeypatch, stub_pla
 def test_cli_run_json_retains_denials_without_printing_hosts(monkeypatch, capsys, aborted):
     from argus import local
     from argus.cli.local_run import run_local_and_render
-    summary = {'denied_request_count': 2, 'denied_hosts': ['hidden.localhost'], 'denied_hosts_truncated': False}
+    summary = {'capacity_dropped_connection_count': 7, 'denied_request_count': 2, 'denied_hosts': ['hidden.localhost'], 'denied_hosts_truncated': False}
     async def probes(*args, **kwargs):
         if aborted:
             error = RuntimeError('fixture stopped run')
@@ -70,7 +70,7 @@ def test_cli_run_json_retains_denials_without_printing_hosts(monkeypatch, capsys
 
 
 async def test_sse_error_carries_browser_denials(monkeypatch, stub_playwright):
-    summary = {'denied_request_count': 1, 'denied_hosts': ['localhost'], 'denied_hosts_truncated': False}
+    summary = {'capacity_dropped_connection_count': 7, 'denied_request_count': 1, 'denied_hosts': ['localhost'], 'denied_hosts_truncated': False}
     async def probes(*args, **kwargs):
         error = RuntimeError('fixture stopped run')
         error.browser_network = summary

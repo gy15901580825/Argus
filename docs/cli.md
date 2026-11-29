@@ -394,10 +394,13 @@ can narrow addresses with `deny_networks` and choose `allowed_ports`; tenants ca
 set the browser policy in their target spec. Saved `storage_state` files remain
 unavailable under public_only. Service workers and downloads are disabled.
 
-A hosting process must also enable the Chromium sandbox and enforce OS or pod-level
-egress denial for private, link-local and platform addresses. The engine proxy alone
-does not contain a compromised renderer. Keep hosted web_chat refused until those
-controls are in place. See the [target-spec cookbook](https://github.com/gy15901580825/Argus/blob/main/docs/onboarding/target-spec-cookbook.md#web_chat)
+The engine launches Chromium with `--no-sandbox`. A hosting process must isolate
+the whole engine process with a non-root user, a seccomp or user-namespace profile,
+and OS or pod-level egress denial for private, link-local and platform addresses.
+The engine proxy alone does not contain a compromised renderer. Keep hosted
+web_chat refused until those controls are in place. Playwright protocol debugging (`DEBUG=pw:protocol` or
+similar) prints the proxy credential and must not be enabled in hosted runs.
+See the [target-spec cookbook](https://github.com/gy15901580825/Argus/blob/main/docs/onboarding/target-spec-cookbook.md#web_chat)
 for policy setup and run-output fields.
 
 Full configuration reference: [target spec cookbook](https://github.com/gy15901580825/Argus/blob/main/docs/onboarding/target-spec-cookbook.md).

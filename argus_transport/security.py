@@ -126,7 +126,14 @@ def execution_policy(spec):
 def browser_network_policy(spec) -> BrowserNetworkPolicy | None:
     """Resolve browser restrictions without the transport-only local fallback."""
     factory = _POLICY_FACTORY.get()
-    return factory(spec).browser_network if factory is not None else None
+    if factory is None:
+        return None
+    policy = factory(spec)
+    if (not isinstance(policy, ExecutionPolicy) or
+            policy.browser_network is not None and
+            not isinstance(policy.browser_network, BrowserNetworkPolicy)):
+        raise ValueError("Execution policy factory failed")
+    return policy.browser_network
 
 
 class Redactor:

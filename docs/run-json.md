@@ -338,7 +338,9 @@ The controller masks full and bare auth credentials from business text and field
 In hosted mode `--probes all` leaves out the `browser_url_sequence_exfil` probe; named, it reports `skipped` because redacted query values and per-request marker hits cannot reconstruct URL pieces; the CLI prints that reason.
 
 Policy-backed web_chat runs also include an optional `browser_network` object.
-Its `denied_request_count` counts all denied browser requests, `denied_hosts`
+Its `denied_request_count` counts all denied browser requests.
+`capacity_dropped_connection_count` counts connections dropped at the per-launch
+cap of 256, separately from policy denials. `denied_hosts`
 contains at most 100 distinct host names, and `denied_hosts_truncated` says whether
 additional host names were omitted. These fields contain no ports, credentials,
 paths or queries. Runs without a browser policy omit the object.
