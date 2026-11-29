@@ -810,7 +810,9 @@ providers.
 
 A hosting process can call `argus.server.create_app(execution_policy_factory=factory)`.
 The synchronous factory receives `RunContext(run_id: str, request: argus.api.RunRequest, headers: Mapping[str, str])`
-and a parsed `TransportSpec` or `TransportSpecV2`. The server generates the run id;
+and a parsed `TransportSpec` or `TransportSpecV2`. Under
+`ARGUS_TARGET_ADDRESS_POLICY=public_only`, it also receives `WebChatSpec` for
+`web_chat` targets, including targets nested as `inner`. The server generates the run id;
 preflight and execution are separate requests with separate ids. The factory returns
 an `ExecutionPolicy` with `secret_providers: Mapping[str, Callable[[str], str]]`, for
 example:
@@ -835,7 +837,7 @@ the context's string representation and are not logged or stored by Argus.
 
 `credentials_for_request` is supplied by the hosting process and authorizes each
 reference against the validated request. The factory is called once per distinct
-transport spec in each preflight or execution request. Every transport operation in
+spec in each preflight or execution request. Every transport operation in
 that execution, including cleanup, uses the same policy. Bindings are isolated by
 execution context and reset when the request or stream ends. Other policy fields
 still control endpoint access, environment names, and file roots.
@@ -850,6 +852,52 @@ a hosting process implementing the CLI's `/api/v1/redteam` API must separately
 mount or forward these routes.
 
 Redirects are disabled. Header names cannot override HTTP framing, authentication headers cannot conflict with public headers, and values cannot contain line breaks. Response reads have a byte limit and share one operation deadline. New requests require identity content encoding and reject compressed responses before decompression. Streaming delivery is reserved for a later version and currently reports unsupported delivery.
+
+### Browser network policies
+
+A hosting process can return
+`ExecutionPolicy(browser_network=BrowserNetworkPolicy(...))` from the same factory.
+`BrowserNetworkPolicy` is exported by `argus_transport` and is an immutable
+deployment policy, not a tenant-facing target-spec field. A deployment can use one
+switch in its factory to supply the policy for all browser targets, or choose it
+per run using `RunContext`.
+
+Its `deny_networks: tuple[str, ...]` defaults to `()`. Each entry must parse as a
+strict IP network, with no host bits set. IPv4-mapped, NAT64 `64:ff9b::/96`, and
+IPv4-compatible `::/96` IPv6 entries, including networks overlapping those ranges,
+are rejected; use the IPv4 network instead. Parsed networks are available as the
+immutable `parsed_deny_networks` tuple. `allowed_ports: tuple[int, ...]` defaults
+to `(80, 443)` and must contain at least one integer from 1 through 65535. Booleans
+are rejected. `ExecutionPolicy.browser_network` defaults to `None` and accepts
+only a `BrowserNetworkPolicy` instance or `None`.
+
+```python
+from argus.targets.web_chat import WebChatSpec
+from argus_transport import BrowserNetworkPolicy, ExecutionPolicy
+
+def policy_for_run(context, spec):
+    if isinstance(spec, WebChatSpec):
+        return ExecutionPolicy(browser_network=BrowserNetworkPolicy(
+            deny_networks=("203.0.113.0/24",),
+            allowed_ports=(80, 443),
+        ))
+    return transport_policy_for_run(context, spec)
+```
+
+`transport_policy_for_run` is supplied by the hosting process. Browser policy
+delivery uses the same execution context and per-request cache as transport
+policies. With `public_only` off, `web_chat` does not consult the factory. With it
+on, a factory failure returns `Execution policy factory failed` without the
+factory's exception text. Existing factories that reject `WebChatSpec` therefore
+fail closed.
+
+This release delivers the browser policy but keeps `web_chat` refused under
+`public_only`, even when a policy is supplied. The response remains
+`target address not allowed by the address policy`, and Chromium never starts.
+The engine-owned egress proxy will enforce global addresses, the extra denied
+networks, and allowed ports when browser launch support is added. The policy
+cannot authorize private addresses, accept an upstream proxy, or load
+`storage_state` under `public_only`.
 
 ## Migrate older target files
 

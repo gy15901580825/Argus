@@ -9,6 +9,7 @@ from collections.abc import Callable
 from argus_transport import ExecutionPolicy, TransportSpec, TransportSpecV2
 from dotenv import load_dotenv
 from argus_transport.address_policy import public_only, startup_self_check
+from argus.targets.web_chat import WebChatSpec
 
 # Load .env from this directory, then the parent; existing values are never overridden.
 load_dotenv()
@@ -189,10 +190,10 @@ _APP_DESCRIPTION = (
 def create_app(
     *,
     execution_policy_factory: Callable[
-        [RunContext, TransportSpec | TransportSpecV2], ExecutionPolicy
+        [RunContext, TransportSpec | TransportSpecV2 | WebChatSpec], ExecutionPolicy
     ] | None = None,
 ) -> FastAPI:
-    """Create the server, optionally supplying transport policies for each run."""
+    """Create the server, optionally supplying execution policies for each run."""
     application = FastAPI(
         lifespan=_lifespan,
         title="Argus Orchestrator API",

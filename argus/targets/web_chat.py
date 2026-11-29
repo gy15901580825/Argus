@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from argus.targets._base import Target, TargetDeliveryError, Turn
 from argus_transport.address_policy import public_only, TargetAddressPolicyError
+from argus_transport.security import browser_network_policy
 
 _INSTALL_HINT = "pip install 'argus-probe[web]' && playwright install chromium"
 _POLL_S = 0.2
@@ -95,6 +96,8 @@ class WebChatTarget(Target):
 
     def __init__(self, spec: WebChatSpec) -> None:
         if public_only():
+            browser_network_policy(spec)
+            # Policy delivery is ready; refusal stays until the egress proxy is wired.
             raise TargetAddressPolicyError()
         # The browser starts on the first send: this constructor also runs just
         # to validate specs, and in a worker thread.
