@@ -1,31 +1,27 @@
-"""Authenticated, address-pinned loopback egress for one browser launch."""
+"""Authenticated, address-pinned loopback egress for one browser launch.
+
+Known fail-closed behaviors: unauthenticated idle sockets consume connection
+slots until the setup deadline. A client half-close drops its response, and
+Expect: 100-continue request bodies wait until the body-read deadline. NAT64
+answers are dialed as IPv4 and therefore fail on an IPv6-only hosting process.
+Heads over 16 KiB can close without a status; HTTPS heads remain inside tunnels.
+"""
 from __future__ import annotations
 
 import asyncio
 import base64
 import hmac
-import ipaddress
 import re
 import secrets
 from contextlib import suppress
-from typing import Protocol
 from urllib.parse import urlsplit
 
 from .address_policy import canonical_address, is_global_address, resolve_addresses
+from .security import BrowserNetworkPolicy
 
 _MAX_HEAD = 16 * 1024
 _open_connection = asyncio.open_connection
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-
-
-class BrowserEgressPolicy(Protocol):
-    """The network constraints supplied by a browser network policy."""
-
-    @property
-    def deny_networks(self) -> tuple[str, ...]: ...
-
-    @property
-    def allowed_ports(self) -> tuple[int, ...]: ...
 
 
 class _BadRequest(Exception):
@@ -38,10 +34,12 @@ async def _head(reader):
     if len(data) > _MAX_HEAD:
         raise _BadRequest()
     lines = data[:-4].decode('latin-1').split('\r\n')
+    if any(ord(c) < 32 or ord(c) == 127 for c in lines[0]):
+        raise _BadRequest()
     headers = []
     for line in lines[1:]:
         name, sep, value = line.partition(':')
-        if not sep or not _TOKEN.fullmatch(name) or any(ord(c) < 32 and c != '\t' for c in value):
+        if not sep or not _TOKEN.fullmatch(name) or any(ord(c) < 32 or ord(c) == 127 for c in value):
             raise _BadRequest()
         headers.append((name, value.strip()))
     return lines[0], headers
@@ -136,10 +134,12 @@ class BrowserEgressProxy:
 
     username = 'argus'
 
-    def __init__(self, policy: BrowserEgressPolicy, *, timeout_s=30.0, max_connections=32):
+    def __init__(self, policy: BrowserNetworkPolicy, *, timeout_s=30.0, max_connections=32):
+        if not isinstance(policy, BrowserNetworkPolicy):
+            raise TypeError('browser proxy requires a BrowserNetworkPolicy')
         if timeout_s <= 0 or max_connections < 1:
             raise ValueError('invalid browser proxy limits')
-        self._deny = tuple(ipaddress.ip_network(entry, strict=True) for entry in policy.deny_networks)
+        self._deny = policy.parsed_deny_networks
         self._ports = frozenset(policy.allowed_ports)
         self._timeout = timeout_s
         self._cap = max_connections
@@ -150,7 +150,8 @@ class BrowserEgressProxy:
         self._writers = set()
         self._closed = False
         self._denied_count = 0
-        self._denied = set()
+        self._denied = {}
+        self._denied_truncated = False
 
     @property
     def password(self) -> str:
@@ -172,11 +173,25 @@ class BrowserEgressProxy:
 
     @property
     def denied_endpoints(self) -> frozenset[tuple[str, int]]:
-        return frozenset(self._denied)
+        """The first denied port for each retained host, capped at 100 hosts."""
+        return frozenset(self._denied.items())
 
     @property
     def denied_hosts(self) -> frozenset[str]:
-        return frozenset(host for host, _ in self._denied)
+        return frozenset(self._denied)
+
+    @property
+    def denied_hosts_truncated(self) -> bool:
+        return self._denied_truncated
+
+    def _record_denial(self, host, port):
+        self._denied_count += 1
+        if host in self._denied:
+            return
+        if len(self._denied) < 100:
+            self._denied[host] = port
+        else:
+            self._denied_truncated = True
 
     async def start(self) -> int:
         if self._closed:
@@ -189,7 +204,6 @@ class BrowserEgressProxy:
         self._closed = True
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
         writers = tuple(self._writers)
         for writer in writers:
             writer.transport.abort()
@@ -199,6 +213,8 @@ class BrowserEgressProxy:
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.gather(*(_close(writer) for writer in writers))
         self._writers.clear()
+        if self._server is not None:
+            await self._server.wait_closed()
 
     def _accept(self, reader, writer):
         # Register synchronously so shutdown also owns clients not yet scheduled.
@@ -255,13 +271,14 @@ class BrowserEgressProxy:
         if port in self._ports:
             try:
                 addresses = [canonical_address(ip) for ip in await resolve_addresses(host, port)]
-            except (OSError, ValueError):
-                await self._reply(writer, 502)
-                return
+            except (OSError, ValueError, TimeoutError):
+                pass
+            except asyncio.CancelledError:
+                if not setup_deadline.expired():
+                    raise
         if not addresses or any(not is_global_address(str(ip)) or any(ip in net for net in self._deny)
                                 for ip in addresses):
-            self._denied_count += 1
-            self._denied.add((host, port))
+            self._record_denial(host, port)
             await self._reply(writer, 403)
             return
         try:
@@ -302,20 +319,27 @@ class BrowserEgressProxy:
             await reader.read(1)
 
     async def _response(self, upstream, writer, reader, outbound, method, upgrade):
+        relayed = False
         while True:
-            async with asyncio.timeout(self._timeout):
-                line, headers = await _head(upstream)
             try:
+                async with asyncio.timeout(self._timeout):
+                    line, headers = await _head(upstream)
                 version, status, _ = line.split(' ', 2)
                 status = int(status)
-            except ValueError:
-                raise _BadRequest(502) from None
-            if version not in ('HTTP/1.0', 'HTTP/1.1') or not 100 <= status <= 599:
-                raise _BadRequest(502)
-            switched = status == 101
-            if switched and not (upgrade and [value.lower() for value in _values(headers, 'upgrade')] == ['websocket']):
-                raise _BadRequest(502)
+                if version not in ('HTTP/1.0', 'HTTP/1.1') or not 100 <= status <= 599:
+                    raise _BadRequest(502)
+                switched = status == 101
+                if switched and not (upgrade and [value.lower() for value in _values(headers, 'upgrade')] == ['websocket']):
+                    raise _BadRequest(502)
+                declared_length = _length(headers)
+                length = None if _values(headers, 'transfer-encoding') else (
+                    declared_length if _values(headers, 'content-length') else None)
+            except (_BadRequest, ValueError, asyncio.IncompleteReadError):
+                if not relayed:
+                    await self._reply(writer, 502)
+                return
             writer.write(_rewrite(line, headers, connection='Upgrade' if switched else 'close'))
+            relayed = True
             await writer.drain()
             if switched:
                 await _race(_copy(reader, outbound), _copy(upstream, writer))
@@ -326,7 +350,5 @@ class BrowserEgressProxy:
                 return
             # Chunked and close-delimited responses remain opaque; a hostile
             # keep-alive peer cannot obtain any more browser request bytes.
-            length = None if _values(headers, 'transfer-encoding') else (
-                _length(headers) if _values(headers, 'content-length') else None)
             await _copy(upstream, writer, length)
             return

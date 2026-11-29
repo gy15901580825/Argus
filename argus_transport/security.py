@@ -33,6 +33,7 @@ class BrowserNetworkPolicy:
         networks = tuple(ipaddress.ip_network(entry, strict=True) for entry in deny_networks)
         encoded_ipv4 = (
             ipaddress.ip_network("::ffff:0:0/96"),
+            ipaddress.ip_network("::ffff:0:0:0/96"),
             ipaddress.ip_network("64:ff9b::/96"),
             ipaddress.ip_network("::/96"),
         )
