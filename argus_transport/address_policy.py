@@ -27,6 +27,10 @@ _EMBEDDED_IPV4_PREFIXES = tuple(ipaddress.IPv6Network(prefix) for prefix in (
     '64:ff9b::/96', '::/96', '::ffff:0:0:0/96',
 ))
 
+# Azure's host-node virtual IP is public by IANA classification, but host-local.
+# https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16
+_NON_GLOBAL_PLATFORM_NETWORKS = frozenset({ipaddress.IPv4Network('168.63.129.16/32')})
+
 
 def is_global_address(address: str) -> bool:
     ip = ipaddress.ip_address(address)
@@ -37,6 +41,8 @@ def is_global_address(address: str) -> bool:
             ip = ip.ipv4_mapped
         elif any(ip in prefix for prefix in _EMBEDDED_IPV4_PREFIXES):
             ip = ipaddress.IPv4Address(int(ip) & 0xffffffff)
+    if any(ip in network for network in _NON_GLOBAL_PLATFORM_NETWORKS):
+        return False
     return ip.is_global and not ip.is_multicast
 
 

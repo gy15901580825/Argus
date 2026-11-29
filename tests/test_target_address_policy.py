@@ -64,6 +64,7 @@ def fake_dial(monkeypatch):
     '127.0.0.1', '::1', '10.1.2.3', '172.16.2.3', '192.168.2.3',
     '169.254.169.254', '0.0.0.0', '::ffff:127.0.0.1', 'fc00::1', 'fd00::1',
     '100.64.0.1',
+    '168.63.129.16', '::ffff:168.63.129.16',
 ])
 async def test_non_global_literals_never_connect(monkeypatch, fake_dial, address):
     monkeypatch.setenv('ARGUS_TARGET_ADDRESS_POLICY', 'public_only')
