@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import ipaddress
 import logging
 import os
 import socket
@@ -18,6 +19,37 @@ from .address_policy import is_global_address, public_only, require_global
 
 
 @dataclass(frozen=True)
+class BrowserNetworkPolicy:
+    """Deployment restrictions for the engine-owned browser egress proxy."""
+
+    deny_networks: tuple[str, ...] = ()
+    allowed_ports: tuple[int, ...] = (80, 443)
+    parsed_deny_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = field(
+        init=False, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        deny_networks = tuple(self.deny_networks)
+        networks = tuple(ipaddress.ip_network(entry, strict=True) for entry in deny_networks)
+        encoded_ipv4 = (
+            ipaddress.ip_network("::ffff:0:0/96"),
+            ipaddress.ip_network("64:ff9b::/96"),
+            ipaddress.ip_network("::/96"),
+        )
+        if any(
+            network.version == 6 and any(network.overlaps(prefix) for prefix in encoded_ipv4)
+            for network in networks
+        ):
+            raise ValueError("deny_networks must use IPv4 notation for embedded IPv4 addresses")
+        ports = tuple(self.allowed_ports)
+        if not ports or any(type(port) is not int or not 1 <= port <= 65535 for port in ports):
+            raise ValueError("allowed_ports must contain integers from 1 to 65535")
+        object.__setattr__(self, "deny_networks", deny_networks)
+        object.__setattr__(self, "allowed_ports", ports)
+        object.__setattr__(self, "parsed_deny_networks", networks)
+
+
+@dataclass(frozen=True)
 class ExecutionPolicy:
     allowed_origins: frozenset[str] = frozenset()
     allowed_secret_roots: tuple[Path, ...] | None = ()
@@ -25,8 +57,11 @@ class ExecutionPolicy:
     secret_providers: Mapping[str, Callable[[str], str]] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
+    browser_network: BrowserNetworkPolicy | None = None
 
     def __post_init__(self):
+        if self.browser_network is not None and not isinstance(self.browser_network, BrowserNetworkPolicy):
+            raise TypeError("browser_network must be a BrowserNetworkPolicy or None")
         object.__setattr__(self, "secret_providers", MappingProxyType(dict(self.secret_providers)))
 
     @classmethod
@@ -85,6 +120,12 @@ def execution_policy(spec):
     if factory is not None:
         return factory(spec)
     return ExecutionPolicy.local(spec) if _LOCAL_MODE.get() else ExecutionPolicy()
+
+
+def browser_network_policy(spec) -> BrowserNetworkPolicy | None:
+    """Resolve browser restrictions without the transport-only local fallback."""
+    factory = _POLICY_FACTORY.get()
+    return factory(spec).browser_network if factory is not None else None
 
 
 class Redactor:

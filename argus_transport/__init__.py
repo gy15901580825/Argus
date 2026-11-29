@@ -51,9 +51,10 @@ from .spec_v2 import (
     with_origin,
 )
 
-from .security import ExecutionPolicy, Redactor, execution_policy, local_transport_mode
+from .security import BrowserNetworkPolicy, ExecutionPolicy, Redactor, execution_policy, local_transport_mode
 
 __all__ = [
+    "BrowserNetworkPolicy",
     "CleanupReport",
     "RunStopped",
     "TargetRunStopped",
