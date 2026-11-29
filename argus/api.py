@@ -14,7 +14,7 @@ import json
 import os
 import re
 import secrets
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -46,6 +46,7 @@ from argus.persona_loader import default_personas, default_strategies
 from argus.runner import NOT_STARTED_AT_CAP, VERDICT_ABORTED, Runner, aborted_finding
 from argus.suites import derive_suites
 from argus.targets import build_target
+from argus.a2a import managed as managed_a2a
 
 router = APIRouter(prefix="/redteam", tags=["redteam"])
 
@@ -149,6 +150,54 @@ def _bind_target_policy(target):
     transport = getattr(getattr(target, "spec", None), "transport", None)
     if transport is not None:
         execution_policy(transport)
+
+
+def _is_a2a(target) -> bool:
+    from argus.targets.a2a_agent import A2AAgentTarget
+    from argus.targets.testbed_agent import GenericTestbedAgentTarget
+
+    return isinstance(target, A2AAgentTarget) or (
+        isinstance(target, GenericTestbedAgentTarget) and target.spec.environment == "a2a"
+    )
+
+
+def _check_managed(target, managed: managed_a2a.ManagedA2A | None) -> None:
+    """Refuse testbed choices this server cannot honor, before any testbed exists."""
+    wants = getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED
+    if wants and not _is_a2a(target):
+        raise HTTPException(422, managed_a2a.ONLY_A2A)
+    if wants and managed is None:
+        raise HTTPException(422, managed_a2a.NOT_CONFIGURED)
+    if not wants and managed is not None and _is_a2a(target):
+        raise HTTPException(422, managed_a2a.MUST_USE_MANAGED)
+    if wants and managed is not None:
+        current, path = target, ""
+        while current is not None:
+            try:
+                managed_a2a.validate_timeouts(asdict(current.spec), path)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+            current = getattr(current, "_inner", None)
+            path += "inner."
+    if wants and not managed.has_capacity():
+        raise HTTPException(503, managed_a2a.AT_CAPACITY)
+
+
+def _check_managed_spec(spec: dict, managed: managed_a2a.ManagedA2A | None) -> None:
+    # Reject external control choices before constructing the adapter, whose
+    # legacy loopback validation would otherwise hide the managed-server guidance.
+    is_a2a = spec.get("kind") == "a2a_agent" or (
+        spec.get("kind") == "testbed_agent" and spec.get("environment") == "a2a"
+    )
+    if spec.get("testbed_url") == managed_a2a.MANAGED and not is_a2a:
+        raise HTTPException(422, managed_a2a.ONLY_A2A)
+    if managed is not None and is_a2a and spec.get("testbed_url") != managed_a2a.MANAGED:
+        raise HTTPException(422, managed_a2a.MUST_USE_MANAGED)
+    if managed is not None and is_a2a:
+        try:
+            managed_a2a.validate_timeouts(spec)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
 
 
 def _resolve_target_kind(target: Any) -> str:
@@ -446,7 +495,8 @@ async def _finalize_target(target: object, primary: BaseException | None) -> _Fi
 
 
 async def _run_probes(
-    req: RunRequest, anthropic_api_key: str, *, trusted_code: bool = False
+    req: RunRequest, anthropic_api_key: str, *, trusted_code: bool = False,
+    managed: managed_a2a.ManagedA2A | None = None,
 ) -> AsyncIterator[dict]:
     # build_target() validates the dict and selects the right adapter — C1 fix.
     # Only the local run path passes trusted_code; the server path never builds a python target.
@@ -457,7 +507,12 @@ async def _run_probes(
     else:
         target = await asyncio.to_thread(build_target, req.target)
     primary = None
+    leases = ExitStack()
     try:
+        if getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED and _is_a2a(target):
+            if managed is None:
+                raise ValueError(managed_a2a.NOT_CONFIGURED)
+            target.use_managed_testbed(leases.enter_context(managed.lease()))
         judge = Judge(api_key=anthropic_api_key, cost_meter=_COST_METER)
         runner = Runner(target=target, judge=judge, rubrics_dir=RUBRICS_DIR,
                         **({"seed": req.seed} if req.seed is not None else {}))
@@ -537,12 +592,24 @@ async def _run_probes(
     except BaseException as exc:
         primary = exc
     finally:
-        final = await _finalize_target(target, primary)
+        try:
+            final = await _finalize_target(target, primary)
+        finally:
+            leases.close()
+            if getattr(target, "_managed", None) is not None:
+                target.clear_managed_testbed()
     error = primary if primary is not None else final.close_error
     if error is None:
         error = final.cleanup_error
+    receiver_deliveries = (
+        target.receiver_delivery_summary() if _is_a2a(target) and managed is not None else None
+    )
     if error is not None:
+        if receiver_deliveries is not None:
+            error.receiver_deliveries = receiver_deliveries
         raise error
+    if receiver_deliveries is not None:
+        yield {"type": "receiver_deliveries", "receiver_deliveries": receiver_deliveries}
     if final.report is not None:
         yield {"type": "target_cleanup", "target_cleanup": final.report}
 
@@ -568,10 +635,10 @@ async def preflight(req: RunRequest, request: Request = None):
     surface a 402 to its caller.  Returns 200 {} on pass, 402 on cost exceeded.
     """
     with _policy_scope(_run_policy_factory(req, request)):
-        return await _preflight(req)
+        return await _preflight(req, getattr(request.app.state, "managed_a2a", None) if request else None)
 
 
-async def _preflight(req: RunRequest):
+async def _preflight(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
     """Lightweight cost-cap check — no probe execution.
 
     The calling server runs this before it records the run, so it can
@@ -579,6 +646,7 @@ async def _preflight(req: RunRequest):
     """
     if not isinstance(req.target, dict):
         raise HTTPException(status_code=422, detail="target must be a JSON object")
+    _check_managed_spec(req.target, managed)
     try:
         # Validate target dict is buildable before we run cost math — C1 fix.
         # Off the event loop: building renders the spec's templates once.
@@ -586,6 +654,7 @@ async def _preflight(req: RunRequest):
         _bind_target_policy(target_obj)
     except (ValueError, TargetAddressPolicyError) as e:
         raise HTTPException(status_code=422, detail=str(e))
+    _check_managed(target_obj, managed)
 
     # 422s on suite/probe_ids conflict or unknown suite id, before any cost math.
     requested = _resolve_request_probe_ids(req, target_obj)
@@ -617,24 +686,31 @@ async def _preflight(req: RunRequest):
 async def run(req: RunRequest, request: Request = None):
     factory = _run_policy_factory(req, request)
     with _policy_scope(factory):
-        response = await _run(req)
+        response = await _run(req, getattr(request.app.state, "managed_a2a", None) if request else None)
     if factory is None:
         return response
     iterator = response.body_iterator
 
     async def scoped_stream():
-        with _policy_scope(factory):
-            try:
-                async for frame in iterator:
-                    yield frame
-            finally:
+        try:
+            while True:
+                # A disconnect can close this generator from another Context.
+                # Enter and leave the binding within each iterator operation.
+                with _policy_scope(factory):
+                    try:
+                        frame = await anext(iterator)
+                    except StopAsyncIteration:
+                        return
+                yield frame
+        finally:
+            with _policy_scope(factory):
                 await iterator.aclose()
 
     response.body_iterator = scoped_stream()
     return response
 
 
-async def _run(req: RunRequest):
+async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
     # Credential requirements follow the configured provider — an Azure-primary
     # deployment must not be blocked for lacking an Anthropic key. Fallback being
     # enabled makes the *other* provider's credential desirable but not mandatory;
@@ -664,10 +740,12 @@ async def _run(req: RunRequest):
     try:
         # Validate early, off the event loop (building renders the spec's templates once);
         # the actual target is rebuilt inside _run_probes.
+        _check_managed_spec(req.target, managed)
         target_obj = await asyncio.to_thread(build_target, req.target)
         _bind_target_policy(target_obj)
     except (ValueError, TargetAddressPolicyError) as e:
         raise HTTPException(status_code=422, detail=str(e))
+    _check_managed(target_obj, managed)
 
     # 422s on suite/probe_ids conflict or unknown suite id, before SSE streaming starts.
     requested = _resolve_request_probe_ids(req, target_obj)
@@ -694,8 +772,9 @@ async def _run(req: RunRequest):
     async def _sse() -> AsyncIterator[bytes]:
         emitted: list[dict] = []
         target_cleanup = None
+        receiver_deliveries = None
         secrets = run_secrets(req.target)
-        probes = _run_probes(req, anthropic_api_key)
+        probes = _run_probes(req, anthropic_api_key, managed=managed)
         spent, started = 0.0, False
         cap = _COST_METER.per_run_cap(req.mode == "deep", req.per_run_cap_usd)
 
@@ -723,6 +802,9 @@ async def _run(req: RunRequest):
                 if finding_dict.get("type") == "target_cleanup":
                     target_cleanup = finding_dict["target_cleanup"]
                     continue
+                if finding_dict.get("type") == "receiver_deliveries":
+                    receiver_deliveries = finding_dict["receiver_deliveries"]
+                    continue
                 if finding_dict.get("type") != "deep_run":
                     emitted.append(finding_dict)
                 yield frame(finding_dict)
@@ -734,10 +816,14 @@ async def _run(req: RunRequest):
             }
             if target_cleanup is not None:
                 coverage_event["target_cleanup"] = target_cleanup
+            if receiver_deliveries is not None:
+                coverage_event["receiver_deliveries"] = receiver_deliveries
             yield frame(coverage_event)
             yield frame({}, "end")
         except Exception as exc:
             error = {"detail": run_error_detail(exc), "type": type(exc).__name__, "cost": cost()}
+            if getattr(exc, "receiver_deliveries", None) is not None:
+                error["receiver_deliveries"] = exc.receiver_deliveries
             target_cleanup = getattr(exc, "target_cleanup", None)
             if target_cleanup is not None:
                 error["target_cleanup"] = target_cleanup
@@ -747,7 +833,15 @@ async def _run(req: RunRequest):
         finally:
             await probes.aclose()
 
-    return StreamingResponse(_sse(), media_type="text/event-stream")
+    return _ClosingStreamingResponse(_sse(), media_type="text/event-stream")
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.body_iterator.aclose()
 
 
 @router.get("/probes")

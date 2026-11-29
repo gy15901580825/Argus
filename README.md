@@ -100,7 +100,7 @@ What Argus does:
   testbed for the run), `mcp_gateway` (scripted cases through a sandboxed gateway and passive fixtures), `mcp_server` (an MCP server's own HTTP exposure:
   foreign Origin, missing auth, env/shell/file tools, versions with a published
   advisory; it lists tools and never
-  calls one), `a2a_agent` (outbound A2A handling and observed cascades in a testbed), `a2a_server` (A2A 1.0 authentication and declared task or callback boundaries), `vllm_server` (reads a vLLM server's `/version` and matches it
+  calls one), `a2a_agent` (outbound A2A handling and observed cascades in a testbed; hosted operators can enable [managed testbeds](docs/onboarding/target-spec-cookbook.md#managed-a2a-testbeds-for-hosted-operators)), `a2a_server` (A2A 1.0 authentication and declared task or callback boundaries), `vllm_server` (reads a vLLM server's `/version` and matches it
   against vLLM advisories), `testbed_agent` (generic form of the three
   testbed adapters; `environment` picks the testbed), and `python` (an agent
   you call as a Python function in your repo; `run --local` only).

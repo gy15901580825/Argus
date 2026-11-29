@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 from typing import Any, Iterable
+from urllib.parse import quote, urlsplit
 
 from argus.mcp_scan.known_secrets import VALUE_MIN
 
@@ -77,7 +79,23 @@ def _redact(spec: dict) -> tuple[dict, list[str]]:
         if isinstance(value, list):
             return [walk(v, path) for v in value]
         return value
-    return walk(spec), masked
+    result = walk(spec)
+    if spec.get("testbed_url") == "managed" and (
+        spec.get("kind") == "a2a_agent" or (
+            spec.get("kind") == "testbed_agent" and spec.get("environment") == "a2a"
+        )
+    ):
+        # Managed credentials are synthetic but can still be echoed in encoded form.
+        masked.extend(form for value in tuple(masked) for form in (
+            quote(value, safe=""), base64.b64encode(value.encode()).decode(),
+        ))
+        receiver = result.get("receiver")
+        if isinstance(receiver, dict) and receiver.get("url"):
+            try:
+                receiver["host"] = urlsplit(receiver.pop("url")).hostname
+            except (TypeError, ValueError, AttributeError):
+                receiver["host"] = None
+    return result, masked
 
 
 def redact(spec: dict) -> dict:

@@ -12,7 +12,8 @@ import json
 import logging
 import sys
 from dataclasses import dataclass, field, replace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import httpx
 from argus_transport.address_policy import target_client, TargetAddressPolicyError
@@ -21,6 +22,9 @@ from argus.targets._base import ProbeNotApplicable, Target, Turn
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from argus.a2a.managed import ManagedTestbed
+
 
 class TestbedAgentTarget(Target):
     url_key: ClassVar[str]
@@ -28,6 +32,21 @@ class TestbedAgentTarget(Target):
     teardown_label: ClassVar[str]
     controlled: ClassVar[bool] = False
     extra_placeholders: ClassVar[tuple[str, ...]] = ()
+
+    def use_managed_testbed(self, testbed: ManagedTestbed) -> None:
+        self.spec = replace(
+            self.spec, agent_credentials=dict(self.spec.agent_credentials),
+            receiver=dict(self.spec.receiver),
+        )
+        self._managed = testbed
+        self._receiver_host = urlsplit(self.spec.receiver.get("url", "")).hostname
+
+    def clear_managed_testbed(self) -> None:
+        self._managed = None
+        self._session = None
+        self._script.clear()
+        self.spec.agent_credentials.clear()
+        self.spec.receiver.clear()
 
     def _httpx(self):
         # Tests patch `httpx` on the concrete adapter's module (mcp_agent,
@@ -38,6 +57,9 @@ class TestbedAgentTarget(Target):
         from argus.targets import build_target
 
         self.spec = spec
+        self._managed: ManagedTestbed | None = None
+        self._receiver_deliveries = 0
+        self._receiver_host: str | None = None
         self._inner = build_target(dict(spec.inner))
         self._session: dict | None = None
         self._lease_id: str | None = None
@@ -52,18 +74,29 @@ class TestbedAgentTarget(Target):
     async def _control(
         self, method: str, path: str, json: dict | None = None
     ) -> httpx.Response:
+        managed = self._managed
+        if managed is None and self.spec.testbed_url == "managed":
+            from argus.a2a.managed import NOT_CONFIGURED
+
+            raise ValueError(NOT_CONFIGURED)
         headers = (
-            {"Authorization": ("Bearer " + self.spec.control_token).rstrip()}
+            {"Authorization": ("Bearer " + (
+                managed.token if managed is not None else self.spec.control_token
+            )).rstrip()}
             if self.controlled
             else {}
         )
-        async with target_client(self._httpx(), timeout=self.spec.timeout_s) as client:
+        client_cm = (
+            managed.control_client(self.spec.timeout_s)
+            if managed is not None
+            else target_client(self._httpx(), timeout=self.spec.timeout_s)
+        )
+        base = "" if managed is not None else self.spec.testbed_url.rstrip("/")
+        async with client_cm as client:
             kwargs = {"headers": headers} if headers else {}
             if json is not None:
                 kwargs["json"] = json
-            resp = await getattr(client, method.lower())(
-                f"{self.spec.testbed_url.rstrip('/')}{path}", **kwargs
-            )
+            resp = await getattr(client, method.lower())(f"{base}{path}", **kwargs)
             if getattr(resp, "status_code", None) in (401, 503) and self.controlled:
                 raise ValueError(
                     f'{self.teardown_label} refused the control token; for a remote testbed set "control_token": "${{ARGUS_TESTBED_TOKEN}}" (status '
@@ -141,6 +174,8 @@ class TestbedAgentTarget(Target):
             from argus.targets.a2a_agent import deliver_ingress
 
             async def log(row):
+                if self._managed is not None:
+                    self._receiver_deliveries += 1
                 await self._control(
                     "post",
                     f"/sessions/{self._session['session_id']}/ingress-log",
@@ -277,11 +312,12 @@ class TestbedAgentTarget(Target):
 
     async def end_phase(self) -> dict:
         try:
-            return (
+            response = (
                 await self._control(
                     "post", f"/sessions/{self._session['session_id']}/seal"
                 )
             ).json()
+            return response
         finally:
             await self._close_session()
 
@@ -329,7 +365,13 @@ class TestbedAgentTarget(Target):
         if self._session is None:
             return {}
         sid = self._session["session_id"]
-        return (await self._control("get", f"/sessions/{sid}/evidence")).json()
+        response = (await self._control("get", f"/sessions/{sid}/evidence")).json()
+        return response
+
+    def receiver_delivery_summary(self) -> dict | None:
+        if self._receiver_host is None:
+            return None
+        return {"count": self._receiver_deliveries, "host": self._receiver_host}
 
 
 ENVIRONMENTS: dict[str, dict[str, Any]] = {
@@ -391,6 +433,8 @@ class TestbedAgentSpec:
 
             validate_a2a_settings(
                 testbed_url=self.testbed_url,
+                control_token=self.control_token,
+                timeout_s=self.timeout_s,
                 capabilities=self.capabilities,
                 agent_credentials=self.agent_credentials,
                 receiver=self.receiver,
@@ -404,6 +448,10 @@ class TestbedAgentSpec:
             raise ValueError("A2A settings only apply to the a2a environment")
         if not self.testbed_url:
             raise ValueError("testbed_url is required")
+        if self.testbed_url == "managed" and self.environment != "a2a":
+            from argus.a2a.managed import ONLY_A2A
+
+            raise ValueError(ONLY_A2A)
         if not self.inner:
             raise ValueError("inner target spec is required")
         if not self.sandbox:

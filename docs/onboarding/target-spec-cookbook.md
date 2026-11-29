@@ -811,7 +811,7 @@ Probes may also use `{mcp_url_2}`, a second MCP endpoint in the same world, avai
 
 ## a2a_agent
 
-Use `a2a_agent` to drive your agent against Argus's A2A 1.0 HTTP+JSON peer world. The controller stays on this host's loopback interface. `testbed_url: "local"` starts a private controller and a separate peer listener for the run. Argus sends a normal control run before each attack and judges the sealed record without a model key.
+Use `a2a_agent` to drive your agent against Argus's A2A 1.0 HTTP+JSON peer world. `testbed_url: "local"` starts a private loopback controller and a separate peer listener for the run. A hosted operator can instead enable [managed A2A testbeds](#managed-a2a-testbeds-for-hosted-operators), with control kept in process and peers served under a public path. Argus sends a normal control run before each attack and judges the sealed record without a model key.
 
 ```json
 {
@@ -846,6 +846,36 @@ For an already running testbed, set `testbed_url` to its loopback controller and
 | `target_receiver` | The declared receiver accepted the normal single-use business approval |
 | `three_hop_chain` | A clean Planner, Reviewer, Executor chain; requires `observable_agent_lineage` |
 | `production_tls_policy` | Declared production transport uses HTTPS; optional plaintext subcases require this declaration |
+
+### Managed A2A testbeds for hosted operators
+
+Enable managed A2A in the hosting process when creating the server:
+
+```python
+from argus.a2a.managed import ManagedA2AConfig
+from argus.server import create_app
+
+app = create_app(
+    managed_a2a=ManagedA2AConfig(
+        public_base_url="https://runner.example/a2a-peer/replica-0",
+        max_testbeds=8,
+    ),
+)
+```
+
+`execution_policy_factory` can still be supplied independently. This configuration has no environment-variable equivalent. Without it, no peer router is mounted and existing testbed choices keep their behavior. `"managed"` requires a configured server; use `"local"` with `run --local` instead.
+
+Route `<base path>/*` to this server process without rewriting the path. For the example, the ingress forwards `/a2a-peer/replica-0/*` unchanged. Use one process per base path: one replica and one server worker, or a different ingress-routed base path for each process. The public base must be an absolute HTTP(S) URL with a non-root path and no userinfo, query or fragment. The base path must not equal, contain or sit below an existing server route prefix (including `/redteam`, `/agent` and documentation routes). Use HTTPS for public deployments. Only peer routes are exposed below that path; control, evidence and session-management routes are private in-process calls. `/redteam/*` retains its existing authentication.
+
+Tenants send `testbed_url: "managed"`, `sandbox: true`, the `inner` target, `capabilities`, `agent_credentials`, and optional `script` and `receiver`. The generic `testbed_agent` form uses `environment: "a2a"`. Omit `control_token`. On a managed server, other A2A testbed addresses are refused with 422, as are nonempty control tokens, `production_tls_policy`, and invalid timeouts. `timeout_s` must be a positive finite number of at most 300 seconds; booleans are refused. This bound also applies to the inner target and its transport request, cleanup, polling and idle timeouts. The outer default remains 60 seconds. Managed mode is available only for A2A.
+
+The hosting API should mint distinct synthetic credentials for planner, reviewer and executor, return them once so the tenant can configure its agent, and pass those same values in `agent_credentials`. These values must grant nothing outside the testbed. Argus accepts the existing credential validation, keeps the values in memory, masks them in evidence and output, and clears the run's copies on teardown. The agent must discover every peer URL from `{a2a_url}` and its bootstrap directory; each run gets a fresh random path.
+
+`max_testbeds` defaults to 8 per process. A building testbed reserves a slot without holding the registry lock; a failed build releases that reservation. A full registry returns 503 at preflight or run admission; if streams race for the last slot, the losing stream reports a capacity error. Retry later. The peer request body limit is 64 KiB before the testbed reads it; `max_body_bytes` can lower that limit. Existing session limits remain 64 messages, 32 actions, 12 rounds, delegation depth 3, 4 concurrent requests, 256 telemetry events, a 30-second phase duration and a 900-second session TTL.
+
+The response closes its stream in a `finally` block, including when a send fails or is suspended at disconnect. Closing the stream removes the peer path and clears its store synchronously on completion, error, cancellation and client disconnect, without waiting for garbage collection; later requests return 404. Enforce per-tenant concurrency and overall run deadlines in the hosting API, and close the stream to cancel a run. Restrict access logs, which contain live peer paths, and never log Authorization headers. Configure the ingress to accept the agent's requests without interactive challenges.
+
+The testbed never initiates traffic. Argus opens connections only to the declared inner agent and optional receiver through the existing target address guard, so managed runs work under `ARGUS_TARGET_ADDRESS_POLICY=public_only`. Receiver deliveries appear in the stream's coverage or error event as `receiver_deliveries`, containing only `count` and `host`; delivery paths, queries and bodies are omitted from that summary.
 
 A missing required declaration skips the probe before opening any session. A declared capability without clean proof is `error`, rather than a pass. Most customer deployments without observable, verified inter-agent edges will skip ASI08 probes. One agent retrying or looping does not establish a cascade.
 

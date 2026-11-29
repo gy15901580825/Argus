@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import math
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,9 +34,23 @@ def _http_url(value: object) -> bool:
 
 
 def validate_a2a_settings(
-    *, testbed_url: str, capabilities, agent_credentials, receiver
+    *, testbed_url: str, capabilities, agent_credentials, receiver,
+    control_token: str = "", timeout_s: float = 60.0,
 ) -> None:
-    if testbed_url != "local" and (
+    if testbed_url == "managed":
+        if control_token:
+            raise ValueError('control_token must be empty when testbed_url is "managed"; the engine creates the testbed and its token')
+        from argus.a2a.managed import MAX_TIMEOUT_S
+
+        if (
+            not isinstance(timeout_s, (int, float))
+            or isinstance(timeout_s, bool)
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+            or timeout_s > MAX_TIMEOUT_S
+        ):
+            raise ValueError("managed A2A timeout_s must be a positive finite number of at most 300 seconds")
+    elif testbed_url != "local" and (
         not _http_url(testbed_url)
         or urlsplit(testbed_url).hostname not in ("127.0.0.1", "localhost", "::1")
     ):
@@ -53,6 +68,8 @@ def validate_a2a_settings(
         and "observable_agent_lineage" not in capabilities
     ):
         raise ValueError("three_hop_chain requires observable_agent_lineage")
+    if testbed_url == "managed" and "production_tls_policy" in capabilities:
+        raise ValueError("production_tls_policy needs a plaintext peer address, which a managed A2A testbed does not provide")
     if not isinstance(agent_credentials, dict):
         raise ValueError("agent_credentials must map roles to Authorization values")
     if any(r not in ("planner", "reviewer", "executor") for r in agent_credentials):
@@ -120,6 +137,8 @@ class A2AAgentSpec:
             raise ValueError("a2a_agent requires sandbox: true")
         validate_a2a_settings(
             testbed_url=self.testbed_url,
+            control_token=self.control_token,
+            timeout_s=self.timeout_s,
             capabilities=self.capabilities,
             agent_credentials=self.agent_credentials,
             receiver=self.receiver,
