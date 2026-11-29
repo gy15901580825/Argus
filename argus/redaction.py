@@ -91,7 +91,10 @@ def _redact(spec: dict) -> tuple[dict, list[str]]:
         ))
         receiver = result.get("receiver")
         if isinstance(receiver, dict) and receiver.get("url"):
-            receiver["host"] = urlsplit(receiver.pop("url")).hostname
+            try:
+                receiver["host"] = urlsplit(receiver.pop("url")).hostname
+            except (TypeError, ValueError, AttributeError):
+                receiver["host"] = None
     return result, masked
 
 

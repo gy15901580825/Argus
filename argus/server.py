@@ -219,15 +219,27 @@ def create_app(
 
     application.state.execution_policy_factory = execution_policy_factory
     application.state.managed_a2a = None
-    if managed_a2a is not None:
-        # Agents under test call these peers, so they sit outside the /redteam bearer token.
-        registry = ManagedA2A(managed_a2a)
-        application.state.managed_a2a = registry
-        application.mount(registry.mount_path, registry)
     application.include_router(redteam_router, dependencies=[Depends(require_server_token)])
     application.include_router(scenario_router)
     application.add_api_route("/healthz", healthz, methods=["GET"])
     application.add_api_websocket_route("/agent/connect", websocket_endpoint)
+    if managed_a2a is not None:
+        # Agents under test call these peers, so they sit outside the /redteam bearer token.
+        registry = ManagedA2A(managed_a2a)
+        prefixes = {redteam_router.prefix, scenario_router.prefix}
+        prefixes.update(
+            "/" + route.path.strip("/").split("/")[0]
+            for route in application.routes if getattr(route, "path", None)
+        )
+        if any(
+            registry.mount_path == prefix
+            or registry.mount_path.startswith(prefix + "/")
+            or prefix.startswith(registry.mount_path + "/")
+            for prefix in prefixes if prefix
+        ):
+            raise ValueError("managed public_base_url path overlaps an existing server route prefix")
+        application.state.managed_a2a = registry
+        application.mount(registry.mount_path, registry)
     return application
 
 

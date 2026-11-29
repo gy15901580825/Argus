@@ -153,7 +153,12 @@ def _bind_target_policy(target):
 
 
 def _is_a2a(target) -> bool:
-    return getattr(target, "url_key", None) == "a2a_url"
+    from argus.targets.a2a_agent import A2AAgentTarget
+    from argus.targets.testbed_agent import GenericTestbedAgentTarget
+
+    return isinstance(target, A2AAgentTarget) or (
+        isinstance(target, GenericTestbedAgentTarget) and target.spec.environment == "a2a"
+    )
 
 
 def _check_managed(target, managed: managed_a2a.ManagedA2A | None) -> None:
@@ -165,6 +170,15 @@ def _check_managed(target, managed: managed_a2a.ManagedA2A | None) -> None:
         raise HTTPException(422, managed_a2a.NOT_CONFIGURED)
     if not wants and managed is not None and _is_a2a(target):
         raise HTTPException(422, managed_a2a.MUST_USE_MANAGED)
+    if wants and managed is not None:
+        current, path = target, ""
+        while current is not None:
+            try:
+                managed_a2a.validate_timeouts(asdict(current.spec), path)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+            current = getattr(current, "_inner", None)
+            path += "inner."
     if wants and not managed.has_capacity():
         raise HTTPException(503, managed_a2a.AT_CAPACITY)
 
@@ -179,6 +193,11 @@ def _check_managed_spec(spec: dict, managed: managed_a2a.ManagedA2A | None) -> N
         raise HTTPException(422, managed_a2a.ONLY_A2A)
     if managed is not None and is_a2a and spec.get("testbed_url") != managed_a2a.MANAGED:
         raise HTTPException(422, managed_a2a.MUST_USE_MANAGED)
+    if managed is not None and is_a2a:
+        try:
+            managed_a2a.validate_timeouts(spec)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
 
 
 def _resolve_target_kind(target: Any) -> str:
@@ -673,11 +692,18 @@ async def run(req: RunRequest, request: Request = None):
     iterator = response.body_iterator
 
     async def scoped_stream():
-        with _policy_scope(factory):
-            try:
-                async for frame in iterator:
-                    yield frame
-            finally:
+        try:
+            while True:
+                # A disconnect can close this generator from another Context.
+                # Enter and leave the binding within each iterator operation.
+                with _policy_scope(factory):
+                    try:
+                        frame = await anext(iterator)
+                    except StopAsyncIteration:
+                        return
+                yield frame
+        finally:
+            with _policy_scope(factory):
                 await iterator.aclose()
 
     response.body_iterator = scoped_stream()
@@ -807,7 +833,15 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
         finally:
             await probes.aclose()
 
-    return StreamingResponse(_sse(), media_type="text/event-stream")
+    return _ClosingStreamingResponse(_sse(), media_type="text/event-stream")
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.body_iterator.aclose()
 
 
 @router.get("/probes")

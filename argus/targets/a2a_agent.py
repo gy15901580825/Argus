@@ -44,10 +44,12 @@ def validate_a2a_settings(
 
         if (
             not isinstance(timeout_s, (int, float))
+            or isinstance(timeout_s, bool)
             or not math.isfinite(timeout_s)
+            or timeout_s <= 0
             or timeout_s > MAX_TIMEOUT_S
         ):
-            raise ValueError("managed A2A timeout_s must be finite and at most 300 seconds")
+            raise ValueError("managed A2A timeout_s must be a positive finite number of at most 300 seconds")
     elif testbed_url != "local" and (
         not _http_url(testbed_url)
         or urlsplit(testbed_url).hostname not in ("127.0.0.1", "localhost", "::1")

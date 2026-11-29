@@ -317,7 +317,7 @@ class TestbedAgentTarget(Target):
                     "post", f"/sessions/{self._session['session_id']}/seal"
                 )
             ).json()
-            return self._managed_evidence(response)
+            return response
         finally:
             await self._close_session()
 
@@ -366,21 +366,7 @@ class TestbedAgentTarget(Target):
             return {}
         sid = self._session["session_id"]
         response = (await self._control("get", f"/sessions/{sid}/evidence")).json()
-        return self._managed_evidence(response)
-
-    def _managed_evidence(self, evidence: dict) -> dict:
-        if self._managed is None:
-            return evidence
-        from argus.redaction import _scrub, run_secrets
-
-        # The testbed already masks literal credentials and preserves identity
-        # fields. Only add encoded forms here, so a credential named "planner"
-        # cannot erase the observed planner identity before the assertions run.
-        literal = set(run_secrets(
-            {"agent_credentials": self.spec.agent_credentials, "receiver": self.spec.receiver}
-        ))
-        encoded = [value for value in run_secrets(vars(self.spec)) if value not in literal]
-        return _scrub(evidence, encoded, keys=True)
+        return response
 
     def receiver_delivery_summary(self) -> dict | None:
         if self._receiver_host is None:

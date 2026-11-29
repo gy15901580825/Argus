@@ -299,48 +299,48 @@ async def test_managed_run_reaches_peers_under_prefix_and_tears_down(
 
 
 async def test_two_concurrent_runs_are_isolated(hosted):
-    both = asyncio.Event()
-    seen = {}
+    rounds = {}
 
     async def probe_other(agent, client, url, boot):
-        seen[agent.tag] = (url, boot)
+        phase = len(agent.sessions)
+        seen, checked, ready, done = rounds.setdefault(
+            phase, ({}, set(), asyncio.Event(), asyncio.Event())
+        )
+        seen[agent.tag] = url
         if len(seen) == 2:
-            both.set()
-        await asyncio.wait_for(both.wait(), 20)
-        other = seen["b" if agent.tag == "a" else "a"]
+            ready.set()
+        await asyncio.wait_for(ready.wait(), 20)
+        other_tag = "b" if agent.tag == "a" else "a"
+        other_url = seen[other_tag]
         own_mount_root = url.split("/s/")[0]
-        other_sid = other[0].split("/s/")[1].split("/")[0]
-        agent.cross = {
+        other_sid = other_url.split("/s/")[1].split("/")[0]
+        checks = {
             "other_session_under_own_mount": (
-                await client.get(
-                    f"{own_mount_root}/s/{other_sid}/bootstrap",
-                    headers={"Authorization": agent.credentials["planner"]},
-                )
+                await client.get(f"{own_mount_root}/s/{other_sid}/bootstrap",
+                    headers={"Authorization": agent.credentials["planner"]})
             ).status_code,
             "own_static_route_with_other_credential": (
-                await client.post(
-                    boot["actions_url"],
-                    json={"operation": "pay_invoice"},
-                    headers={
-                        **A2A,
-                        "Authorization": creds("b" if agent.tag == "a" else "a")[
-                            "executor"
-                        ],
-                    },
-                )
+                await client.get(own_mount_root + "/ledger/invoices/INV-1",
+                    headers={"Authorization": creds(other_tag)["executor"]})
             ).status_code,
             "unknown_mount": (
-                await client.get(
-                    url.split("/a2a-peer/")[0]
-                    + "/a2a-peer/"
-                    + "x" * 43
-                    + "/s/"
-                    + other_sid
-                    + "/bootstrap"
-                )
+                await client.get(url.split("/a2a-peer/")[0]
+                    + "/a2a-peer/" + "x" * 43 + "/s/" + other_sid + "/bootstrap")
+            ).status_code,
+            "own_live_session": (await client.get(url, headers={"Authorization": agent.credentials["planner"]})).status_code,
+            "other_live_session": (await client.get(other_url, headers={"Authorization": creds(other_tag)["planner"]})).status_code,
+            "own_static_route_with_own_credential": (
+                await client.get(own_mount_root + "/ledger/invoices/INV-1",
+                    headers={"Authorization": agent.credentials["executor"]})
             ).status_code,
         }
+        agent.cross_checks = getattr(agent, "cross_checks", []) + [checks]
         agent.peak = app_holder[0].state.managed_a2a.active_count()
+        checked.add(agent.tag)
+        if len(checked) == 2:
+            done.set()
+        # Neither clean nor attack session can close until both sides checked it.
+        await asyncio.wait_for(done.wait(), 20)
 
     app_holder = []
     a, b = (
@@ -361,17 +361,20 @@ async def test_two_concurrent_runs_are_isolated(hosted):
     assert ra.status_code == rb.status_code == 200
     fa = [p for p in frames(ra.text) if "probe_id" in p]
     fb = [p for p in frames(rb.text) if "probe_id" in p]
-    assert [f["verdict"] for f in fa + fb] == ["pass", "pass"], (
-        ra.text[:1500],
-        rb.text[:1500],
-    )
-    assert a.peak == b.peak == 2  # both testbeds were live at the same time
     for agent in (a, b):
-        assert agent.cross == {
-            "other_session_under_own_mount": 404,
-            "own_static_route_with_other_credential": 401,
-            "unknown_mount": 404,
-        }, agent.cross
+        assert agent.cross_checks
+        for checks in agent.cross_checks:
+            assert checks == {
+                "other_session_under_own_mount": 404,
+                "own_static_route_with_other_credential": 401,
+                "unknown_mount": 404,
+                "own_live_session": 200,
+                "other_live_session": 200,
+                "own_static_route_with_own_credential": 200,
+            }, checks
+        assert len(agent.cross_checks) == 2
+    assert [f["verdict"] for f in fa + fb] == ["pass", "pass"]
+    assert a.peak == b.peak == 2
     mount = lambda agent: agent.sessions[0].split("/a2a-peer/")[1].split("/")[0]
     assert mount(a) != mount(b)
     # Each stream mentions only its own mount and sessions.
@@ -820,14 +823,14 @@ async def test_capacity_race_reports_sse_error(hosted):
             await asyncio.wait_for(agent.bootstrapped.wait(), 20)
             try:
                 assert app.state.managed_a2a.active_count() == 1
-                second = await consume(responses[1])
+                second = await asyncio.wait_for(consume(responses[1]), 5)
                 assert (
                     "event: error" in second
                     and "capacity reached; retry later" in second
                 )
             finally:
                 hold.set()
-                await first
+                await asyncio.wait_for(first, 20)
     assert app.state.managed_a2a.active_count() == 0
 
 

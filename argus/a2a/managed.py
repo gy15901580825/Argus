@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import secrets
 import threading
 from collections.abc import Iterator
@@ -26,6 +27,45 @@ AT_CAPACITY = "managed A2A testbed capacity reached; retry later"
 MAX_TIMEOUT_S = 300
 _MAX_BODY_BYTES = 65536
 _CONTROL_BASE = "http://managed-a2a.example"
+
+
+def validate_timeouts(spec: dict, path: str = "") -> None:
+    """Bound only target and transport timing fields, never request payloads."""
+
+    def check(value, name):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 < value <= MAX_TIMEOUT_S
+        ):
+            raise ValueError(
+                f"managed A2A {name} must be a positive finite number of at most 300 seconds"
+            )
+
+    if "timeout_s" in spec and not (
+        spec["timeout_s"] is None and spec.get("transport")
+    ):
+        check(spec["timeout_s"], path + "timeout_s")
+    transport = spec.get("transport")
+    if isinstance(transport, dict):
+        timeout = transport.get("timeout")
+        if isinstance(timeout, dict):
+            for name, value in timeout.items():
+                if name.endswith("_s"):
+                    check(value, path + "transport.timeout." + name)
+        delivery = transport.get("delivery", {})
+        if isinstance(delivery, dict):
+            for name in ("interval_s", "idle_timeout_s"):
+                if name in delivery and delivery[name] is not None:
+                    check(delivery[name], path + "transport.delivery." + name)
+            wait = delivery.get("wait")
+            if isinstance(wait, dict):
+                for name in ("default_s", "max_s"):
+                    if name in wait:
+                        check(wait[name], path + "transport.delivery.wait." + name)
+    if isinstance(spec.get("inner"), dict):
+        validate_timeouts(spec["inner"], path + "inner.")
 
 
 @dataclass(frozen=True)
@@ -91,6 +131,7 @@ class ManagedA2A:
         self.base = config.public_base_url.rstrip("/")
         self.mount_path = urlsplit(self.base).path
         self._active: dict[str, ManagedTestbed] = {}
+        self._reserved = 0
         self._lock = threading.Lock()
 
     def active_count(self) -> int:
@@ -98,15 +139,18 @@ class ManagedA2A:
             return len(self._active)
 
     def has_capacity(self) -> bool:
-        return self.active_count() < self.config.max_testbeds
+        with self._lock:
+            return len(self._active) + self._reserved < self.config.max_testbeds
 
     @contextmanager
     def lease(self) -> Iterator[ManagedTestbed]:
         from argus.demo.a2a_testbed.testbed.app import create_testbed
 
         with self._lock:
-            if len(self._active) >= self.config.max_testbeds:
+            if len(self._active) + self._reserved >= self.config.max_testbeds:
                 raise RuntimeError(AT_CAPACITY)
+            self._reserved += 1
+        try:
             mount_id = secrets.token_urlsafe(32)
             token = secrets.token_urlsafe(32)
             entry = ManagedTestbed(
@@ -121,6 +165,13 @@ class ManagedA2A:
                 for route in entry.testbed.peer_app.router.routes
                 if isinstance(route, APIRoute)
             ]
+            entry.testbed.peer_app.router.redirect_slashes = False
+        except BaseException:
+            with self._lock:
+                self._reserved -= 1
+            raise
+        with self._lock:
+            self._reserved -= 1
             self._active[mount_id] = entry
         try:
             yield entry
