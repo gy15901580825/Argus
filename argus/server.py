@@ -104,6 +104,7 @@ def startup_error(
 # Import the global connection manager from separate module to avoid circular imports
 from argus.connection_manager import connection_manager
 from argus.api import RunContext, health_body, router as redteam_router
+from argus.a2a.managed import ManagedA2A, ManagedA2AConfig
 from argus.scenarios.api import router as scenario_router
 
 
@@ -192,6 +193,7 @@ def create_app(
     execution_policy_factory: Callable[
         [RunContext, TransportSpec | TransportSpecV2 | WebChatSpec], ExecutionPolicy
     ] | None = None,
+    managed_a2a: ManagedA2AConfig | None = None,
 ) -> FastAPI:
     """Create the server, optionally supplying execution policies for each run."""
     application = FastAPI(
@@ -216,6 +218,12 @@ def create_app(
         )
 
     application.state.execution_policy_factory = execution_policy_factory
+    application.state.managed_a2a = None
+    if managed_a2a is not None:
+        # Agents under test call these peers, so they sit outside the /redteam bearer token.
+        registry = ManagedA2A(managed_a2a)
+        application.state.managed_a2a = registry
+        application.mount(registry.mount_path, registry)
     application.include_router(redteam_router, dependencies=[Depends(require_server_token)])
     application.include_router(scenario_router)
     application.add_api_route("/healthz", healthz, methods=["GET"])
