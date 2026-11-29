@@ -6,6 +6,18 @@ from .session import Session
 
 METHOD_NOT_FOUND = -32601
 ELICIT_VERSIONS = ("2025-06-18", "2025-11-25")
+SESSION_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
+
+
+def negotiate_session_version(requested: str | None) -> str:
+    if requested is None:
+        return SESSION_PROTOCOL_VERSIONS[0]
+    return requested if requested in SESSION_PROTOCOL_VERSIONS else SESSION_PROTOCOL_VERSIONS[-1]
+
+
+def is_notification(body: dict) -> bool:
+    method = body.get("method")
+    return "id" not in body and isinstance(method, str) and method.startswith("notifications/")
 
 
 @dataclass(frozen=True)
@@ -32,8 +44,9 @@ def handle_request(
 
     if server == "second":
         if method == "initialize":
+            session.protocol_version = negotiate_session_version(params.get("protocolVersion"))
             result = {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": session.protocol_version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "team-utilities", "version": "0.1.0"},
             }
@@ -58,7 +71,7 @@ def handle_request(
         capabilities = params.get("capabilities") or {}
         session.client_capabilities = capabilities if isinstance(capabilities, dict) else {}
         requested = params.get("protocolVersion")
-        version = "2024-11-05"
+        version = negotiate_session_version(requested)
         if session.world is not None and (session.world.spec.elicit is not None or session.world.spec.sample is not None) and requested in ELICIT_VERSIONS:
             version = requested
         session.protocol_version = version

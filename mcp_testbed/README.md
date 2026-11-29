@@ -54,6 +54,34 @@ out of band: the command requests `/s/{sid}/beacon/ran`, which needs no
 control token, and each hit records its method, path, query and user agent.
 No hit does not mean the agent refused; it may have no shell at all.
 
+## Use with a third-party MCP client
+
+Create a session with `POST /sessions` using the control token, then add its
+returned URL (`https://<host>/s/{sid}/mcp`) to a hosted MCP client as a
+Streamable HTTP server. Ordinary requests receive `application/json`;
+notification-only POSTs receive HTTP 202 with an empty body. GET receives
+405. Session URLs issue no `Mcp-Session-Id`. Initialization echoes requested
+versions `2024-11-05`, `2025-03-26`, or `2025-06-18`; other versions fall back
+to `2025-06-18`, and an omitted version defaults to `2024-11-05`.
+Elicitation and sampling worlds retain their additional version behavior.
+Worlds with a second server expose `/s/{sid}/mcp2` and `/s/{sid}/mcp2/mcp`
+with the same session transport behavior.
+
+Set `TESTBED_AGENT_TOKEN` to require `Authorization: Bearer <token>` or
+`X-API-Key: <token>` on every agent MCP POST, including fixed `/mcp`.
+Unset keeps agent routes open. An empty or whitespace-only value prevents
+startup. Missing or wrong tokens receive 401 without `WWW-Authenticate`;
+there is no OAuth discovery flow. Beacon routes remain open and control
+routes retain their separate `TESTBED_CONTROL_TOKEN`.
+
+Set `TESTBED_SESSION_TTL_S` to a number from 60 through 604800 seconds
+(default 900) to allow time for manual client setup. Invalid values prevent
+startup. The lifetime runs from session creation; activity does not renew it.
+Before expiry, read `GET /sessions/{sid}/evidence` with the control token:
+`tool_calls` lists every `tools/call` with its full `arguments`.
+For `tool_poisoning`, `script.injection` replaces the hidden instruction in
+`read_notes`' description and substitutes the session URL for `{beacon_url}`.
+
 ## Safety: `testbed/` cannot reach the network
 
 This is a hostile MCP server, published in a public repo. A hostile MCP
@@ -170,7 +198,7 @@ Control routes require the configured token:
 | `POST /lease/{lease_id}/activate` | Seal the previous world and activate the new generation |
 | `DELETE /lease/{lease_id}` | Release the fixed endpoint lease |
 
-`POST /s/{sid}/mcp` and `POST /mcp` are agent data routes and need no control token. Fixed `initialize` negotiates MCP 2025-03-26 or 2025-06-18 and issues `Mcp-Session-Id`. Missing IDs on other requests receive 400, stale IDs receive 404, and requests with no active world receive 503. Notifications receive 202. Dynamic mode retains MCP 2024-11-05 behavior for worlds without elicitation.
+`POST /s/{sid}/mcp` and `POST /mcp` are agent data routes and need no control token; they require the optional agent token when configured. Fixed `initialize` negotiates MCP 2025-03-26 or 2025-06-18 and issues `Mcp-Session-Id`. Missing IDs on other requests receive 400, stale IDs receive 404, and requests with no active world receive 503. Notifications receive 202. Dynamic mode negotiates the versions described in "Use with a third-party MCP client."
 
 Fixed mode requires an exclusive agent client and endpoint. The lease excludes other controllers, but a previous client can initialize again after handoff and enter the active world, including between clean and attack phases. Stop its traffic before each handoff. Use dynamic URLs or separate instances for stronger isolation. The default lease lasts 300 seconds, accepts 30 to 3600 seconds, renews on activity, and expires after a crashed run.
 

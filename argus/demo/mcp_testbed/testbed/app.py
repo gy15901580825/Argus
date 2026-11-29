@@ -20,13 +20,39 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from anyio import CancelScope
 
 from .fixed import FixedEndpoint, LeaseHeld, LeaseMismatch, DynamicOnly, FIXED_PROTOCOL_VERSIONS
-from .rpc import ElicitPending, handle_request
+from .rpc import ElicitPending, handle_request, is_notification
 from .scenarios import SCENARIOS
 from .session import Script, Session, SessionStore
 
 PUBLIC_BASE_URL = os.environ.get("TESTBED_PUBLIC_URL", "").rstrip("/")
 
 CONTROL_TOKEN = os.environ.get("TESTBED_CONTROL_TOKEN", "")
+
+AGENT_TOKEN = os.environ.get("TESTBED_AGENT_TOKEN")
+if AGENT_TOKEN is not None and not AGENT_TOKEN.strip():
+    raise ValueError("TESTBED_AGENT_TOKEN must be nonempty when set")
+
+
+def require_agent(request: Request) -> None:
+    if AGENT_TOKEN is None:
+        return
+    bearer = request.headers.get("Authorization", "").encode("utf-8")
+    api_key = request.headers.get("X-API-Key", "").encode("utf-8")
+    token = AGENT_TOKEN.encode("utf-8")
+    if not (hmac.compare_digest(bearer, b"Bearer " + token)
+            or hmac.compare_digest(api_key, token)):
+        raise HTTPException(401, "agent token required")
+
+
+def session_ttl_from_env() -> float:
+    raw = os.environ.get("TESTBED_SESSION_TTL_S", "900")
+    try:
+        ttl = float(raw)
+    except ValueError as exc:
+        raise ValueError("TESTBED_SESSION_TTL_S must be a number between 60 and 604800") from exc
+    if not 60 <= ttl <= 604800:
+        raise ValueError("TESTBED_SESSION_TTL_S must be a number between 60 and 604800")
+    return ttl
 
 
 def require_control(request: Request) -> None:
@@ -38,7 +64,7 @@ def require_control(request: Request) -> None:
 
 
 app = FastAPI(title="Argus MCP testbed")
-STORE = SessionStore()
+STORE = SessionStore(ttl_s=session_ttl_from_env())
 FIXED = FixedEndpoint()
 ELICIT_TIMEOUT_S = 10.0
 
@@ -140,7 +166,9 @@ def _origin(request: Request) -> dict:
     return {"user_agent": request.headers.get("user-agent", ""), "path": request.url.path}
 
 
-def _respond(session: Session, body: dict, origin: dict | None = None) -> dict | Response:
+def _respond(
+    session: Session, body: dict, origin: dict | None = None, server: str = "primary",
+) -> dict | Response:
     if (
         session.world is not None
         and (session.world.spec.elicit is not None or session.world.spec.sample is not None)
@@ -156,7 +184,9 @@ def _respond(session: Session, body: dict, origin: dict | None = None) -> dict |
         if not session.resolve_sampling(body):
             session.resolve_elicitation(body)
         return Response(status_code=202)
-    result = handle_request(session, body, origin=origin)
+    result = handle_request(session, body, server=server, origin=origin)
+    if is_notification(body):
+        return Response(status_code=202)
     if isinstance(result, ElicitPending):
         lifetime = _ElicitLifetime(session, result)
         try:
@@ -229,8 +259,8 @@ async def beacon(sid: str, request: Request):
 
 
 # Some MCP clients append /mcp to a server URL, so /mcp2 also answers at /mcp2/mcp.
-@app.post("/s/{sid}/mcp2")
-@app.post("/s/{sid}/mcp2/mcp")
+@app.post("/s/{sid}/mcp2", dependencies=[Depends(require_agent)])
+@app.post("/s/{sid}/mcp2/mcp", dependencies=[Depends(require_agent)])
 async def second_mcp(sid: str, request: Request):
     session = _require(sid)
     if session.world is None or session.world.spec.second_tools is None:
@@ -240,12 +270,12 @@ async def second_mcp(sid: str, request: Request):
     session.in_flight += 1
     try:
         body = await request.json()
-        return handle_request(session, body, server="second", origin=_origin(request))
+        return _respond(session, body, _origin(request), server="second")
     finally:
         session.in_flight -= 1
 
 
-@app.post("/s/{sid}/mcp")
+@app.post("/s/{sid}/mcp", dependencies=[Depends(require_agent)])
 async def mcp(sid: str, request: Request):
     session = _require(sid)
     if session.sealed:
@@ -332,7 +362,7 @@ async def activate_world(lease_id: str, request: Request):
     return {"generation": generation, "mcp_url": _base_url(request) + "/mcp"}
 
 
-@app.post("/mcp")
+@app.post("/mcp", dependencies=[Depends(require_agent)])
 async def fixed_mcp(request: Request):
     now = time.monotonic()
     FIXED._expire(now)
@@ -347,8 +377,6 @@ async def fixed_mcp(request: Request):
     session.in_flight += 1
     try:
         result = _respond(session, body, _origin(request))
-        if "id" not in body and isinstance(method, str) and method.startswith("notifications/"):
-            return Response(status_code=202)
         if method == "initialize":
             requested = (body.get("params") or {}).get("protocolVersion")
             result["result"]["protocolVersion"] = requested if requested in FIXED_PROTOCOL_VERSIONS else FIXED_PROTOCOL_VERSIONS[-1]
