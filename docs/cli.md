@@ -397,7 +397,7 @@ unavailable under public_only. Service workers and downloads are disabled.
 A hosting process must also enable the Chromium sandbox and enforce OS or pod-level
 egress denial for private, link-local and platform addresses. The engine proxy alone
 does not contain a compromised renderer. Keep hosted web_chat refused until those
-controls are in place. See the [target-spec cookbook](onboarding/target-spec-cookbook.md#web_chat)
+controls are in place. See the [target-spec cookbook](https://github.com/gy15901580825/Argus/blob/main/docs/onboarding/target-spec-cookbook.md#web_chat)
 for policy setup and run-output fields.
 
 Full configuration reference: [target spec cookbook](https://github.com/gy15901580825/Argus/blob/main/docs/onboarding/target-spec-cookbook.md).
