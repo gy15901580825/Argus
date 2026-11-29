@@ -348,3 +348,24 @@ def test_managed_receiver_run_json_contains_only_host():
     assert record["target_spec"]["receiver"] == {"host": "receiver.example"}
     assert "/private/path" not in json.dumps(record)
     assert "private_query" not in json.dumps(record)
+
+
+async def test_unknown_mount_is_404_even_with_oversized_body(hosted):
+    app = create_app(
+        managed_a2a=ManagedA2AConfig(
+            "https://runner.example/a2a-peer",
+            max_body_bytes=4,
+        )
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        with app.state.managed_a2a.lease():
+            for body in (b"", b"oversized"):
+                response = await client.post(
+                    "/a2a-peer/unknown/telemetry",
+                    content=body,
+                )
+                assert response.status_code == 404
+                assert response.json()["code"] == "session_unknown"
