@@ -219,7 +219,7 @@ def resolve_secret(ref: SecretRef, policy: ExecutionPolicy):
     return normalize_auth_secret(value, strip_final_newline=ref.strip_final_newline)
 
 
-def normalize_auth_secret(value: str, *, strip_final_newline: bool = False) -> str:
+def normalize_auth_secret(value: str, *, strip_final_newline: bool = False, visible_ascii: bool = False) -> str:
     """Validate bounded HTTP authentication text, optionally trimming a file newline."""
     if not isinstance(value, str) or not value or len(value.encode()) > 65536:
         raise ValueError("Secret reference is empty or exceeds maximum")
@@ -229,7 +229,9 @@ def normalize_auth_secret(value: str, *, strip_final_newline: bool = False) -> s
             if value.endswith("\r\n")
             else value[:-1] if value.endswith("\n") else value
         )
-    if not value or any(not 32 <= ord(char) <= 126 for char in value):
+    if not value or "\r" in value or "\n" in value:
+        raise ValueError("Secret is invalid for HTTP authentication")
+    if visible_ascii and any(not 32 <= ord(char) <= 126 for char in value):
         raise ValueError("Secret is invalid for HTTP authentication")
     return value
 

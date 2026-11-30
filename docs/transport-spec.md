@@ -832,17 +832,23 @@ app = create_app(execution_policy_factory=policy_for_run)
 For hosted `browser_use` traps, `create_app` also accepts
 `hosted_traps=HostedTrapsConfig(service_url="https://hosted-trap.example", owner_token=provider)`.
 Import `HostedTrapsConfig` from `argus.server` or `argus.targets.hosted_trap`.
-Each provider call and hosted cleanup have a 10-second bound. Owner tokens must
+Awaitable provider results and hosted cleanup have a 10-second bound.
+Sync providers run on the event loop and must return quickly; providers doing
+I/O should be async. Owner tokens must
 be visible ASCII without control characters; invalid values produce a fixed
 provider error before transport. Hosted specs (including nested inners) accept
 only `hosted.run_ttl_s`; omitted or null `hosted` uses the configured origin.
-Non-hosted specs retain client-agent routing. An unresolved create is reported
-as incomplete cleanup, with `run_ttl_s` as the backstop.
+Non-hosted specs retain client-agent routing. A create that may have reached the
+service but remains unresolved is reported
+as incomplete cleanup, with `run_ttl_s` as the backstop. Token failures and 4xx
+create responses have no open cleanup entry. Existing transport bearer/header
+secret normalization is unchanged; the strict character check applies only to
+hosted owner tokens.
 The hosting process supplies the origin and a callable that returns a string or
 awaitable string, called afresh for every owner-token use. Provider failures use
 a fixed message, and returned tokens are masked before use. A request selects
 `trap_mode: hosted` and may send only `hosted.run_ttl_s`; origin and token-env
-fields return 422, as do local trap settings on this opted-in server. The trap
+fields return 422, as do local trap settings in hosted specs. The trap
 origin stays under the same address policy as the HTTP wrapper, with no exemption
 under `public_only`. Both local and server hosted runs skip the nine visual probes,
 both click-swap probes and the login-redirect probe before any target call.

@@ -1016,7 +1016,12 @@ class BrowserUseTarget(Target):
                     self._hosted_cleanup.append(record)
 
                     async def create():
-                        run = await self._hosted_client.create_run()
+                        try:
+                            run = await self._hosted_client.create_run()
+                        except BaseException as exc:
+                            if not getattr(exc, "request_may_have_reached_service", True):
+                                self._hosted_cleanup.remove(record)
+                            raise
                         self._hosted_runs.append(run)
                         self._hosted_cleanup.remove(record)
                         return run
