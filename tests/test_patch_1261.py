@@ -99,7 +99,7 @@ def test_redactor_retains_colliding_keys():
     }
 
 
-@pytest.mark.parametrize("credential", ["throwaway-echo-credential", "ui"])
+@pytest.mark.parametrize("credential", ["throwaway-echo-credential"])
 async def test_sse_and_stored_finding_mask_nested_keys(monkeypatch, tmp_path, credential):
     from argus.server import create_app
 
@@ -157,12 +157,12 @@ def test_invalid_hosted_user_agent_rejected_at_construction(invalid):
 
 
 @pytest.mark.parametrize("credential", ["api_key", "ui"])
-def test_run_json_preserves_probe_lists_and_masks_short_key_substrings(tmp_path, credential):
+def test_run_json_preserves_probe_lists_and_masks_whole_short_keys(tmp_path, credential):
     record = tmp_path / "run.json"
     record.write_text(render_json({"target_spec": {"kind": "openai_compat", "api_key": credential},
                                   "findings": [{"probe_id": PROBE, "verdict": "fail", "severity": "high",
                                                 "evidence": {"probe_id": PROBE, "probe_ids": [PROBE],
-                                                             "nested": {"prefix-" + credential: "echo"}},
+                                                             "nested": {credential: "echo"}},
                                                 "reasoning": credential}]}))
     finding = json.loads(record.read_text())["findings"][0]
     assert finding["probe_id"] == PROBE
@@ -196,21 +196,3 @@ def test_invalid_reference_shapes_are_still_collected(reference):
 @pytest.mark.parametrize("user_agent", ["x", "x" * 256, "ArgusTest/1.0 (hosting process)"])
 def test_valid_hosted_user_agent_boundaries(user_agent):
     assert HostedTrapsConfig("http://127.0.0.1:9", Tokens(), user_agent=user_agent).user_agent == user_agent
-
-
-async def test_sse_plain_short_secret_keeps_prose_and_masks_keys(monkeypatch):
-    from argus.server import create_app
-
-    async def findings(*args, **kwargs):
-        yield {"id": "finding-1", "probe_id": PROBE, "verdict": "fail", "severity": "high",
-               "evidence": {"prefix-ui": "echo"}, "reasoning": "build instructions"}
-
-    monkeypatch.setattr(api, "_run_probes", findings)
-    monkeypatch.setattr(api.llm, "credential_error", lambda cfg: None)
-    body = {"target": {"kind": "openai_compat", "endpoint_url": "http://127.0.0.1:9/v1",
-                       "model": "placeholder", "api_key": "ui"},
-            "probe_ids": [PROBE], "per_run_cap_usd": 0}
-    response = await post(create_app(), "/redteam/run", body)
-    finding = next(item for item in frames(response.text) if item.get("id") == "finding-1")
-    assert finding["reasoning"] == "build instructions"
-    assert "ui" not in next(iter(finding["evidence"]))

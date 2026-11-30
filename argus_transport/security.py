@@ -158,7 +158,8 @@ class Redactor:
 
     def clean(self, value, *, key_secrets=()):
         secrets = sorted(self.values, key=len, reverse=True)
-        key_values = sorted(self.values.union(key_secrets), key=len, reverse=True)
+        key_values = set(key_secrets)
+        key_substrings = sorted((s for s in key_values if len(s) >= 4), key=len, reverse=True)
 
         def mask(text, values):
             for secret in values:
@@ -173,7 +174,12 @@ class Redactor:
             if isinstance(item, dict):
                 out = {}
                 for key, val in item.items():
-                    new_key = mask(str(key), key_values)
+                    new_key = str(key)
+                    if new_key in key_values:
+                        new_key = "<redacted>"
+                    else:
+                        new_key = mask(new_key, key_substrings)
+                    new_key = mask(new_key, secrets)
                     if key in self.preserve_keys:
                         new_key = key
                     base, n = new_key, 1

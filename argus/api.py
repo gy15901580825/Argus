@@ -866,7 +866,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         def frame(payload: dict, event: str | None = None) -> bytes:
             payload = json.loads(json.dumps(payload))
             prefix = f"event: {event}\n" if event is not None else ""
-            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets, keys=True, key_secrets=key_secrets), key_secrets=key_secrets))}\n\n".encode()
+            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False), key_secrets=key_secrets))}\n\n".encode()
 
         try:
             while True:

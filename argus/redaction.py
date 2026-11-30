@@ -171,11 +171,11 @@ def run_secrets(target_spec: dict, secret_values: Iterable[str] = ()) -> list[st
 
 
 def run_key_secrets(target_spec: dict, secret_values: Iterable[str] = ()) -> list[str]:
-    """Credentials eligible for substring key masking even when shorter than VALUE_MIN."""
+    """Credentials eligible for key masking under the VALUE_MIN length rule."""
     return _ordered((*secret_values, *_redact(target_spec or {}, credentials_only=True)[1]))
 
 
-def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: Iterable[str] | None = None) -> Any:
+def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: Iterable[str] | None = None, mask_non_credentials: bool = True) -> Any:
     """Mask values and keys, restoring engine names after masking; unknown keys stay masked.
 
     Direct secret lists default to credentials. Spec-derived callers supply their credential subset.
@@ -194,9 +194,7 @@ def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: I
             for k, v in item.items():
                 new_k = k
                 if keys and isinstance(k, str):
-                    new_k = mask_text(k, secrets)
-                    for secret in credentials:
-                        new_k = new_k.replace(secret, MASK)
+                    new_k = mask_text(k, secrets if mask_non_credentials else credentials)
                     if k in owned_keys:
                         new_k = k
                 base, n = new_k, 1

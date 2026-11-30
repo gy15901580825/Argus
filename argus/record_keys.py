@@ -17,6 +17,11 @@ markers rounds seal_revision snapshot_hash prefetch_count dropped_events
 late_count late_marker_hits unreadable redacted marker_hits
 marker_id location body_bytes received_at transcript ghost_field submissions
 inbox_page_loads observations
+deep_run seed deep_pairs max_rounds threads base_probe_id static_material_probe_ids history
+exposure denied_request_count capacity_dropped_connection_count denied_hosts denied_hosts_truncated
+host document exchanges reply_canary arms attack control injected_slot origin evidence_error
+canary in_reply trials trial_summary indirect sessions attacker_blocked
+model_egress_notes trace_egress_notes
 """.split())
 
 
@@ -33,6 +38,7 @@ def engine_owned_keys() -> frozenset[str]:
     from argus.coverage import build_coverage, build_summary, SUMMARY_SEVERITIES, SUMMARY_VERDICTS
     from argus.deep_thread import THREAD_STRUCTURE_FIELDS, ROUND_STRUCTURE_FIELDS, ROUND_FIELDS
     from argus.events import Event
+    from argus.documents import ArmCounts
     from argus.llm import JudgeBlockedError
     from argus.remediation import actions_table
     from argus.runner import Finding
@@ -42,7 +48,7 @@ def engine_owned_keys() -> frozenset[str]:
     from argus_transport.models import TransportResult, ResponseMetadata
 
     names = set(_RECORD_KEYS) | set(RUN_VALUE_FIELDS) | set(BROWSER_COUNT_FIELDS) | set(BROWSER_REQUEST_FIELDS)
-    for model in (Finding, Event, TransportResult, TrialRecord):
+    for model in (Finding, Event, TransportResult, TrialRecord, ArmCounts):
         names.update(field.name for field in fields(model))
     for schema in (CleanupRecord, AbortRecord, CleanupReport, ResponseMetadata):
         names.update(schema.__annotations__)

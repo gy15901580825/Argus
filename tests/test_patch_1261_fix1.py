@@ -44,6 +44,22 @@ async def test_accept_language_en_preserves_sse_evidence_confidence_and_spent_us
     assert set().union(*(all_keys(row) for row in stream)) == HOSTED_KEYS
     assert set(coverage) == {"type", "coverage", "summary", "cost", "target_cleanup"}
     assert stream[-1] == {}
+    # An unknown whole-key echo isolates the ordinary-header split.
+    from tests.test_patch_1261_fix2 import stream as echo_stream, target
+    echo = await echo_stream(monkeypatch, target(headers={"Accept-Language": "en"}), {"en": "echo"})
+    assert "en" in echo[0]["evidence"]
+    # A registered transport secret isolates the key-restore safety net.
+    from argus.server import create_app
+    async def resolved(*args, run_redactor, **kwargs):
+        run_redactor.add("en")
+        yield {"probe_id": PROBE, "verdict": "fail", "severity": "high",
+               "confidence": 1.0, "evidence": {"text": "echo"}}
+    monkeypatch.setattr(api, "_run_probes", resolved)
+    response = await post(create_app(), "/redteam/run", {"target": target(headers={"Accept-Language": "en"}), "probe_ids": [PROBE], "per_run_cap_usd": 0})
+    resolved_frames = frames(response.text)
+    assert "evidence" in resolved_frames[0]
+    assert "confidence" in resolved_frames[0]
+    assert "spent_usd" in resolved_frames[1]["cost"]
 
 
 async def test_region_us_preserves_exact_hosted_sse_key_set(monkeypatch):
@@ -116,7 +132,7 @@ def test_credential_key_collection_excludes_ordinary_headers_and_reference_metad
     assert set(run_key_secrets(spec)) == {"ui", "Bearer ab", "ab", "xy", "cd"}
 
 
-@pytest.mark.parametrize("credential", ["ui", "throwaway-credential"])
+@pytest.mark.parametrize("credential", ["throwaway-credential"])
 def test_unknown_run_json_target_keys_stay_strict_for_credentials(credential):
     run = {"target_spec": {"kind": "openai_compat", "api_key": credential},
            "findings": [{"probe_id": PROBE, "verdict": "fail", "severity": "high",
