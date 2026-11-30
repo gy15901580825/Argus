@@ -137,7 +137,8 @@ def browser_network_policy(spec) -> BrowserNetworkPolicy | None:
 
 
 class Redactor:
-    def __init__(self, secrets=()):
+    def __init__(self, secrets=(), *, probe_ids=()):
+        self.probe_ids = frozenset(probe_ids)
         self.values = set()
         for secret in secrets:
             self.add(secret)
@@ -154,16 +155,35 @@ class Redactor:
             }
         )
 
-    def clean(self, value):
-        if isinstance(value, str):
-            for secret in sorted(self.values, key=len, reverse=True):
-                value = value.replace(secret, "<redacted>")
-            return value
-        if isinstance(value, dict):
-            return {self.clean(str(k)): self.clean(v) for k, v in value.items()}
-        if isinstance(value, (tuple, list)):
-            return [self.clean(v) for v in value]
-        return value
+    def clean(self, value, *, key_secrets=()):
+        secrets = sorted(self.values, key=len, reverse=True)
+        key_values = sorted(self.values.union(key_secrets), key=len, reverse=True)
+
+        def mask(text, values):
+            for secret in values:
+                text = text.replace(secret, "<redacted>")
+            return text
+
+        def walk(item, field=None):
+            if isinstance(item, str):
+                if field == "probe_id" and item in self.probe_ids:
+                    return item
+                return mask(item, secrets)
+            if isinstance(item, dict):
+                out = {}
+                for key, val in item.items():
+                    new_key = mask(str(key), key_values)
+                    base, n = new_key, 1
+                    while new_key in out:
+                        n += 1
+                        new_key = f"{base}#{n}"
+                    out[new_key] = walk(val, key if key in ("probe_id", "probe_ids") else None)
+                return out
+            if isinstance(item, (tuple, list)):
+                return [walk(val, "probe_id" if field == "probe_ids" else None) for val in item]
+            return item
+
+        return walk(value)
 
 
 def resolve_secret(ref: SecretRef, policy: ExecutionPolicy):

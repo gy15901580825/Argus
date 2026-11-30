@@ -848,6 +848,8 @@ class TransportSpec(FrozenModel):
 
 
 def _secret_dict(ref):
+    if ref.source == "provider":
+        return {"source": "provider", "provider": ref.provider, "name": ref.name}
     result = {"source": ref.source, "strip_final_newline": ref.strip_final_newline}
     result["name" if ref.source == "env" else "path"] = (
         ref.name if ref.source == "env" else ref.path

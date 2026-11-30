@@ -29,6 +29,7 @@ from argus_transport import (
 )
 from argus.witness import WitnessSpec, binds_canary, current_witness
 from argus_transport.security import Redactor, redacted_transport_logs
+from argus.redaction import canonical_probe_ids
 from dataclasses import dataclass, field, fields
 from typing import ClassVar
 from urllib.parse import parse_qsl, quote_plus, unquote_plus, urlsplit
@@ -541,7 +542,7 @@ class BrowserUseTarget(Target):
         self._hosted_cleanup = []
         self._hosted_probe_count = 0
         self._hosted_traps = None
-        self._hosted_redactor = Redactor()
+        self._hosted_redactor = Redactor(probe_ids=canonical_probe_ids())
         self.supports_history = (
             spec.transport is not None and spec.transport.session.mode != "none"
         )
@@ -1000,6 +1001,7 @@ class BrowserUseTarget(Target):
                 self._hosted_client = HostedClient(
                     self.spec.hosted,
                     owner_token=self._hosted_traps.owner_token if self._hosted_traps is not None else None,
+                    user_agent=self._hosted_traps.user_agent if self._hosted_traps is not None else None,
                     redactor=self._hosted_redactor,
                 )
             lease_s = min(10800, math.ceil(

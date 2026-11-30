@@ -85,7 +85,8 @@ async def services(*, block=False, redirect=False, poll=False, delete_failure=Fa
     async def handle(req):
         body = await req.json() if req.can_read_body else None
         calls.append({"method": req.method, "path": req.path, "body": body,
-                      "authorization": req.headers.get("Authorization")})
+                      "authorization": req.headers.get("Authorization"),
+                      "user_agent": req.headers.get("User-Agent")})
         if req.path == "/wrapper":
             seen.set()
             if block:
