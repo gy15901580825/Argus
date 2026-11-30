@@ -137,8 +137,9 @@ def browser_network_policy(spec) -> BrowserNetworkPolicy | None:
 
 
 class Redactor:
-    def __init__(self, secrets=(), *, probe_ids=()):
+    def __init__(self, secrets=(), *, probe_ids=(), preserve_keys=()):
         self.probe_ids = frozenset(probe_ids)
+        self.preserve_keys = frozenset(preserve_keys)
         self.values = set()
         for secret in secrets:
             self.add(secret)
@@ -173,6 +174,8 @@ class Redactor:
                 out = {}
                 for key, val in item.items():
                     new_key = mask(str(key), key_values)
+                    if key in self.preserve_keys:
+                        new_key = key
                     base, n = new_key, 1
                     while new_key in out:
                         n += 1

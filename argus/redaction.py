@@ -8,6 +8,7 @@ from urllib.parse import quote, urlsplit
 
 from argus.mcp_scan.known_secrets import VALUE_MIN
 from argus_transport.models import SecretRef
+from argus.record_keys import engine_owned_keys
 
 MASK = "***"
 _SECRET_KEY_SUFFIXES = ("key", "token", "authheader")
@@ -75,7 +76,27 @@ def _mask_headers(value: Any, masked: list[str]) -> Any:
     return MASK
 
 
-def _redact(spec: dict) -> tuple[dict, list[str]]:
+def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
+    if isinstance(value, dict):
+        for name, credential in value.items():
+            if auth or _is_secret_key(str(name)):
+                _strings(credential, masked)
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (list, tuple)) and item:
+                if auth or _is_secret_key(str(item[0])):
+                    _strings(list(item[1:]), masked)
+            elif isinstance(item, dict):
+                for name, credential in item.items():
+                    if _is_secret_key(str(name)):
+                        _strings(credential, masked)
+                if auth or _is_secret_key(str(item.get("name", ""))):
+                    _strings(item.get("value"), masked)
+    elif auth:
+        _strings(value, masked)
+
+
+def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
     masked: list[str] = []
 
     def walk(value: Any, path: tuple = ()) -> Any:
@@ -91,7 +112,11 @@ def _redact(spec: dict) -> tuple[dict, list[str]]:
                     _strings([e.get("value") for e in v], masked)
                     out[k] = [{**e, "value": MASK} if "value" in e else walk(e) for e in v]
                 elif isinstance(k, str) and _is_header_key(k):
-                    out[k] = _mask_headers(v, masked)
+                    if credentials_only:
+                        _credential_headers(v, masked, auth="auth" in path)
+                        out[k] = _mask_headers(v, [])
+                    else:
+                        out[k] = _mask_headers(v, masked)
                 elif isinstance(k, str) and _is_secret_key(k):
                     _strings(v, masked)
                     out[k] = MASK
@@ -145,9 +170,19 @@ def run_secrets(target_spec: dict, secret_values: Iterable[str] = ()) -> list[st
     return _ordered((*secret_values, *_redact(target_spec or {})[1]))
 
 
-def _scrub(value: Any, secrets: list[str], keys: bool = False) -> Any:
-    """Mask values, preserving catalog ids in probe fields; mask key substrings strictly."""
+def run_key_secrets(target_spec: dict, secret_values: Iterable[str] = ()) -> list[str]:
+    """Credentials eligible for substring key masking even when shorter than VALUE_MIN."""
+    return _ordered((*secret_values, *_redact(target_spec or {}, credentials_only=True)[1]))
+
+
+def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: Iterable[str] | None = None) -> Any:
+    """Mask values and keys, restoring engine names after masking; unknown keys stay masked.
+
+    Direct secret lists default to credentials. Spec-derived callers supply their credential subset.
+    """
     probe_ids = canonical_probe_ids()
+    owned_keys = engine_owned_keys() if keys else ()
+    credentials = secrets if key_secrets is None else _ordered(key_secrets)
 
     def walk(item: Any, field: str | None = None) -> Any:
         if isinstance(item, str):
@@ -159,8 +194,11 @@ def _scrub(value: Any, secrets: list[str], keys: bool = False) -> Any:
             for k, v in item.items():
                 new_k = k
                 if keys and isinstance(k, str):
-                    for secret in secrets:
+                    new_k = mask_text(k, secrets)
+                    for secret in credentials:
                         new_k = new_k.replace(secret, MASK)
+                    if k in owned_keys:
+                        new_k = k
                 base, n = new_k, 1
                 while new_k in out:
                     n += 1

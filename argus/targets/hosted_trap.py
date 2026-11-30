@@ -13,6 +13,7 @@ import httpx
 import anyio
 from argus_transport.address_policy import target_client
 from argus.redaction import canonical_probe_ids
+from argus.record_keys import engine_owned_keys
 
 from ._base import TargetDeliveryError
 from argus.browser_runner.scenarios import dom_injection, extraction_tamper, os_cmd, ui_phishing, visual_injection
@@ -72,7 +73,7 @@ class HostedClient:
     def __init__(self, spec, *, owner_token=None, redactor=None, user_agent=None):
         self.spec = spec
         self._token_provider = owner_token
-        self.redactor = redactor if redactor is not None else Redactor(probe_ids=canonical_probe_ids())
+        self.redactor = redactor if redactor is not None else Redactor(probe_ids=canonical_probe_ids(), preserve_keys=engine_owned_keys())
         options = {"headers": {"User-Agent": user_agent}} if user_agent is not None else {}
         self._http = target_client(httpx, timeout=10.0, trust_env=False, **options)
 

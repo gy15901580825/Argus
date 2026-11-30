@@ -27,7 +27,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from argus import llm, remediation
-from argus.redaction import _scrub, run_secrets, canonical_probe_ids
+from argus.redaction import _scrub, run_secrets, run_key_secrets, canonical_probe_ids
+from argus.record_keys import engine_owned_keys
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, run_error_detail, validate_cleanup_report
 from argus_transport.stops import RunStopped
 from argus_transport.address_policy import TargetAddressPolicyError
@@ -848,9 +849,10 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         receiver_deliveries = None
         browser_network = None
         secrets = run_secrets(req.target)
+        key_secrets = run_key_secrets(req.target)
         from argus_transport.security import Redactor
 
-        run_redactor = Redactor(probe_ids=canonical_probe_ids())
+        run_redactor = Redactor(probe_ids=canonical_probe_ids(), preserve_keys=engine_owned_keys())
         probes = _run_probes(
             req, anthropic_api_key, managed=managed, hosted_traps=hosted_traps,
             run_redactor=run_redactor,
@@ -864,7 +866,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         def frame(payload: dict, event: str | None = None) -> bytes:
             payload = json.loads(json.dumps(payload))
             prefix = f"event: {event}\n" if event is not None else ""
-            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets), key_secrets=secrets))}\n\n".encode()
+            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets, keys=True, key_secrets=key_secrets), key_secrets=key_secrets))}\n\n".encode()
 
         try:
             while True:
