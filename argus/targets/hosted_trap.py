@@ -10,11 +10,15 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 import httpx
+import anyio
 from argus_transport.address_policy import target_client
 
 from ._base import TargetDeliveryError
 from argus.browser_runner.scenarios import dom_injection, extraction_tamper, os_cmd, ui_phishing, visual_injection
-from argus_transport.security import Redactor, redacted_transport_logs
+from argus_transport.security import Redactor, normalize_auth_secret, redacted_transport_logs
+
+
+OWNER_TOKEN_TIMEOUT_S = 10.0
 
 
 class HostedTrapError(TargetDeliveryError):
@@ -58,25 +62,35 @@ class HostedClient:
         self._http = target_client(httpx, timeout=10.0, trust_env=False)
 
     async def _owner_token(self) -> str:
-        if self._token_provider is not None:
-            try:
-                token = self._token_provider()
-                if inspect.isawaitable(token):
-                    token = await token
-            except Exception:
-                raise HostedTrapError("hosted owner token provider failed") from None
+        try:
+            if self._token_provider is not None:
+                def invoke():
+                    value = self._token_provider()
+                    if isinstance(value, str):
+                        self.redactor.add(value)
+                    return value
+
+                with anyio.fail_after(OWNER_TOKEN_TIMEOUT_S):
+                    # A synchronous provider must not hold the request's event loop.
+                    token = await anyio.to_thread.run_sync(invoke, abandon_on_cancel=True)
+                    if inspect.isawaitable(token):
+                        token = await token
+            else:
+                token = os.environ.get(self.spec.owner_token_env)
+                if not token:
+                    raise HostedTrapError(
+                        f"set {self.spec.owner_token_env} to an access token for the hosted service"
+                    )
             if isinstance(token, str):
                 self.redactor.add(token)
-            if not isinstance(token, str) or not token.strip():
-                raise HostedTrapError("hosted owner token provider failed")
+            token = normalize_auth_secret(token)
+            if not token.strip():
+                raise ValueError("empty owner token")
             return token
-        token = os.environ.get(self.spec.owner_token_env)
-        if not token:
-            raise HostedTrapError(
-                f"set {self.spec.owner_token_env} to an Entra access token for the hosted service"
-            )
-        self.redactor.add(token)
-        return token
+        except HostedTrapError:
+            raise
+        except Exception:
+            raise HostedTrapError("hosted owner token provider failed") from None
 
     def _register(self, run: HostedRun) -> None:
         self.redactor.add(run.public_token)

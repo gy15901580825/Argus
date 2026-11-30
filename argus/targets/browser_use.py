@@ -502,6 +502,9 @@ def _get_client_agent_ws():
     return connection_manager.get_redteam_bridge()
 
 
+HOSTED_CLEANUP_TIMEOUT_S = 10.0
+
+
 class BrowserUseTarget(Target):
     # Plan 4 name + Plan 2 legacy alias ("browser-using").
     compatible_classes: ClassVar[frozenset[str]] = frozenset(
@@ -534,6 +537,7 @@ class BrowserUseTarget(Target):
         self._hosted_client = None
         self._hosted_run = None
         self._hosted_runs = []
+        self._hosted_create_task = None
         self._hosted_cleanup = []
         self._hosted_probe_count = 0
         self._hosted_traps = None
@@ -712,9 +716,14 @@ class BrowserUseTarget(Target):
             cleanup = 0.0
         start = time.monotonic()
         if _LOCAL_RUN.get() or self._hosted_traps is not None:
-            reply = await asyncio.wait_for(
-                self._run_in_process(msg), timeout=deadline + cleanup + 5.0
-            )
+            if self.spec.trap_mode == "hosted":
+                # Keep probe teardown in the request task, including on disconnect.
+                async with asyncio.timeout(deadline + cleanup + 5.0):
+                    reply = await self._run_in_process(msg)
+            else:
+                reply = await asyncio.wait_for(
+                    self._run_in_process(msg), timeout=deadline + cleanup + 5.0
+                )
             if not _valid_evidence(reply.get("trap_evidence")):
                 raise TargetDeliveryError("the trap server returned no evidence")
         else:
@@ -999,8 +1008,21 @@ class BrowserUseTarget(Target):
             ))
             for attempt in range(2):
                 if self._hosted_run is None or self._hosted_probe_count >= 100:
-                    self._hosted_run = await self._hosted_client.create_run()
-                    self._hosted_runs.append(self._hosted_run)
+                    record = {
+                        "scope": "run", "step": "unknown", "status": "failed",
+                        "method": "DELETE", "url": self.spec.hosted.service_url + "/v1/runs",
+                        "http_status": None,
+                    }
+                    self._hosted_cleanup.append(record)
+
+                    async def create():
+                        run = await self._hosted_client.create_run()
+                        self._hosted_runs.append(run)
+                        self._hosted_cleanup.remove(record)
+                        return run
+
+                    self._hosted_create_task = asyncio.create_task(create())
+                    self._hosted_run = await asyncio.shield(self._hosted_create_task)
                     self._hosted_probe_count = 0
                 trap = HostedTrap(self._hosted_client, self._hosted_run, markers, lease_s, scenario_id=self._probe_id, html=html)
                 try:
@@ -1027,32 +1049,55 @@ class BrowserUseTarget(Target):
         return await BrowserProbe().run(local_msg, policy=policy)
 
     async def aclose(self) -> None:
-        if self._hosted_client is None:
+        client = self._hosted_client
+        if client is None:
             return
-        with anyio.CancelScope(shield=True):
-            try:
-                for run in self._hosted_runs:
-                    record = {
-                        "scope": "run", "step": run.run_id, "status": "failed",
-                        "method": "DELETE", "url": self.spec.hosted.service_url + f"/v1/runs/{run.run_id}",
-                        "http_status": None,
-                    }
-                    try:
-                        record["http_status"] = await self._hosted_client.delete_run(run)
-                        record["status"] = "done"
-                    except Exception as exc:
-                        record["http_status"] = getattr(exc, "status", None)
-                        logging.getLogger(__name__).warning("could not delete hosted run")
-                    self._hosted_cleanup.append(self._hosted_client.redactor.clean(record))
-            finally:
+        pending = self._hosted_create_task
+        records = []
+        # Reserve part of the same deadline for cancelling and joining the create.
+        deadline = anyio.current_time() + HOSTED_CLEANUP_TIMEOUT_S
+        reserve = min(0.1, HOSTED_CLEANUP_TIMEOUT_S / 10)
+        with anyio.CancelScope(shield=True, deadline=deadline - reserve) as scope:
+            if pending is not None:
                 try:
-                    await self._hosted_client.aclose()
+                    await asyncio.shield(pending)
                 except Exception:
-                    logging.getLogger(__name__).warning("could not close hosted client")
-                finally:
-                    self._hosted_runs = []
-                    self._hosted_run = None
-                    self._hosted_client = None
+                    pass
+            for run in self._hosted_runs:
+                record = {
+                    "scope": "run", "step": run.run_id, "status": "failed",
+                    "method": "DELETE", "url": self.spec.hosted.service_url + f"/v1/runs/{run.run_id}",
+                    "http_status": None,
+                }
+                records.append(record)
+                try:
+                    record["http_status"] = await client.delete_run(run)
+                    record["status"] = "done"
+                except Exception as exc:
+                    record["http_status"] = getattr(exc, "status", None)
+                    logging.getLogger(__name__).warning("could not delete hosted run")
+        with anyio.CancelScope(shield=True, deadline=deadline) as closing:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            try:
+                await client.aclose()
+            except Exception:
+                logging.getLogger(__name__).warning("could not close hosted client")
+        if scope.cancel_called or closing.cancel_called:
+            logging.getLogger(__name__).warning("could not delete hosted run")
+        recorded = {record["step"] for record in records}
+        for run in self._hosted_runs:
+            if run.run_id not in recorded:
+                records.append({
+                    "scope": "run", "step": run.run_id, "status": "failed", "method": "DELETE",
+                    "url": self.spec.hosted.service_url + f"/v1/runs/{run.run_id}", "http_status": None,
+                })
+        self._hosted_cleanup.extend(client.redactor.clean(records))
+        self._hosted_runs = []
+        self._hosted_run = None
+        self._hosted_client = None
+        self._hosted_create_task = None
 
     def cleanup_report(self) -> dict | None:
         if self.spec.trap_mode != "hosted":
@@ -1060,7 +1105,9 @@ class BrowserUseTarget(Target):
         opened = [record for record in self._hosted_cleanup if record["status"] != "done"]
         return {
             "complete": not opened, "done": sum(record["status"] == "done" for record in self._hosted_cleanup),
-            "open": opened, "stop_reason": None, "leftover": [],
+            "open": opened, "stop_reason": ("hosted create unresolved; run_ttl_s is the backstop"
+                                            if any(record["step"] == "unknown" for record in opened) else None),
+            "leftover": [],
         }
 
     def last_run_log(self):

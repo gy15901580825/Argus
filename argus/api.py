@@ -154,11 +154,15 @@ def _bind_target_policy(target):
 
 def _hosted_target_spec(spec: dict, hosted_traps) -> dict:
     """Complete only admitted hosted settings, leaving local spec parsing unchanged."""
-    if hosted_traps is None or spec.get("kind") != "browser_use":
+    if hosted_traps is None:
         return spec
-    if spec.get("trap_mode", "local") != "hosted":
-        raise ValueError("trap_mode=local runs only with --local on a hosted trap server")
-    hosted = spec.get("hosted", {})
+    if isinstance(spec.get("inner"), dict):
+        spec = {**spec, "inner": _hosted_target_spec(spec["inner"], hosted_traps)}
+    if not _uses_hosted_traps(spec):
+        return spec
+    hosted = spec.get("hosted")
+    if hosted is None:
+        hosted = {}
     if not isinstance(hosted, dict):
         raise ValueError("hosted permits only run_ttl_s in server mode")
     for name in ("service_url", "owner_token_env"):
@@ -172,13 +176,21 @@ def _hosted_target_spec(spec: dict, hosted_traps) -> dict:
     return {**spec, "hosted": {**hosted, "service_url": hosted_traps.service_url}}
 
 
+def _uses_hosted_traps(spec: dict) -> bool:
+    return spec.get("kind") == "browser_use" and spec.get("trap_mode") == "hosted"
+
+
 def _build_server_target(spec: dict, hosted_traps, run_redactor=None):
     target = build_target(_hosted_target_spec(spec, hosted_traps))
     if hosted_traps is not None:
-        from argus.targets.browser_use import BrowserUseTarget
-
-        if isinstance(target, BrowserUseTarget):
-            target.use_hosted_traps(hosted_traps, redactor=run_redactor)
+        def bind(current, current_spec):
+            if _uses_hosted_traps(current_spec):
+                current.use_hosted_traps(hosted_traps, redactor=run_redactor)
+            if isinstance(current_spec.get("inner"), dict):
+                inner = getattr(current, "_inner", None)
+                if inner is not None:
+                    bind(inner, current_spec["inner"])
+        bind(target, spec)
     return target
 
 

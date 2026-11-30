@@ -147,6 +147,15 @@ async def test_without_opt_in_keeps_hosted_server_error(admission):
 @pytest.mark.parametrize("delete_failure", [False, True])
 async def test_hosted_server_completes_refreshes_and_masks_without_local_socket(
         admission, monkeypatch, caplog, tmp_path, async_provider, delete_failure):
+    if os.environ.get("ARGUS_HOSTED_IMPORT_PROOF") == "1":
+        class RefusePlaywright:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "playwright" or fullname.startswith("playwright."):
+                    raise AssertionError("hosted run attempted to import Playwright")
+        monkeypatch.setattr(sys, "meta_path", [RefusePlaywright(), *sys.meta_path])
+        # Prove the finder detects an import even without an installed package.
+        with pytest.raises(AssertionError, match="attempted to import Playwright"):
+            __import__("playwright")
     tokens = Tokens()
 
     async def provider():
@@ -230,7 +239,7 @@ async def test_bad_token_provider_has_fixed_error(admission, caplog, bad, async_
 
 
 @pytest.mark.parametrize("path", ["/redteam/run/preflight", "/redteam/run"])
-@pytest.mark.parametrize("field,value", [("trap_mode", "local"), ("trap_host", "127.0.0.1"),
+@pytest.mark.parametrize("field,value", [("trap_host", "127.0.0.1"),
                                          ("trap_port", 0), ("trap_public_url", "")])
 async def test_hosted_server_refuses_local_traps(admission, path, field, value):
     body = request("https://wrapper.example")

@@ -832,6 +832,12 @@ app = create_app(execution_policy_factory=policy_for_run)
 For hosted `browser_use` traps, `create_app` also accepts
 `hosted_traps=HostedTrapsConfig(service_url="https://hosted-trap.example", owner_token=provider)`.
 Import `HostedTrapsConfig` from `argus.server` or `argus.targets.hosted_trap`.
+Each provider call and hosted cleanup have a 10-second bound. Owner tokens must
+be visible ASCII without control characters; invalid values produce a fixed
+provider error before transport. Hosted specs (including nested inners) accept
+only `hosted.run_ttl_s`; omitted or null `hosted` uses the configured origin.
+Non-hosted specs retain client-agent routing. An unresolved create is reported
+as incomplete cleanup, with `run_ttl_s` as the backstop.
 The hosting process supplies the origin and a callable that returns a string or
 awaitable string, called afresh for every owner-token use. Provider failures use
 a fixed message, and returned tokens are masked before use. A request selects
