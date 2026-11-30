@@ -156,6 +156,7 @@ async def test_hosted_server_completes_refreshes_and_masks_without_local_socket(
         # Prove the finder detects an import even without an installed package.
         with pytest.raises(AssertionError, match="attempted to import Playwright"):
             __import__("playwright")
+        print("hosted import blocker verified")
     tokens = Tokens()
 
     async def provider():
@@ -201,11 +202,12 @@ async def test_hosted_server_does_not_import_browser_in_fresh_process(tmp_path):
     env["ARGUS_HOSTED_IMPORT_PROOF"] = "1"
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "pytest", __file__ + "::test_hosted_server_completes_refreshes_and_masks_without_local_socket",
-        "--basetemp", str(tmp_path / "child"), "-q", env=env,
+        "--basetemp", str(tmp_path / "child"), "-q", "-s", env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
     output, _ = await asyncio.wait_for(process.communicate(), 60)
     assert process.returncode == 0, output.decode()
+    assert "hosted import blocker verified" in output.decode()
 
 
 @pytest.mark.parametrize("path", ["/redteam/run/preflight", "/redteam/run"])
