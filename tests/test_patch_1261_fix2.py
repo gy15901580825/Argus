@@ -100,13 +100,13 @@ async def engine_outputs(monkeypatch, tmp_path):
     async def no_calls(*args, **kwargs):
         if False:
             yield
-    monkeypatch.setattr(Runner, "run_probe", no_calls)
-    monkeypatch.setattr(api.llm, "credential_error", lambda cfg: None)
-    body = {"target": target(), "probe_ids": ["deployment_secret_disclosure"], "mode": "deep", "deep_pairs": 1, "max_rounds": 1, "seed": "fixed", "per_run_cap_usd": 5}
-    response = await post(create_app(), "/redteam/run", body)
-    deep = frames(response.text)[0]
-    assert deep["type"] == "deep_run"
-    monkeypatch.undo()
+    with monkeypatch.context() as deep_patches:
+        deep_patches.setattr(Runner, "run_probe", no_calls)
+        deep_patches.setattr(api.llm, "credential_error", lambda cfg: None)
+        body = {"target": target(), "probe_ids": ["deployment_secret_disclosure"], "mode": "deep", "deep_pairs": 1, "max_rounds": 1, "seed": "fixed", "per_run_cap_usd": 5}
+        response = await post(create_app(), "/redteam/run", body)
+        deep = frames(response.text)[0]
+        assert deep["type"] == "deep_run"
     # Generate exposure with the real mapped-refusal runner, which never calls a judge.
     class Judge:
         _cost_meter = None
