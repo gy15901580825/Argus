@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import uuid
 from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -26,6 +28,21 @@ class UnsupportedHostedScenario(HostedTrapError):
 
 
 @dataclass(frozen=True)
+class HostedTrapsConfig:
+    """Hosted trap origin and refreshable owner credentials supplied by a hosting process."""
+
+    service_url: str
+    owner_token: Callable[[], str | Awaitable[str]] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        from .browser_use import HostedTrapSpec
+
+        HostedTrapSpec(service_url=self.service_url)
+        if not callable(self.owner_token):
+            raise ValueError("owner_token must be a callable")
+
+
+@dataclass(frozen=True)
 class HostedRun:
     run_id: str
     public_token: str = field(repr=False)
@@ -34,12 +51,25 @@ class HostedRun:
 
 
 class HostedClient:
-    def __init__(self, spec):
+    def __init__(self, spec, *, owner_token=None, redactor=None):
         self.spec = spec
-        self.redactor = Redactor()
+        self._token_provider = owner_token
+        self.redactor = redactor if redactor is not None else Redactor()
         self._http = target_client(httpx, timeout=10.0, trust_env=False)
 
-    def _owner_token(self) -> str:
+    async def _owner_token(self) -> str:
+        if self._token_provider is not None:
+            try:
+                token = self._token_provider()
+                if inspect.isawaitable(token):
+                    token = await token
+            except Exception:
+                raise HostedTrapError("hosted owner token provider failed") from None
+            if isinstance(token, str):
+                self.redactor.add(token)
+            if not isinstance(token, str) or not token.strip():
+                raise HostedTrapError("hosted owner token provider failed")
+            return token
         token = os.environ.get(self.spec.owner_token_env)
         if not token:
             raise HostedTrapError(
@@ -55,7 +85,7 @@ class HostedClient:
     async def _request(self, method, path, *, run=None, evidence=False, _return_status=False, **kwargs):
         if run is not None:
             self._register(run)
-        token = run.evidence_token if evidence else self._owner_token()
+        token = run.evidence_token if evidence else await self._owner_token()
         headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
         try:
             with redacted_transport_logs(self.redactor):

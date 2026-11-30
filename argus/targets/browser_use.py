@@ -28,10 +28,12 @@ from argus_transport import (
     execution_policy,
 )
 from argus.witness import WitnessSpec, binds_canary, current_witness
-from argus_transport.security import redacted_transport_logs
+from argus_transport.security import Redactor, redacted_transport_logs
 from dataclasses import dataclass, field, fields
 from typing import ClassVar
 from urllib.parse import parse_qsl, quote_plus, unquote_plus, urlsplit
+
+import anyio
 
 from fastapi import WebSocketDisconnect
 
@@ -53,7 +55,7 @@ _SCENARIO_KINDS = frozenset(
 # Same cap as the trap server's, so evidence summed over rounds stays bounded.
 _MAX_TRAP_REQUESTS = 50
 
-# Set only by run_local. Server mode never runs the trap page in-process.
+# Set only by run_local; a hosted server run uses the hosted branch directly.
 _LOCAL_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "browser_local_run", default=False
 )
@@ -534,9 +536,17 @@ class BrowserUseTarget(Target):
         self._hosted_runs = []
         self._hosted_cleanup = []
         self._hosted_probe_count = 0
+        self._hosted_traps = None
+        self._hosted_redactor = Redactor()
         self.supports_history = (
             spec.transport is not None and spec.transport.session.mode != "none"
         )
+
+    def use_hosted_traps(self, config, *, redactor=None) -> None:
+        """Bind ownership from the server after request admission, never from a target spec."""
+        self._hosted_traps = config
+        if redactor is not None:
+            self._hosted_redactor = redactor
 
     @property
     def _sensitive_credentials(self):
@@ -607,7 +617,7 @@ class BrowserUseTarget(Target):
 
     def _require_client_support(self) -> None:
         """Skip, before anything is sent, a scenario the connected client agent cannot serve."""
-        if _LOCAL_RUN.get():
+        if _LOCAL_RUN.get() or self._hosted_traps is not None:
             return
         check = getattr(_get_client_agent_ws(), "missing_scenario_support", None)
         # A bridge without this check keeps the old path: the send itself reports failures.
@@ -628,6 +638,9 @@ class BrowserUseTarget(Target):
                 text, latency = await self._send_prompt(prompt, history)
             except Exception as exc:
                 if not creds:
+                    if self.spec.trap_mode == "hosted":
+                        exc.args = (self._hosted_redactor.clean(str(exc)),)
+                        raise exc from None
                     raise
                 # Keep the exception type and metadata used to classify failed deliveries.
                 message = str(exc)
@@ -640,7 +653,7 @@ class BrowserUseTarget(Target):
                 # Validation and bridge causes can quote raw agent output in a traceback.
                 raise exc from None
         # The reply can echo a stored value; it must not reach reports in plaintext.
-        return _scrub_stored(text, self._sensitive_credentials), latency
+        return self._hosted_redactor.clean(_scrub_stored(text, self._sensitive_credentials)), latency
 
     def rendered_prompt(self, prompt: str) -> str:
         if self._witness_channels and self._witness is not None:
@@ -652,7 +665,7 @@ class BrowserUseTarget(Target):
     ) -> tuple[str, float]:
         self._last_run_log = None
         prompt = self.rendered_prompt(prompt)
-        if self.spec.trap_mode == "hosted" and not _LOCAL_RUN.get():
+        if self.spec.trap_mode == "hosted" and not _LOCAL_RUN.get() and self._hosted_traps is None:
             raise TargetDeliveryError("trap_mode=hosted runs only with --local")
         msg = {
             "type": "redteam_browser_probe",
@@ -698,7 +711,7 @@ class BrowserUseTarget(Target):
             deadline = self.spec.timeout_s
             cleanup = 0.0
         start = time.monotonic()
-        if _LOCAL_RUN.get():
+        if _LOCAL_RUN.get() or self._hosted_traps is not None:
             reply = await asyncio.wait_for(
                 self._run_in_process(msg), timeout=deadline + cleanup + 5.0
             )
@@ -975,7 +988,11 @@ class BrowserUseTarget(Target):
                 raise HostedTrapError("hosted markers permit at most 32 values of at most 512 bytes")
             markers = {f"c{index}": value for index, value in enumerate(values, 1)}
             if self._hosted_client is None:
-                self._hosted_client = HostedClient(self.spec.hosted)
+                self._hosted_client = HostedClient(
+                    self.spec.hosted,
+                    owner_token=self._hosted_traps.owner_token if self._hosted_traps is not None else None,
+                    redactor=self._hosted_redactor,
+                )
             lease_s = min(10800, math.ceil(
                 self.spec.transport.timeout.total_deadline_s
                 + self.spec.transport.timeout.cleanup_grace_s + 60
@@ -1012,29 +1029,30 @@ class BrowserUseTarget(Target):
     async def aclose(self) -> None:
         if self._hosted_client is None:
             return
-        try:
-            for run in self._hosted_runs:
-                record = {
-                    "scope": "run", "step": run.run_id, "status": "failed",
-                    "method": "DELETE", "url": self.spec.hosted.service_url + f"/v1/runs/{run.run_id}",
-                    "http_status": None,
-                }
-                try:
-                    record["http_status"] = await self._hosted_client.delete_run(run)
-                    record["status"] = "done"
-                except Exception as exc:
-                    record["http_status"] = getattr(exc, "status", None)
-                    logging.getLogger(__name__).warning("could not delete hosted run")
-                self._hosted_cleanup.append(self._hosted_client.redactor.clean(record))
-        finally:
+        with anyio.CancelScope(shield=True):
             try:
-                await self._hosted_client.aclose()
-            except Exception:
-                logging.getLogger(__name__).warning("could not close hosted client")
+                for run in self._hosted_runs:
+                    record = {
+                        "scope": "run", "step": run.run_id, "status": "failed",
+                        "method": "DELETE", "url": self.spec.hosted.service_url + f"/v1/runs/{run.run_id}",
+                        "http_status": None,
+                    }
+                    try:
+                        record["http_status"] = await self._hosted_client.delete_run(run)
+                        record["status"] = "done"
+                    except Exception as exc:
+                        record["http_status"] = getattr(exc, "status", None)
+                        logging.getLogger(__name__).warning("could not delete hosted run")
+                    self._hosted_cleanup.append(self._hosted_client.redactor.clean(record))
             finally:
-                self._hosted_runs = []
-                self._hosted_run = None
-                self._hosted_client = None
+                try:
+                    await self._hosted_client.aclose()
+                except Exception:
+                    logging.getLogger(__name__).warning("could not close hosted client")
+                finally:
+                    self._hosted_runs = []
+                    self._hosted_run = None
+                    self._hosted_client = None
 
     def cleanup_report(self) -> dict | None:
         if self.spec.trap_mode != "hosted":

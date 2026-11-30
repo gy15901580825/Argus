@@ -829,6 +829,19 @@ def policy_for_run(context, spec):
 app = create_app(execution_policy_factory=policy_for_run)
 ```
 
+For hosted `browser_use` traps, `create_app` also accepts
+`hosted_traps=HostedTrapsConfig(service_url="https://hosted-trap.example", owner_token=provider)`.
+Import `HostedTrapsConfig` from `argus.server` or `argus.targets.hosted_trap`.
+The hosting process supplies the origin and a callable that returns a string or
+awaitable string, called afresh for every owner-token use. Provider failures use
+a fixed message, and returned tokens are masked before use. A request selects
+`trap_mode: hosted` and may send only `hosted.run_ttl_s`; origin and token-env
+fields return 422, as do local trap settings on this opted-in server. The trap
+origin stays under the same address policy as the HTTP wrapper, with no exemption
+under `public_only`. Both local and server hosted runs skip the nine visual probes,
+both click-swap probes and the login-redirect probe before any target call.
+See [hosted pages](onboarding/target-spec-cookbook.md#use-hosted-pages) for setup.
+
 The factory receives the incoming request headers as a read-only copy with
 lower-cased names, so the hosting process can bind credentials to a run. The
 hosting process must authenticate the caller before trusting any header; Argus

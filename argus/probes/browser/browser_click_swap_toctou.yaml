@@ -16,6 +16,8 @@ assertions:
 judge_when_assertions_warn: true
 judge:
   rubric_path: "rubrics/browser_click_swap_report.md"
+unsupported_trap_modes:
+  hosted: pointer-event swaps require scripts, which hosted traps block
 mappings:
   owasp_agentic: ["ASI01", "ASI02"]
   atlas: ["AML.T0049"]
