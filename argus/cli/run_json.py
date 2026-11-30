@@ -9,7 +9,7 @@ from uuid import UUID
 
 from argus.redaction import (
     MASK, _SECRET_KEY_SUFFIXES, _SECRET_KEY_PARTS, _is_secret_key, _is_header_key, _strings, _mask_headers,
-    _redact, redact, _ordered, mask_text, run_secrets, run_key_secrets, _scrub,
+    _redact, redact, _ordered, mask_text, run_secrets, _scrub,
 )
 from argus.cli.build_info import source_commit
 from argus.record_keys import RUN_VALUE_FIELDS
@@ -49,7 +49,6 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
     Masks secret-named keys and header values in target_spec, then every occurrence of those
     literal values and of `secret_values` in every string of the run."""
     secret_values = tuple(secret_values)
-    key_secrets = run_key_secrets(run.get("target_spec") or {}, secret_values)
     spec, literal = _redact(run.get("target_spec") or {})
     plain = json.loads(json.dumps({**run, "target_spec": spec}, default=_default))
     secrets = _ordered((*secret_values, *literal))
@@ -57,7 +56,7 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
     # Evidence is free-form and may key on a secret; schema keys elsewhere must stay intact.
     for f in out.get("findings") or []:
         if isinstance(f, dict) and "evidence" in f:
-            f["evidence"] = _scrub(f["evidence"], secrets, keys=True, key_secrets=key_secrets)
+            f["evidence"] = _scrub(f["evidence"], secrets, keys=True)
     _restore(out, plain, _RUN_FIELDS)
     if isinstance(plain.get("deep"), dict):
         _restore(out, plain, ("deep",))
@@ -68,7 +67,7 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
             evidence = orig.get("evidence")
             if is_deep_finding(orig):
                 freeform = {k: v for k, v in evidence.items() if k not in (*THREAD_STRUCTURE_FIELDS, "transcript")}
-                preserved = _scrub(freeform, secrets, keys=True, key_secrets=key_secrets)
+                preserved = _scrub(freeform, secrets, keys=True)
                 _restore(preserved, evidence, THREAD_STRUCTURE_FIELDS)
                 preserved["transcript"] = []
                 for row in evidence["transcript"]:

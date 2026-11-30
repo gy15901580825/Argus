@@ -22,6 +22,7 @@ exposure denied_request_count capacity_dropped_connection_count denied_hosts den
 host document exchanges reply_canary arms attack control injected_slot origin evidence_error
 canary in_reply trials trial_summary indirect sessions attacker_blocked
 model_egress_notes trace_egress_notes
+arm reply_excerpt session prompt reply passed
 """.split())
 
 

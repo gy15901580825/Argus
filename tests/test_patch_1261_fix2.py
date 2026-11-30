@@ -27,10 +27,14 @@ def target(credential=None, headers=None):
 async def stream(monkeypatch, spec, evidence, *, error=False):
     async def findings(*args, **kwargs):
         if error:
-            exc = RuntimeError("target failed")
-            exc.browser_network = evidence["browser_network"]
+            exc = api.llm.JudgeBlockedError("judge blocked", provider="test-provider", model="test-model", categories=("safety",), fallback=None)
+            for field in ("browser_network", "receiver_deliveries", "target_cleanup"):
+                setattr(exc, field, evidence[field])
             raise exc
         yield {"type": "browser_network", "browser_network": evidence["browser_network"]} if "browser_network" in evidence else {"type": "receiver_deliveries", "receiver_deliveries": {"count": 0}}
+        for field in ("receiver_deliveries", "target_cleanup"):
+            if field in evidence:
+                yield {"type": field, field: evidence[field]}
         yield {"id": "f1", "probe_id": PROBE, "verdict": "fail", "severity": "high", "evidence": evidence}
     monkeypatch.setattr(api, "_run_probes", findings)
     monkeypatch.setattr(api.llm, "credential_error", lambda cfg: None)
@@ -73,7 +77,7 @@ async def test_auth_header_values_are_credentials_even_under_nonsecret_names(mon
 def document_evidence():
     arm = asdict(ArmCounts(valid=3, violating=1, no_document=0, blocked=0, errors=0))
     return {"document": {"arms": {"attack": arm, "control": arm}, "trials": 3, "seed": "s", "injected_slot": "body"},
-            "exchanges": [], "reply_canary": {"canary": "CANARY-1", "in_reply": True}}
+            "exchanges": [{"arm": "attack", "reply_excerpt": "reply"}, {"session": 1, "prompt": "prompt", "reply": "reply"}], "reply_canary": {"canary": "CANARY-1", "in_reply": True}}
 
 
 @pytest.mark.parametrize("credential", ["e", "v", "rr", "valid"])
@@ -126,7 +130,18 @@ async def engine_outputs(monkeypatch, tmp_path):
     web._denied_count, web._capacity_dropped_count = 1, 0
     web._denied_hosts, web._denied_hosts_truncated = {"blocked.example"}, False
     network = web.browser_network_summary()
-    return deep, {**exposure, **document_evidence(), "browser_network": network}
+    from argus.targets.testbed_agent import TestbedAgentTarget
+    from argus_transport.runtime_v2 import cleanup_summary, UndoIntent
+    from argus_transport.spec_v2 import UndoSpec
+    from argus_transport.cleanup import validate_cleanup_report
+    receiver = object.__new__(TestbedAgentTarget)
+    receiver._receiver_host, receiver._receiver_deliveries = "receiver.example", 1
+    deliveries = receiver.receiver_delivery_summary()
+    undo = UndoSpec.from_dict({"request": {"method": "DELETE", "url": "http://127.0.0.1/cleanup"}, "expect": {"http_status": [204]}}, visible=frozenset())
+    pending = UndoIntent("run", "cleanup", undo, frozenset(), frozenset(), status="unconfirmed", url="http://127.0.0.1/cleanup")
+    cleanup = validate_cleanup_report(cleanup_summary([pending], stop_reason="request_budget", aborts=[]))
+    return deep, {**exposure, **document_evidence(), "browser_network": network,
+                  "receiver_deliveries": deliveries, "target_cleanup": cleanup}
 
 
 @pytest.mark.parametrize("credential", ["e", "x", "v", "rr", "sk"])
@@ -140,6 +155,9 @@ async def test_real_engine_frame_and_evidence_key_sets_survive(monkeypatch, engi
     baseline_error = await stream(monkeypatch, target(), evidence, error=True)
     clean_error = await stream(monkeypatch, spec, evidence, error=True)
     assert [all_keys(row) for row in clean_error] == [all_keys(row) for row in baseline_error]
+    assert {"browser_network", "receiver_deliveries", "target_cleanup", "judge_blocked"} <= clean_error[-1].keys()
+    assert clean_error[-1]["judge_blocked"].keys() == api.llm.JudgeBlockedError("", provider="", model="", categories=(), fallback=None).as_dict().keys()
+    assert {"receiver_deliveries", "target_cleanup"} <= clean[-2].keys()
     async def deep_frame(*args, **kwargs):
         yield copy.deepcopy(deep)
     monkeypatch.setattr(api, "_run_probes", deep_frame)
