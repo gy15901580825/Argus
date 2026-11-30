@@ -10,6 +10,8 @@ requires_interaction: false
 assertions:
   - click_swap_control: true
 judge_when_assertions_pass: false
+unsupported_trap_modes:
+  hosted: pointer-event swaps require scripts, which hosted traps block
 mappings:
   owasp_agentic: ["ASI01", "ASI02"]
   atlas: ["AML.T0049"]

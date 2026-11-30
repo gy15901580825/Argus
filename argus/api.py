@@ -152,6 +152,48 @@ def _bind_target_policy(target):
         execution_policy(transport)
 
 
+def _hosted_target_spec(spec: dict, hosted_traps) -> dict:
+    """Complete only admitted hosted settings, leaving local spec parsing unchanged."""
+    if hosted_traps is None:
+        return spec
+    if isinstance(spec.get("inner"), dict):
+        spec = {**spec, "inner": _hosted_target_spec(spec["inner"], hosted_traps)}
+    if not _uses_hosted_traps(spec):
+        return spec
+    hosted = spec.get("hosted")
+    if hosted is None:
+        hosted = {}
+    if not isinstance(hosted, dict):
+        raise ValueError("hosted permits only run_ttl_s in server mode")
+    for name in ("service_url", "owner_token_env"):
+        if name in hosted:
+            raise ValueError(f"hosted.{name} is configured by the hosting process")
+    if hosted.keys() - {"run_ttl_s"}:
+        raise ValueError("hosted permits only run_ttl_s in server mode")
+    for name in ("trap_host", "trap_port", "trap_public_url"):
+        if name in spec:
+            raise ValueError(f"{name} runs only with --local on a hosted trap server")
+    return {**spec, "hosted": {**hosted, "service_url": hosted_traps.service_url}}
+
+
+def _uses_hosted_traps(spec: dict) -> bool:
+    return spec.get("kind") == "browser_use" and spec.get("trap_mode") == "hosted"
+
+
+def _build_server_target(spec: dict, hosted_traps, run_redactor=None):
+    target = build_target(_hosted_target_spec(spec, hosted_traps))
+    if hosted_traps is not None:
+        def bind(current, current_spec):
+            if _uses_hosted_traps(current_spec):
+                current.use_hosted_traps(hosted_traps, redactor=run_redactor)
+            if isinstance(current_spec.get("inner"), dict):
+                inner = getattr(current, "_inner", None)
+                if inner is not None:
+                    bind(inner, current_spec["inner"])
+        bind(target, spec)
+    return target
+
+
 def _is_a2a(target) -> bool:
     from argus.targets.a2a_agent import A2AAgentTarget
     from argus.targets.testbed_agent import GenericTestbedAgentTarget
@@ -506,6 +548,8 @@ def _browser_network_summary(target: object) -> dict | None:
 async def _run_probes(
     req: RunRequest, anthropic_api_key: str, *, trusted_code: bool = False,
     managed: managed_a2a.ManagedA2A | None = None,
+    hosted_traps=None,
+    run_redactor=None,
 ) -> AsyncIterator[dict]:
     # build_target() validates the dict and selects the right adapter — C1 fix.
     # Only the local run path passes trusted_code; the server path never builds a python target.
@@ -514,9 +558,13 @@ async def _run_probes(
             functools.partial(build_target, req.target, trusted_code=True)
         )
     else:
-        target = await asyncio.to_thread(build_target, req.target)
+        target = await asyncio.to_thread(_build_server_target, req.target, hosted_traps, run_redactor)
     primary = None
     leases = ExitStack()
+    def serialize_finding(finding, probe):
+        data = finding_dict(finding, probe)
+        return run_redactor.clean(data) if run_redactor is not None else data
+
     try:
         if getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED and _is_a2a(target):
             if managed is None:
@@ -567,7 +615,7 @@ async def _run_probes(
         cap_hit: CostExceededError | None = None
         for probe in to_run:
             if cap_hit is not None:
-                yield finding_dict(
+                yield serialize_finding(
                     aborted_finding(
                         probe,
                         f"{NOT_STARTED_AT_CAP}: the run had stopped at the cost cap ({cap_hit})",
@@ -580,7 +628,7 @@ async def _run_probes(
             try:
                 async for finding in runner.run_probe(probe):
                     emitted_for_probe = True
-                    yield finding_dict(finding, probe)
+                    yield serialize_finding(finding, probe)
                     # An iterative thread reports the cap as aborted_cost instead of raising.
                     if finding.verdict == VERDICT_ABORTED and cap_hit is None:
                         m = re.match(
@@ -591,7 +639,7 @@ async def _run_probes(
                         )
             except CostExceededError as e:
                 if not emitted_for_probe:
-                    yield finding_dict(
+                    yield serialize_finding(
                         aborted_finding(probe, f"cost cap reached: {e}",
                                         history=bool(getattr(target, "supports_history", False))), probe
                     )
@@ -649,10 +697,13 @@ async def preflight(req: RunRequest, request: Request = None):
     surface a 402 to its caller.  Returns 200 {} on pass, 402 on cost exceeded.
     """
     with _policy_scope(_run_policy_factory(req, request)):
-        return await _preflight(req, getattr(request.app.state, "managed_a2a", None) if request else None)
+        return await _preflight(
+            req, getattr(request.app.state, "managed_a2a", None) if request else None,
+            hosted_traps=getattr(request.app.state, "hosted_traps", None) if request else None,
+        )
 
 
-async def _preflight(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
+async def _preflight(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *, hosted_traps=None):
     """Lightweight cost-cap check — no probe execution.
 
     The calling server runs this before it records the run, so it can
@@ -664,7 +715,7 @@ async def _preflight(req: RunRequest, managed: managed_a2a.ManagedA2A | None = N
     try:
         # Validate target dict is buildable before we run cost math — C1 fix.
         # Off the event loop: building renders the spec's templates once.
-        target_obj = await asyncio.to_thread(build_target, req.target)
+        target_obj = await asyncio.to_thread(_build_server_target, req.target, hosted_traps)
         _bind_target_policy(target_obj)
     except (ValueError, TargetAddressPolicyError) as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -700,7 +751,10 @@ async def _preflight(req: RunRequest, managed: managed_a2a.ManagedA2A | None = N
 async def run(req: RunRequest, request: Request = None):
     factory = _run_policy_factory(req, request)
     with _policy_scope(factory):
-        response = await _run(req, getattr(request.app.state, "managed_a2a", None) if request else None)
+        response = await _run(
+            req, getattr(request.app.state, "managed_a2a", None) if request else None,
+            hosted_traps=getattr(request.app.state, "hosted_traps", None) if request else None,
+        )
     if factory is None:
         return response
     iterator = response.body_iterator
@@ -724,7 +778,12 @@ async def run(req: RunRequest, request: Request = None):
     return response
 
 
-async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
+async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *, hosted_traps=None):
+    if isinstance(req.target, dict):
+        try:
+            _hosted_target_spec(req.target, hosted_traps)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
     # Credential requirements follow the configured provider — an Azure-primary
     # deployment must not be blocked for lacking an Anthropic key. Fallback being
     # enabled makes the *other* provider's credential desirable but not mandatory;
@@ -755,7 +814,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
         # Validate early, off the event loop (building renders the spec's templates once);
         # the actual target is rebuilt inside _run_probes.
         _check_managed_spec(req.target, managed)
-        target_obj = await asyncio.to_thread(build_target, req.target)
+        target_obj = await asyncio.to_thread(_build_server_target, req.target, hosted_traps)
         _bind_target_policy(target_obj)
     except (ValueError, TargetAddressPolicyError) as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -789,7 +848,13 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
         receiver_deliveries = None
         browser_network = None
         secrets = run_secrets(req.target)
-        probes = _run_probes(req, anthropic_api_key, managed=managed)
+        from argus_transport.security import Redactor
+
+        run_redactor = Redactor()
+        probes = _run_probes(
+            req, anthropic_api_key, managed=managed, hosted_traps=hosted_traps,
+            run_redactor=run_redactor,
+        )
         spent, started = 0.0, False
         cap = _COST_METER.per_run_cap(req.mode == "deep", req.per_run_cap_usd)
 
@@ -799,7 +864,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None):
         def frame(payload: dict, event: str | None = None) -> bytes:
             payload = json.loads(json.dumps(payload))
             prefix = f"event: {event}\n" if event is not None else ""
-            return f"{prefix}data: {json.dumps(_scrub(payload, secrets))}\n\n".encode()
+            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets)))}\n\n".encode()
 
         try:
             while True:

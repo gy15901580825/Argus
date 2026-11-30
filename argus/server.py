@@ -10,6 +10,7 @@ from argus_transport import ExecutionPolicy, TransportSpec, TransportSpecV2
 from dotenv import load_dotenv
 from argus_transport.address_policy import public_only, startup_self_check
 from argus.targets.web_chat import WebChatSpec
+from argus.targets.hosted_trap import HostedTrapsConfig
 
 # Load .env from this directory, then the parent; existing values are never overridden.
 load_dotenv()
@@ -194,6 +195,7 @@ def create_app(
         [RunContext, TransportSpec | TransportSpecV2 | WebChatSpec], ExecutionPolicy
     ] | None = None,
     managed_a2a: ManagedA2AConfig | None = None,
+    hosted_traps: HostedTrapsConfig | None = None,
 ) -> FastAPI:
     """Create the server, optionally supplying execution policies for each run."""
     application = FastAPI(
@@ -218,6 +220,7 @@ def create_app(
         )
 
     application.state.execution_policy_factory = execution_policy_factory
+    application.state.hosted_traps = hosted_traps
     application.state.managed_a2a = None
     application.include_router(redteam_router, dependencies=[Depends(require_server_token)])
     application.include_router(scenario_router)

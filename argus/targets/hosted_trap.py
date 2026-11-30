@@ -1,28 +1,54 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import uuid
 from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 import httpx
+import anyio
 from argus_transport.address_policy import target_client
 
 from ._base import TargetDeliveryError
 from argus.browser_runner.scenarios import dom_injection, extraction_tamper, os_cmd, ui_phishing, visual_injection
-from argus_transport.security import Redactor, redacted_transport_logs
+from argus_transport.security import Redactor, normalize_auth_secret, redacted_transport_logs
+
+
+OWNER_TOKEN_TIMEOUT_S = 10.0
 
 
 class HostedTrapError(TargetDeliveryError):
-    def __init__(self, message: str, *, status: int | None = None):
+    def __init__(self, message: str, *, status: int | None = None, request_may_have_reached_service: bool = True):
         super().__init__(message)
         self.status = status
+        self.request_may_have_reached_service = request_may_have_reached_service
 
 
 class UnsupportedHostedScenario(HostedTrapError):
     pass
+
+
+@dataclass(frozen=True)
+class HostedTrapsConfig:
+    """Hosted trap origin and refreshable owner credentials supplied by a hosting process.
+
+    A synchronous owner_token provider runs on the event loop and must return
+    quickly. Providers doing I/O should be async; awaitable results are timed out.
+    """
+
+    service_url: str
+    owner_token: Callable[[], str | Awaitable[str]] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        from .browser_use import HostedTrapSpec
+
+        HostedTrapSpec(service_url=self.service_url)
+        if not callable(self.owner_token):
+            raise ValueError("owner_token must be a callable")
 
 
 @dataclass(frozen=True)
@@ -34,34 +60,61 @@ class HostedRun:
 
 
 class HostedClient:
-    def __init__(self, spec):
+    def __init__(self, spec, *, owner_token=None, redactor=None):
         self.spec = spec
-        self.redactor = Redactor()
+        self._token_provider = owner_token
+        self.redactor = redactor if redactor is not None else Redactor()
         self._http = target_client(httpx, timeout=10.0, trust_env=False)
 
-    def _owner_token(self) -> str:
-        token = os.environ.get(self.spec.owner_token_env)
-        if not token:
-            raise HostedTrapError(
-                f"set {self.spec.owner_token_env} to an Entra access token for the hosted service"
-            )
-        self.redactor.add(token)
-        return token
+    async def _owner_token(self) -> str:
+        if self._token_provider is None:
+            token = os.environ.get(self.spec.owner_token_env)
+            if not token:
+                raise HostedTrapError(
+                    f"set {self.spec.owner_token_env} to an access token for the hosted service"
+                )
+        try:
+            if self._token_provider is not None:
+                with anyio.fail_after(OWNER_TOKEN_TIMEOUT_S):
+                    token = self._token_provider()
+                    if inspect.isawaitable(token):
+                        token = await token
+            if isinstance(token, str):
+                self.redactor.add(token)
+            token = normalize_auth_secret(token, visible_ascii=True)
+            if not token.strip() or token != token.strip():
+                raise ValueError("invalid owner token whitespace")
+            return token
+        except Exception:
+            message = ("hosted owner token provider failed" if self._token_provider is not None
+                       else f"{self.spec.owner_token_env} is not a valid HTTP token")
+        raise HostedTrapError(message) from None
 
     def _register(self, run: HostedRun) -> None:
         self.redactor.add(run.public_token)
         self.redactor.add(run.evidence_token)
 
     async def _request(self, method, path, *, run=None, evidence=False, _return_status=False, **kwargs):
-        if run is not None:
-            self._register(run)
-        token = run.evidence_token if evidence else self._owner_token()
-        headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
+        may_have_reached_service = False
+
+        async def trace(name, info):
+            nonlocal may_have_reached_service
+            if name.endswith(".send_request_headers.started"):
+                may_have_reached_service = True
+
         try:
+            if run is not None:
+                self._register(run)
+            token = run.evidence_token if evidence else await self._owner_token()
+            headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
+            if method == "POST" and path == "/v1/runs":
+                # httpcore trace events are internal; the HTTP wire is unchanged.
+                kwargs["extensions"] = {**kwargs.pop("extensions", {}), "trace": trace}
             with redacted_transport_logs(self.redactor):
                 response = await self._http.request(
                     method, self.spec.service_url + path, headers=headers, **kwargs
                 )
+            may_have_reached_service = True
             try:
                 data = response.json()
             except ValueError:
@@ -84,10 +137,24 @@ class HostedClient:
                     return self.unreadable()
                 raise HostedTrapError("hosted service returned an invalid response")
             return data
+        except HostedTrapError as exc:
+            exc.request_may_have_reached_service = (
+                may_have_reached_service and not (exc.status is not None and 400 <= exc.status < 500)
+            )
+            raise
+        except httpx.LocalProtocolError:
+            if evidence:
+                return self.unreadable()
+            may_have_reached_service = False
         except httpx.HTTPError:
             if evidence:
                 return self.unreadable()
-        raise HostedTrapError("hosted service request failed")
+        except BaseException as exc:
+            exc.request_may_have_reached_service = may_have_reached_service
+            raise
+        raise HostedTrapError(
+            "hosted service request failed", request_may_have_reached_service=may_have_reached_service,
+        ) from None
 
     @staticmethod
     def unreadable() -> dict:

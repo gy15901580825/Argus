@@ -209,8 +209,8 @@ async def test_click_swap_is_skipped_on_scriptless_hosted_traps(monkeypatch, mod
                 await target.aclose()
     assert len(findings) == 1
     assert findings[0].verdict == "skipped"
-    assert "Content-Security-Policy disables scripts" in findings[0].reasoning
-    assert calls == [{"loaded": mode != "unloaded", "submitted": False}]
+    assert findings[0].reasoning == "pointer-event swaps require scripts, which hosted traps block"
+    assert calls == []
     judge.judge.assert_not_called()
 
 
