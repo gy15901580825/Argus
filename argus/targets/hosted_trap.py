@@ -82,13 +82,13 @@ class HostedClient:
             if isinstance(token, str):
                 self.redactor.add(token)
             token = normalize_auth_secret(token, visible_ascii=True)
-            if not token.strip():
-                raise ValueError("empty owner token")
+            if not token.strip() or token != token.strip():
+                raise ValueError("invalid owner token whitespace")
             return token
         except Exception:
             message = ("hosted owner token provider failed" if self._token_provider is not None
                        else f"{self.spec.owner_token_env} is not a valid HTTP token")
-            raise HostedTrapError(message) from None
+        raise HostedTrapError(message) from None
 
     def _register(self, run: HostedRun) -> None:
         self.redactor.add(run.public_token)
@@ -145,18 +145,16 @@ class HostedClient:
         except httpx.LocalProtocolError:
             if evidence:
                 return self.unreadable()
-            raise HostedTrapError(
-                "hosted service request failed", request_may_have_reached_service=False,
-            ) from None
+            may_have_reached_service = False
         except httpx.HTTPError:
             if evidence:
                 return self.unreadable()
-            raise HostedTrapError(
-                "hosted service request failed", request_may_have_reached_service=may_have_reached_service,
-            ) from None
         except BaseException as exc:
             exc.request_may_have_reached_service = may_have_reached_service
             raise
+        raise HostedTrapError(
+            "hosted service request failed", request_may_have_reached_service=may_have_reached_service,
+        ) from None
 
     @staticmethod
     def unreadable() -> dict:

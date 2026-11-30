@@ -293,22 +293,33 @@ async def test_create_window_disconnect_or_cancel_is_accounted(admission, monkey
 
 async def test_never_returning_delete_provider_ends_stream_with_open_cleanup(admission, monkeypatch):
     from tests.test_server_hosted_traps import services, frames
-    monkeypatch.setattr(hosted_trap, "OWNER_TOKEN_TIMEOUT_S", .03, raising=False)
-    monkeypatch.setattr(browser_use, "HOSTED_CLEANUP_TIMEOUT_S", .06, raising=False)
+    monkeypatch.setattr(hosted_trap, "OWNER_TOKEN_TIMEOUT_S", .03)
+    monkeypatch.setattr(browser_use, "HOSTED_CLEANUP_TIMEOUT_S", .06)
     release = asyncio.Event()
+    delete_started = asyncio.Event()
+    order = []
     count = 0
     async def provider():
         nonlocal count
         count += 1
         if count == 4:
-            await release.wait()
+            order.append("delete_started")
+            delete_started.set()
+            try:
+                await release.wait()
+            finally:
+                order.append("delete_provider_cancelled")
         return "throwaway-never-returning-owner"
-    async with services() as (origin, _, _):
+    async with services() as (origin, calls, _):
         task = asyncio.create_task(post(configured(origin, provider), "/redteam/run", request(origin)))
         try:
-            done, _ = await asyncio.wait({task}, timeout=.3)
-            assert done, "stream did not end while delete provider remained blocked"
-            response = task.result()
+            await delete_started.wait()
+            response = await task
+            order.append("stream_ended")
+            assert order == ["delete_started", "delete_provider_cancelled", "stream_ended"]
+            assert not release.is_set()
+            assert count == 4
+            assert not any(call["method"] == "DELETE" for call in calls)
             stream = frames(response.text)
             coverage = next(frame for frame in stream if frame.get("type") == "coverage")
             assert coverage["target_cleanup"]["complete"] is False
