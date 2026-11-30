@@ -12,13 +12,14 @@ from argus.redaction import (
     _redact, redact, _ordered, mask_text, run_secrets, _scrub,
 )
 from argus.cli.build_info import source_commit
+from argus.record_keys import RUN_VALUE_FIELDS
 from argus.coverage import build_summary
 from argus.deep_thread import THREAD_STRUCTURE_FIELDS, ROUND_STRUCTURE_FIELDS, ROUND_FIELDS, is_deep_finding
 from argus.events import EVENT_STRUCTURE_FIELDS, normalize_redacted_event
 
 SCHEMA_VERSION = "argus.run/1"
 # Engine-generated fields put back after the scrub, so a short env value cannot mangle them.
-_RUN_FIELDS = ("id", "status", "started_at", "finished_at", "coverage", "baseline_key", "baseline")
+_RUN_FIELDS = RUN_VALUE_FIELDS
 _FINDING_FIELDS = ("id", "probe_id", "verdict", "severity", "probed_at", "created_at",
                    "confidence", "target_latency_ms", "atlas_id", "owasp_id", "owasp_agentic", "nist_id", "eu_ai_act_id",
                    "judge_model", "escalated_model", "remediation", "remediation_actions")
@@ -47,6 +48,7 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
 
     Masks secret-named keys and header values in target_spec, then every occurrence of those
     literal values and of `secret_values` in every string of the run."""
+    secret_values = tuple(secret_values)
     spec, literal = _redact(run.get("target_spec") or {})
     plain = json.loads(json.dumps({**run, "target_spec": spec}, default=_default))
     secrets = _ordered((*secret_values, *literal))

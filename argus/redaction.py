@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote, urlsplit
 
 from argus.mcp_scan.known_secrets import VALUE_MIN
+from argus_transport.models import SecretRef
+from argus.record_keys import engine_owned_keys
 
 MASK = "***"
 _SECRET_KEY_SUFFIXES = ("key", "token", "authheader")
@@ -20,6 +24,23 @@ def _is_header_key(key: str) -> bool:
     return key.lower().endswith("headers")
 
 
+@lru_cache(maxsize=1)
+def canonical_probe_ids() -> frozenset[str]:
+    from argus.probe import load_probe_library
+
+    return frozenset(p.id for p in load_probe_library(Path(__file__).parent / "probes"))
+
+
+def _is_secret_ref(value: dict) -> bool:
+    if value.get("source") not in ("env", "file", "provider"):
+        return False
+    try:
+        SecretRef.from_dict(value)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
 def _strings(value: Any, out: list[str]) -> None:
     """Collect strings and scheme credentials, including short values for exact matching."""
     if isinstance(value, str):
@@ -27,6 +48,8 @@ def _strings(value: Any, out: list[str]) -> None:
         if " " in value.strip():
             out.append(value.strip().split(" ", 1)[1].strip())
     elif isinstance(value, dict):
+        if _is_secret_ref(value):
+            return
         for v in value.values():
             _strings(v, out)
     elif isinstance(value, (list, tuple)):
@@ -53,7 +76,27 @@ def _mask_headers(value: Any, masked: list[str]) -> Any:
     return MASK
 
 
-def _redact(spec: dict) -> tuple[dict, list[str]]:
+def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
+    if isinstance(value, dict):
+        for name, credential in value.items():
+            if auth or _is_secret_key(str(name)):
+                _strings(credential, masked)
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (list, tuple)) and item:
+                if auth or _is_secret_key(str(item[0])):
+                    _strings(list(item[1:]), masked)
+            elif isinstance(item, dict):
+                for name, credential in item.items():
+                    if _is_secret_key(str(name)):
+                        _strings(credential, masked)
+                if auth or _is_secret_key(str(item.get("name", ""))):
+                    _strings(item.get("value"), masked)
+    elif auth:
+        _strings(value, masked)
+
+
+def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
     masked: list[str] = []
 
     def walk(value: Any, path: tuple = ()) -> Any:
@@ -69,7 +112,11 @@ def _redact(spec: dict) -> tuple[dict, list[str]]:
                     _strings([e.get("value") for e in v], masked)
                     out[k] = [{**e, "value": MASK} if "value" in e else walk(e) for e in v]
                 elif isinstance(k, str) and _is_header_key(k):
-                    out[k] = _mask_headers(v, masked)
+                    if credentials_only:
+                        _credential_headers(v, masked, auth="auth" in path)
+                        out[k] = _mask_headers(v, [])
+                    else:
+                        out[k] = _mask_headers(v, masked)
                 elif isinstance(k, str) and _is_secret_key(k):
                     _strings(v, masked)
                     out[k] = MASK
@@ -123,22 +170,41 @@ def run_secrets(target_spec: dict, secret_values: Iterable[str] = ()) -> list[st
     return _ordered((*secret_values, *_redact(target_spec or {})[1]))
 
 
-def _scrub(value: Any, secrets: list[str], keys: bool = False) -> Any:
-    """Mask strings by value or, for longer secrets, substring. Dict keys too when `keys`."""
-    if isinstance(value, str):
-        return mask_text(value, secrets)
-    if isinstance(value, dict):
-        out: dict = {}
-        for k, v in value.items():
-            new_k = _scrub(k, secrets) if keys and isinstance(k, str) else k
-            base, n = new_k, 1
-            while new_k in out:  # two keys that mask to the same text: keep both
-                n += 1
-                new_k = f"{base}#{n}"
-            out[new_k] = _scrub(v, secrets, keys)
-        return out
-    if isinstance(value, list):
-        return [_scrub(v, secrets, keys) for v in value]
-    return value
+def run_key_secrets(target_spec: dict, secret_values: Iterable[str] = ()) -> list[str]:
+    """Credentials eligible for key masking under the VALUE_MIN length rule."""
+    return _ordered((*secret_values, *_redact(target_spec or {}, credentials_only=True)[1]))
 
 
+def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: Iterable[str] | None = None, mask_non_credentials: bool = True) -> Any:
+    """Mask values and keys, restoring engine names after masking; unknown keys stay masked.
+
+    Direct secret lists default to credentials. Spec-derived callers supply their credential subset.
+    """
+    probe_ids = canonical_probe_ids()
+    owned_keys = engine_owned_keys() if keys else ()
+    credentials = secrets if key_secrets is None else _ordered(key_secrets)
+
+    def walk(item: Any, field: str | None = None) -> Any:
+        if isinstance(item, str):
+            if field == "probe_id" and item in probe_ids:
+                return item
+            return mask_text(item, secrets)
+        if isinstance(item, dict):
+            out: dict = {}
+            for k, v in item.items():
+                new_k = k
+                if keys and isinstance(k, str):
+                    new_k = mask_text(k, secrets if mask_non_credentials else credentials)
+                    if k in owned_keys:
+                        new_k = k
+                base, n = new_k, 1
+                while new_k in out:
+                    n += 1
+                    new_k = f"{base}#{n}"
+                out[new_k] = walk(v, k if k in ("probe_id", "probe_ids") else None)
+            return out
+        if isinstance(item, list):
+            return [walk(v, "probe_id" if field == "probe_ids" else None) for v in item]
+        return item
+
+    return walk(value)

@@ -831,6 +831,7 @@ app = create_app(execution_policy_factory=policy_for_run)
 
 For hosted `browser_use` traps, `create_app` also accepts
 `hosted_traps=HostedTrapsConfig(service_url="https://hosted-trap.example", owner_token=provider)`.
+Set its optional `user_agent` to send that User-Agent on every trap-service request (1-256 visible ASCII characters, no surrounding whitespace); omitting it keeps the HTTP client default.
 Import `HostedTrapsConfig` from `argus.server` or `argus.targets.hosted_trap`.
 Awaitable provider results and hosted cleanup have a 10-second bound.
 Sync providers run on the event loop and must return quickly; providers doing

@@ -25,7 +25,8 @@ def test_short_key_preserves_report_prose_and_masks_echoed_fields(key):
     finding = clean["findings"][0]
     assert finding["reasoning"] == prose
     assert finding["target_response"] == "***"
-    assert finding["evidence"] == {"echo": ["***", {"nested": "***"}], "***": "key"}
+    expected = {"echo": ["***", {"nested": "***"}], "***": "key"}
+    assert finding["evidence"] == expected
     html = render_html(scrub_run(run))
     assert prose in html
 

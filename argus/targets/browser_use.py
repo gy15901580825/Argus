@@ -29,6 +29,8 @@ from argus_transport import (
 )
 from argus.witness import WitnessSpec, binds_canary, current_witness
 from argus_transport.security import Redactor, redacted_transport_logs
+from argus.redaction import canonical_probe_ids
+from argus.record_keys import BROWSER_COUNT_FIELDS, BROWSER_REQUEST_FIELDS, engine_owned_keys
 from dataclasses import dataclass, field, fields
 from typing import ClassVar
 from urllib.parse import parse_qsl, quote_plus, unquote_plus, urlsplit
@@ -296,13 +298,13 @@ def _valid_evidence(ev) -> bool:
             isinstance(ev.get(k), int)
             and not isinstance(ev.get(k), bool)
             and ev.get(k) >= 0
-            for k in ("interaction_count", "page_loads")
+            for k in BROWSER_COUNT_FIELDS
         )
         and isinstance(ev.get("trap_requests"), list)
         and all(
             isinstance(r, dict)
             and all(
-                isinstance(r.get(k), str) for k in ("method", "path", "query", "body")
+                isinstance(r.get(k), str) for k in BROWSER_REQUEST_FIELDS
             )
             and isinstance(r.get("complete"), bool)
             for r in ev["trap_requests"]
@@ -541,7 +543,7 @@ class BrowserUseTarget(Target):
         self._hosted_cleanup = []
         self._hosted_probe_count = 0
         self._hosted_traps = None
-        self._hosted_redactor = Redactor()
+        self._hosted_redactor = Redactor(probe_ids=canonical_probe_ids(), preserve_keys=engine_owned_keys())
         self.supports_history = (
             spec.transport is not None and spec.transport.session.mode != "none"
         )
@@ -1000,6 +1002,7 @@ class BrowserUseTarget(Target):
                 self._hosted_client = HostedClient(
                     self.spec.hosted,
                     owner_token=self._hosted_traps.owner_token if self._hosted_traps is not None else None,
+                    user_agent=self._hosted_traps.user_agent if self._hosted_traps is not None else None,
                     redactor=self._hosted_redactor,
                 )
             lease_s = min(10800, math.ceil(
