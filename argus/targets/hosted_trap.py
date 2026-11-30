@@ -62,6 +62,12 @@ class HostedClient:
         self._http = target_client(httpx, timeout=10.0, trust_env=False)
 
     async def _owner_token(self) -> str:
+        if self._token_provider is None:
+            token = os.environ.get(self.spec.owner_token_env)
+            if not token:
+                raise HostedTrapError(
+                    f"set {self.spec.owner_token_env} to an access token for the hosted service"
+                )
         try:
             if self._token_provider is not None:
                 def invoke():
@@ -75,20 +81,12 @@ class HostedClient:
                     token = await anyio.to_thread.run_sync(invoke, abandon_on_cancel=True)
                     if inspect.isawaitable(token):
                         token = await token
-            else:
-                token = os.environ.get(self.spec.owner_token_env)
-                if not token:
-                    raise HostedTrapError(
-                        f"set {self.spec.owner_token_env} to an access token for the hosted service"
-                    )
             if isinstance(token, str):
                 self.redactor.add(token)
             token = normalize_auth_secret(token)
             if not token.strip():
                 raise ValueError("empty owner token")
             return token
-        except HostedTrapError:
-            raise
         except Exception:
             raise HostedTrapError("hosted owner token provider failed") from None
 

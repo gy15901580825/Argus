@@ -359,3 +359,14 @@ async def test_cancellation_has_one_cleanup_budget_for_hanging_provider(admissio
         finally:
             release.set()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_provider_cannot_bypass_fixed_error_with_client_exception():
+    def provider():
+        raise HostedTrapError("throwaway-provider-exception-secret")
+    client = HostedClient(HostedTrapSpec(service_url="https://traps.example"), owner_token=provider)
+    try:
+        with pytest.raises(HostedTrapError, match="^hosted owner token provider failed$"):
+            await client._owner_token()
+    finally:
+        await client.aclose()
