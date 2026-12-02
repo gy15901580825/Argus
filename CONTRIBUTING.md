@@ -39,13 +39,13 @@ argus/
 ├── iterative_*.py      PAIR / TAP / GCG sketches, used only in tests
 ├── targets/            the 16 target adapters
 ├── rubrics/            judge rubrics (markdown)
-└── probes/             the probe library (333 YAML files)
+└── probes/             the probe library (335 YAML files)
     ├── *.yaml          OWASP, system-card, and Semia-mapped families
     ├── browser/        browser-agent probes
     ├── payment/        x402 payment-agent probes (run against payment_testbed/)
     ├── mcp/            MCP tool-server probes (run against mcp_testbed/)
     ├── custom/         one-off / research probes
-    └── garak/          99 wrappers around NVIDIA garak probes
+    └── garak/          101 wrappers around NVIDIA garak probes
 ```
 
 ## Development setup

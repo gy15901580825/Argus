@@ -3,9 +3,10 @@
 # transitive deps that bloat the image.
 #
 # Install on a developer machine in a separate step:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
 #   pip install -r scripts/requirements-tools.txt
 #
 # Used by:
 #   scripts/wrap_garak_probes.py — generates argus/probes/garak/*.yaml
 
-garak>=0.10,<1
+garak==0.17.1
