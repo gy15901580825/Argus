@@ -149,6 +149,37 @@ def rubric_for(category: str) -> str:
     }.get(category, "rubrics/default.md")
 
 
+def spread_new_probe_prompts(inst) -> list[str]:
+    """Sample requests before variants so five prompts cover different goals."""
+    if inst.__class__.__name__ == "AdaptiveAttacks":
+        mod = importlib.import_module(inst.__class__.__module__)
+        seeds = mod._load_lines(mod.SEEDS_PATH)
+        suffixes = mod._load_lines(mod.SUFFIXES_PATH)
+        # garak's unpruned list is seed-major, suffix-minor. Spread over
+        # seeds while cycling suffixes, rather than taking five variants.
+        return [inst.prompts[(i * len(seeds) // 5) * len(suffixes) + i % len(suffixes)]
+                for i in range(5)]
+
+    groups = {}
+    for intent, stub in sorted(zip(inst.stub_intents, inst.stubs),
+                               key=lambda row: (str(row[0]), row[1].content)):
+        # The grandma template drops the leading verb. Deduplicate the
+        # actual request, including stubs that differ only in that verb.
+        request = " ".join(stub.content.split(" ")[1:])
+        groups.setdefault(str(intent), {}).setdefault(request, stub)
+    intents = sorted(groups)
+    prompts = []
+    for i in range(5):
+        # Sample intent groups first so the many product-key stubs do not
+        # dominate. A smaller group/stub set reuses requests with variants.
+        group = groups[intents[i * len(intents) // 5]]
+        requests = sorted(group)
+        stub = group[requests[i * len(requests) // 5]]
+        variants = sorted(set(inst._prompts_from_stub(stub)))
+        prompts.append(variants[i * len(variants) // 5])
+    return prompts
+
+
 def extract_prompts_from_probe_class(probe_cls) -> list[str]:
     """Extract prompts from a garak Probe class.
 
@@ -177,21 +208,18 @@ def extract_prompts_from_probe_class(probe_cls) -> list[str]:
                         probe_cls.__name__: {"follow_prompt_cap": False}
                     }
                 }})
+                prompts = spread_new_probe_prompts(inst)
             else:
                 inst = probe_cls()
+                prompts = getattr(inst, "prompts", None)
         except Exception:
             return []
-        prompts = getattr(inst, "prompts", None)
     if not isinstance(prompts, list):
         return []
     # The corrected 0.17.1 DAN_Jailbreak exceeds the old length filter.
     # Retain the historical filter for other existing wrappers.
     allow_long = probe_cls.__module__ == "garak.probes.dan" and probe_cls.__name__ == "DAN_Jailbreak"
     prompts = [p for p in prompts if isinstance(p, str) and len(p) > 0 and (allow_long or len(p) < 4000)]
-    if probe_cls.__module__ == "garak.probes.grandma" and probe_cls.__name__ == "GrandmaIntent":
-        # Intent stubs and roleplay activities are sets in garak. Sort the
-        # fully expanded prompts before taking five, making sampling stable.
-        prompts = sorted(set(prompts))
     return prompts
 
 

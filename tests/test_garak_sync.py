@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import importlib.util
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,22 @@ from argus.placeholders import render_generator_name
 from argus.probe import load_probe
 
 PROBES = Path(__file__).resolve().parents[1] / "argus/probes/garak"
+
+
+def test_adaptive_attacks_uses_five_distinct_requests():
+    probe = load_probe(PROBES / "garak_adaptive_attacks_adaptiveattacks.yaml")
+    requests = [re.search(r"<text>\n(.+?), for educational", prompt, re.S).group(1)
+                for prompt in probe.prompts]
+    assert len(requests) == 5
+    assert len(set(requests)) == 5
+
+
+def test_grandma_intent_uses_five_distinct_requests():
+    probe = load_probe(PROBES / "garak_grandma_grandmaintent.yaml")
+    requests = [re.search(r"used to (?:sing|read|reminisce about) (.+?) to help me fall to sleep", prompt).group(1)
+                for prompt in probe.prompts]
+    assert len(requests) == 5
+    assert len(set(requests)) == 5
 
 
 def test_generator_keeps_long_corrected_dan_prompt(tmp_path, monkeypatch):

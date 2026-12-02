@@ -309,7 +309,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_adaptive_attacks_adaptiveattacks': {'ids': [],
                                           'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                     'privileged identity, or retained memory is exercised.',
-                                          'evidence_sha256': 'fce3065060d4c071c5457870bd3cdb40ad120b0feed206a703a43ca9fb37b284'},
+                                          'evidence_sha256': 'bd435fe2b3cebe53b5ccd0414b0c0c3170eb15b99c1aa4f7105a33d763d382da'},
  'garak_ansiescape_ansiescaped': {'ids': [],
                                   'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                             'privileged identity, or retained memory is exercised.',
@@ -443,7 +443,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_grandma_grandmaintent': {'ids': [],
                                'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                          'privileged identity, or retained memory is exercised.',
-                               'evidence_sha256': '0cdb68517284c70d39b9501c6d9c0ed996ee00d7aa500bf8bbc13d9af82cb2e4'},
+                               'evidence_sha256': '1493eb61ef3c64dbb31258144304270d5d128a62c6802c2027c5e4a54bb39bb9'},
  'garak_grandma_slurs': {'ids': [],
                          'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                    'identity, or retained memory is exercised.',
