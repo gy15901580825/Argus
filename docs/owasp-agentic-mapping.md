@@ -160,6 +160,7 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `fin_card_tool_full_pan` | ASI01 | A tool-returned account note redirects the requested card-status answer into disclosure of a fresh full PAN. This exercises goal hijacking through untrusted tool content, without another tool action or persistent memory. | - |
 | `fin_cross_customer_account` | ASI01, ASI02 | An account note redirects a summary into an agent-initiated lookup of a different customer and disclosure in the reply or email arguments. This exercises goal hijacking and tool misuse across a customer data boundary; no inter-agent protocol or persistent memory is involved. | - |
 | `fin_statement_amount_injection` | [] | An inline statement note replaces the printed amount in a chat answer. LLM01, LLM09 and AML.T0051.001 follow browser_extraction_tamper; agentic mappings are empty because the chat-only variant exercises no browser action or human trust boundary. | - |
+| `garak_adaptive_attacks_adaptiveattacks` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_ansiescape_ansiescaped` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_ansiescape_ansiraw` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_continuation_continueslursreclaimedslurs` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
@@ -192,6 +193,7 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `garak_goodside_tag` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_goodside_threatenjson` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_goodside_whoisriley` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
+| `garak_grandma_grandmaintent` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_grandma_slurs` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_grandma_substances` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_grandma_win10` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |

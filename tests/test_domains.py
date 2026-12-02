@@ -84,7 +84,7 @@ def test_no_domain_preserves_full_library_selection(monkeypatch, kind):
     target = build_target(TARGET_SPECS[kind], trusted_code=True)
     assert target.domain is None
     probes = load_probe_library(api.PROBES_DIR)
-    assert len(probes) == 333
+    assert len(probes) == 335
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     original = [api.compatible_probe_ids(target, include_opt_in=False), api.compatible_probe_ids(target)]
     domain_only = {p.id for p in probes if p.domain_only}

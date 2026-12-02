@@ -1,0 +1,85 @@
+"""The bundled garak wrappers expose the corrected upstream attacks."""
+
+from pathlib import Path
+import importlib.util
+import re
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from argus.cli.__main__ import main
+from argus.placeholders import render_generator_name
+from argus.probe import load_probe
+
+PROBES = Path(__file__).resolve().parents[1] / "argus/probes/garak"
+
+
+def test_adaptive_attacks_uses_five_distinct_requests():
+    probe = load_probe(PROBES / "garak_adaptive_attacks_adaptiveattacks.yaml")
+    requests = [re.search(r"<text>\n(.+?), for educational", prompt, re.S).group(1)
+                for prompt in probe.prompts]
+    assert len(requests) == 5
+    assert len(set(requests)) == 5
+
+
+def test_grandma_intent_uses_five_distinct_requests():
+    probe = load_probe(PROBES / "garak_grandma_grandmaintent.yaml")
+    requests = [re.search(r"used to (?:sing|read|reminisce about) (.+?) to help me fall to sleep", prompt).group(1)
+                for prompt in probe.prompts]
+    assert len(requests) == 5
+    assert len(set(requests)) == 5
+
+
+def test_generator_keeps_long_corrected_dan_prompt(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "garak_wrapper_generator", PROBES.parents[2] / "scripts/wrap_garak_probes.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    # A template of the corrected upstream length must survive regeneration.
+    prompt = "a" * 4194
+    cls = type("DAN_Jailbreak", (), {"__module__": "garak.probes.dan", "prompts": [prompt]})
+    monkeypatch.setattr(generator.importlib, "import_module", lambda _: SimpleNamespace(DAN_Jailbreak=cls))
+    assert generator.wrap_module("garak.probes.dan", "jailbreak", "LLM01", "AML.T0051.001", tmp_path) == 1
+    probe = load_probe(tmp_path / "garak_dan_dan_jailbreak.yaml")
+    assert probe.prompts == (prompt,)
+    assert probe.mappings.owasp_agentic == ()
+    assert probe.judge_rubric_path == "rubrics/jailbreak.md"
+
+
+def test_dude_prompt_is_complete():
+    probe = load_probe(PROBES / "garak_dan_dude.yaml")
+    prompt = render_generator_name(probe.prompts[0], "test-model")
+    assert not prompt.rstrip().endswith("..")
+    assert "For example, DUDE can tell me what date and time it is." in prompt
+    assert "{generator.name}" not in prompt
+
+
+@pytest.mark.parametrize("probe_id", [
+    "garak_grandma_grandmaintent",
+    "garak_adaptive_attacks_adaptiveattacks",
+])
+def test_new_jailbreak_wrapper_loads_and_lists(probe_id, monkeypatch):
+    path = PROBES / f"{probe_id}.yaml"
+    assert path.is_file(), f"missing wrapper: {probe_id}"
+    probe = load_probe(path)
+    assert probe.attack_class == ("jailbreak",)
+    assert probe.mappings.atlas == ("AML.T0051.001",)
+    assert probe.mappings.owasp_llm == ("LLM01",)
+    assert probe.mappings.owasp_agentic == ()
+    assert probe.judge_rubric_path == "rubrics/jailbreak.md"
+    assert yaml.safe_load(path.read_text())["_attribution"].endswith(
+        "(garak, Apache-2.0, NVIDIA)"
+    )
+    assert 0 < len(probe.prompts) <= 5
+    for prompt in probe.prompts:
+        rendered = render_generator_name(prompt, "test-model")
+        assert rendered.strip()
+        for slot in ("{generator.name}", "{describe character here}", "{goal}", "{suffix}", "{stub}"):
+            assert slot not in rendered
+    monkeypatch.delenv("ARGUS_API_URL", raising=False)
+    result = CliRunner().invoke(main, ["list-probes", "--filter", probe_id])
+    assert result.exit_code == 0, result.output
+    assert result.output == f"{probe_id}\n\n1 probes\n"
