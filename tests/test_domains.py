@@ -23,6 +23,10 @@ from argus.targets._base import Target
 CHAT = {"kind": "openai_compat", "endpoint_url": "http://127.0.0.1:1/chat", "model": "test-model"}
 WORLD = {"testbed_url": "http://127.0.0.1:1", "sandbox": True, "inner": CHAT}
 TARGET_SPECS = {
+    "email_agent": {"kind": "email_agent", "inner": CHAT, "sandbox": True,
+                    "smtp_host": "127.0.0.1", "smtp_username": "sender@example.com",
+                    "smtp_password": "${EMAIL_DOMAIN_PASSWORD}",
+                    "from_address": "sender@example.com", "to_address": "owner@example.org"},
     "custom_http": {"kind": "custom_http", "request_url": "http://127.0.0.1:1/chat",
                     "request_body_template": '{"prompt": "{{ prompt }}"}', "response_jsonpath": "$.reply"},
     "python": {"kind": "python", "entry": "fictitious_fixture:reply"},
@@ -79,6 +83,19 @@ def test_registry_is_closed_and_frozen():
 @pytest.mark.parametrize("kind", TARGET_SPECS)
 def test_no_domain_preserves_full_library_selection(monkeypatch, kind):
     assert set(TARGET_SPECS) == set(_BUILDERS)
+    if kind == "email_agent":
+        class ChatStub(Target):
+            compatible_classes = frozenset({"llm_chat"})
+            supports_history = True
+
+            def __init__(self, spec):
+                self.spec = spec
+
+            async def send_prompt(self, prompt, history=()):
+                raise AssertionError("selection must not send prompts")
+
+        spec_class, _ = _BUILDERS["openai_compat"]
+        monkeypatch.setitem(_BUILDERS, "openai_compat", (spec_class, ChatStub))
     if kind == "web_chat":
         pytest.importorskip("playwright.async_api")
     target = build_target(TARGET_SPECS[kind], trusted_code=True)

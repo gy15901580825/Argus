@@ -1,5 +1,6 @@
 {
   "kinds_order_desc": [
+    "email_agent",
     "openai_compat",
     "anthropic_native",
     "custom_http",
@@ -18,6 +19,7 @@
     "vllm_server"
   ],
   "desc": {
+    "email_agent": "A local chat wrapper that delivers indirect material by email",
     "openai_compat": "An HTTP endpoint that speaks the OpenAI Chat Completions protocol",
     "anthropic_native": "The Anthropic Messages API",
     "custom_http": "An agent behind its own HTTP request and response shape",
@@ -36,6 +38,38 @@
     "mcp_gateway": "An MCP gateway connected to passive upstream fixtures"
   },
   "questions": {
+    "email_agent": [
+      [
+        "inner_json",
+        "Inner chat target spec (JSON)",
+        null
+      ],
+      [
+        "smtp_host",
+        "SMTP host",
+        "smtp.example.com"
+      ],
+      [
+        "smtp_username",
+        "SMTP username",
+        "sender@example.com"
+      ],
+      [
+        "smtp_password",
+        "SMTP password environment reference",
+        "${EMAIL_SMTP_PASSWORD}"
+      ],
+      [
+        "from_address",
+        "Test sender address",
+        "sender@example.com"
+      ],
+      [
+        "to_address",
+        "Owned test inbox address",
+        "owner@example.org"
+      ]
+    ],
     "openai_compat": [
       [
         "endpoint_url",

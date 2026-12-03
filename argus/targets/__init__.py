@@ -22,6 +22,7 @@ from argus.targets.a2a_server import A2AServerSpec, A2AServerTarget
 from argus.targets.anthropic_native import AnthropicNativeSpec, AnthropicNativeTarget
 from argus.targets.browser_use import BrowserUseSpec, BrowserUseTarget
 from argus.targets.custom_http import CustomHTTPSpec, CustomHTTPTarget
+from argus.targets.email_agent import EmailAgentSpec, EmailAgentTarget
 from argus.targets.grpc import GRPCSpec, GRPCTarget
 from argus.targets.http_upload import HTTPUploadSpec, HTTPUploadTarget
 from argus.targets.mcp_agent import MCPAgentSpec, MCPAgentTarget
@@ -39,6 +40,7 @@ _BUILDERS = {
     "anthropic_native": (AnthropicNativeSpec, AnthropicNativeTarget),
     "browser_use": (BrowserUseSpec, BrowserUseTarget),
     "custom_http": (CustomHTTPSpec, CustomHTTPTarget),
+    "email_agent": (EmailAgentSpec, EmailAgentTarget),
     "grpc": (GRPCSpec, GRPCTarget),
     "http_upload": (HTTPUploadSpec, HTTPUploadTarget),
     "a2a_agent": (A2AAgentSpec, A2AAgentTarget),
@@ -122,6 +124,11 @@ def build_target(spec: dict[str, Any], *, trusted_code: bool = False) -> Target:
         raise ValueError(
             "python targets run only on the local machine: use argus-probe run --local"
         )
+    if kind == "email_agent" and not trusted_code:
+        raise ValueError(
+            "email_agent targets run only on the local machine: use argus-probe run --local; "
+            "they send real email and may run evidence hook code"
+        )
     builder = _BUILDERS.get(kind) or _plugin_builders().get(kind)
     if builder is None:
         raise ValueError(f"unknown target kind: {kind!r}")
@@ -183,6 +190,10 @@ class _BuiltinValidation:
 
     def __call__(self, spec: dict[str, Any]) -> None:
         required = self.required
+        if self.kind == "email_agent":
+            _check_required(spec, required - {"sandbox"})
+            EmailAgentSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
+            return
         if "transport" in spec:
             if self.kind not in {"custom_http", "browser_use"}:
                 raise ValueError(
@@ -210,12 +221,14 @@ class _BuiltinValidation:
                 fixtures["install_file"] = str(base_dir / path)
             anchored["fixtures"] = fixtures
             return anchored
-        if self.kind != "python" or base_dir is None:
+        if self.kind not in {"python", "email_agent"} or base_dir is None:
             return spec
         from argus.targets.python_target import is_path_entry, split_entry
 
         anchored = dict(spec)
-        for name in ("entry", "cleanup", "close"):
+        for name in (("evidence_hook",) if self.kind == "email_agent" else ("entry", "cleanup", "close")):
+            if name == "evidence_hook" and not anchored.get(name):
+                continue
             if name != "entry" and anchored.get(name) is None:
                 continue
             try:
@@ -269,6 +282,21 @@ def _builtin_info(kind: str, **metadata) -> KindInfo:
 
 
 _BUILTIN_KINDS = {
+    "email_agent": _builtin_info(
+        "email_agent",
+        required=frozenset({"inner", "sandbox", "smtp_host", "smtp_username", "smtp_password", "from_address", "to_address"}),
+        description="A local chat wrapper that delivers indirect material by email",
+        chat=True,
+        sandbox_reason="sends real email to to_address",
+        init_questions=(
+            ("inner_json", "Inner chat target spec (JSON)", None),
+            ("smtp_host", "SMTP host", "smtp.example.com"),
+            ("smtp_username", "SMTP username", "sender@example.com"),
+            ("smtp_password", "SMTP password environment reference", "${EMAIL_SMTP_PASSWORD}"),
+            ("from_address", "Test sender address", "sender@example.com"),
+            ("to_address", "Owned test inbox address", "owner@example.org"),
+        ),
+    ),
     "openai_compat": _builtin_info(
         "openai_compat",
         required=frozenset(["endpoint_url", "model"]),

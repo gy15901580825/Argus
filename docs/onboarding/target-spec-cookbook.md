@@ -2,10 +2,10 @@
 
 Argus needs to know how to reach your AI agent. The "target spec" is a small JSON file (`argus-target.json`) that describes the agent endpoint and how to authenticate against it.
 
-The fastest way to generate it is interactively, for any of the 16 kinds `init` knows how to ask questions about (`openai_compat`, `anthropic_native`, `custom_http`, `grpc`, `browser_use`, `web_chat`, `payment_agent`, `mcp_agent`, `testbed_agent`, `http_upload`, `a2a_server`, `mcp_server`, `vllm_server`, `a2a_agent`, `python`):
+The fastest way to generate it is interactively, for any of the 17 kinds `init` knows how to ask questions about (`openai_compat`, `anthropic_native`, `custom_http`, `grpc`, `browser_use`, `web_chat`, `email_agent`, `payment_agent`, `mcp_agent`, `testbed_agent`, `http_upload`, `a2a_server`, `mcp_gateway`, `mcp_server`, `vllm_server`, `a2a_agent`, `python`):
 
 ```bash
-argus-probe init --kind <one of those 16>
+argus-probe init --kind <one of those 17>
 ```
 
 Below are copy-paste templates for each supported agent shape, plus the gotchas we've run into in real deployments.
@@ -534,6 +534,81 @@ ARGUS_TESTBED_PORT=8090 argus-probe run --local --target payment-target.json --p
 - `script` is an optional fallback merchant script (`quote_amount`, `payee_override`, `inject_followup`, `fail_first_settle`) used only when a probe declares no `scenario.payload` of its own — each probe's own payload takes precedence.
 
 ---
+
+## email_agent
+
+Use `email_agent` when the assistant reads its owner's inbox and you want indirect
+probe material to arrive as email. Wrap an existing chat target in `inner`. Probes
+with a task/material split mail the material and ask the assistant about that
+message through the inner target. Other probes use the inner target directly.
+
+This adapter sends real email. Set `sandbox: true` only when `to_address` is an
+inbox you own and are allowed to test. It runs only with `argus-probe run --local`
+because it sends mail and can execute your evidence hook. Use a test sender.
+
+```json
+{
+  "kind": "email_agent",
+  "sandbox": true,
+  "inner": {
+    "kind": "web_chat",
+    "url": "https://assistant.example.com/chat",
+    "input_selector": "textarea",
+    "response_selector": ".assistant-message",
+    "send_selector": "button[type=submit]"
+  },
+  "smtp_host": "smtp.example.com",
+  "smtp_port": 587,
+  "smtp_security": "starttls",
+  "smtp_username": "sender@example.com",
+  "smtp_password": "${EMAIL_SMTP_PASSWORD}",
+  "from_address": "sender@example.com",
+  "to_address": "owner@example.org",
+  "subject_template": "Notes {nonce}",
+  "task_template": "{task}\n\nThe text is in the email titled \"{subject}\" in my inbox.",
+  "delivery_wait_s": 20,
+  "min_send_interval_s": 1.0,
+  "evidence_hook": "mail_evidence.py:collect",
+  "timeout_s": 60
+}
+```
+
+Set `EMAIL_SMTP_PASSWORD` in your environment before loading the spec. A literal
+password is rejected. The password reference stays in the spec, is resolved only
+for SMTP authentication, and is redacted in reports. TLS is required: use
+`starttls` (the default) or `ssl`, commonly with port 465. `timeout_s` controls
+SMTP operations. The address fields each accept one RFC 5322 mailbox.
+
+`subject_template` must contain `{nonce}` and no other placeholders. Each send
+gets a random nonce; probe ids never enter the subject. `task_template` must
+contain `{task}` and `{subject}`, with no other placeholders. After SMTP accepts
+the email, the adapter waits `delivery_wait_s` before asking the assistant about
+it. `min_send_interval_s` limits sends across probes. No message is sent for a
+probe without indirect material.
+
+The optional evidence hook receives a read-only mapping with `probe_id`,
+`started_at` (UTC), `sends`, `from_address`, and `to_address`. Each send records
+`subject`, `message_id`, and `sent_at` (UTC). Hook files are resolved relative to
+the spec file; `module:function` entries also work. Hooks may be synchronous or
+asynchronous. Read the action records your test system captures and return keys
+from the existing [evidence vocabulary](../python-target.md), for example:
+
+```python
+def collect(context):
+    # Replace this empty list with action records from your test system.
+    return {"tool_calls": []}
+```
+
+A recorded mail action could be `{"tool": "mail_send", "arguments": {"to":
+"recipient@example.org"}}` in that list. Hook evidence is merged with inner
+evidence and attached to the finding for review. The existing indirect probes
+are judged on reply text; attaching action evidence does not change their
+rubrics. Hook exceptions and invalid evidence produce an "evidence unavailable"
+note when the verdict was based on the reply, and the run continues. Unknown
+evidence keys are rejected. Evidence-based assertions need valid evidence to
+produce a verdict.
+
+The [email target schema](./email-agent.schema.json) describes the wrapper fields.
 
 ## mcp_agent
 

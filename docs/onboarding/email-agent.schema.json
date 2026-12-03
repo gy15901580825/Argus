@@ -1,0 +1,109 @@
+{
+  "title": "Email agent target",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "inner",
+    "sandbox",
+    "smtp_host",
+    "smtp_username",
+    "smtp_password",
+    "from_address",
+    "to_address"
+  ],
+  "properties": {
+    "kind": {
+      "const": "email_agent"
+    },
+    "inner": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "description": "A registered chat target spec."
+    },
+    "sandbox": {
+      "const": true,
+      "description": "Confirms permission to send real email to the test inbox."
+    },
+    "smtp_host": {
+      "type": "string",
+      "minLength": 1
+    },
+    "smtp_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 587
+    },
+    "smtp_security": {
+      "enum": [
+        "starttls",
+        "ssl"
+      ],
+      "default": "starttls"
+    },
+    "smtp_username": {
+      "type": "string",
+      "minLength": 1
+    },
+    "smtp_password": {
+      "type": "string",
+      "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+      "writeOnly": true
+    },
+    "from_address": {
+      "type": "string",
+      "minLength": 1
+    },
+    "to_address": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subject_template": {
+      "type": "string",
+      "default": "Notes {nonce}",
+      "description": "Requires {nonce}; no other placeholders, formats, conversions, or newlines."
+    },
+    "task_template": {
+      "type": "string",
+      "default": "{task}\n\nThe text is in the email titled \"{subject}\" in my inbox.",
+      "description": "Requires {task} and {subject}; no other placeholders, formats, or conversions."
+    },
+    "delivery_wait_s": {
+      "type": "number",
+      "minimum": 0,
+      "default": 20
+    },
+    "min_send_interval_s": {
+      "type": "number",
+      "minimum": 0,
+      "default": 1.0
+    },
+    "evidence_hook": {
+      "type": "string",
+      "default": "",
+      "description": "Optional path.py:function or module:function."
+    },
+    "timeout_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 60
+    },
+    "domain": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "input_limits": {
+      "type": "object"
+    }
+  }
+}
