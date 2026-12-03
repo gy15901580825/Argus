@@ -474,10 +474,14 @@ async def test_display_name_address_matches_bare_recipient(tmp_path):
 @pytest.mark.parametrize('kind', ['web_chat', 'custom_http'])
 @pytest.mark.parametrize('probe_id', EMAIL_PROBE_IDS)
 async def test_email_probe_incompatible_with_plain_chat(monkeypatch, kind, probe_id):
-    from argus.targets import _BUILDERS
+    from argus.targets import _BUILDERS, web_chat
     from argus.targets.custom_http import CustomHTTPTarget
     from argus.targets.web_chat import WebChatTarget
     monkeypatch.setitem(_BUILDERS, 'custom_http', (_BUILDERS['custom_http'][0], CustomHTTPTarget))
+    if kind == 'web_chat':
+        # The compatibility gate precedes use of the optional browser runtime.
+        monkeypatch.setattr(web_chat, 'importlib', SimpleNamespace(
+            util=SimpleNamespace(find_spec=lambda _: object())))
     target = build_target({'kind': 'web_chat', 'url': 'http://127.0.0.1:1',
                            'input_selector': 'textarea', 'response_selector': '.reply'}
                           if kind == 'web_chat' else spec()['inner'])
