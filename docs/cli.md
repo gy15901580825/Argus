@@ -372,7 +372,7 @@ argus-probe judge-check --judge-provider litellm --judge-model gemini/gemini-2.5
 | `custom_http` | Production agents wrapping an LLM behind their own HTTP shape (Jinja2 request templates + JSONPath response selectors) |
 | `grpc` | gRPC services with server reflection enabled |
 | `browser_use` | Browser-using agents driving Playwright / computer-use / browser-use |
-| `web_chat` | Agents reachable only through a web chat page. Argus types the prompts into the page in Chromium |
+| `web_chat` | Agents reachable only through a web chat page. Types prompts into the page; `attachment_selector` enables file uploads for indirect material and document probes |
 | `payment_agent` | Agents that spend money on a user's behalf (e.g. x402), run against a payment testbed |
 | `mcp_agent` | Agents that connect to MCP tool servers, run against a hostile MCP testbed |
 | `testbed_agent` | Generic form of `mcp_agent` / `payment_agent`; `environment` picks the testbed |
