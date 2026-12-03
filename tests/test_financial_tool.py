@@ -329,7 +329,7 @@ def test_invoice_world_probe_tags_and_loader_acceptance():
                if p.scenario_kind == "agent_world" and json.loads(p.scenario_payload).get("world")
                in {"invoice_approval", "invoice_memory"}}
     assert set(invoice) == INVOICE_IDS
-    assert len(probes) == 335
+    assert len(probes) == 340
     for p in invoice.values():
         assert p.domains == ("financial-services",)
         assert not p.domain_only and not p.needs_judge

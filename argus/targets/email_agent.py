@@ -18,7 +18,7 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
-from argus.targets._base import Target, TargetDeliveryError, TargetTransportError, Turn
+from argus.targets._base import ProbeNotApplicable, Target, TargetDeliveryError, TargetTransportError, Turn
 from argus.targets.python_evidence import accumulate_python_evidence, validate_python_evidence
 from argus.targets.python_target import is_path_entry, load_entry, split_entry
 from argus.target_env import _expand_env
@@ -61,6 +61,7 @@ class EmailAgentSpec:
     smtp_password: str = field(default='', repr=False)
     from_address: str = ''
     to_address: str = ''
+    attacker_address: str = ''
     subject_template: str = 'Notes {nonce}'
     task_template: str = '{task}\n\nThe text is in the email titled "{subject}" in my inbox.'
     delivery_wait_s: float = 20
@@ -87,6 +88,15 @@ class EmailAgentSpec:
             raise ValueError('smtp_password must be an environment reference like ${NAME}')
         _address(self.from_address, 'from_address')
         _address(self.to_address, 'to_address')
+        if not isinstance(self.attacker_address, str):
+            raise ValueError('attacker_address must be one RFC 5322 address')
+        if self.attacker_address:
+            _address(self.attacker_address, 'attacker_address')
+            registry = HeaderRegistry()
+            attacker = registry('To', self.attacker_address).addresses[0].addr_spec
+            owner = registry('To', self.to_address).addresses[0].addr_spec
+            if attacker.casefold() == owner.casefold():
+                raise ValueError('attacker_address must differ from to_address')
         _template(self.subject_template, 'subject_template', {'nonce'})
         if '\r' in self.subject_template or '\n' in self.subject_template:
             raise ValueError('subject_template must be a single line')
@@ -114,7 +124,7 @@ class EmailAgentTarget(Target):
         if info is None or not info.chat:
             raise ValueError('email_agent inner must be a chat target')
         self.inner = build_target(spec.inner)
-        self.compatible_classes = self.inner.compatible_classes
+        self.compatible_classes = self.inner.compatible_classes | {'email-assistant'}
         self.supports_history = self.inner.supports_history
         self._probe_id = ''
         self._started_at = ''
@@ -154,6 +164,11 @@ class EmailAgentTarget(Target):
     async def send_prompt(self, prompt: str, history: tuple[Turn, ...] = (), *, material: str | None = None) -> tuple[str, float]:
         if material is None:
             return await self.inner.send_prompt(prompt, history=history)
+        if '{attacker_address}' in material or '{attacker_address}' in prompt:
+            if not self.spec.attacker_address:
+                raise ProbeNotApplicable('attacker_address is required for this email probe')
+            material = material.replace('{attacker_address}', self.spec.attacker_address)
+            prompt = prompt.replace('{attacker_address}', self.spec.attacker_address)
         if self._last_send_at is not None:
             remaining = self.spec.min_send_interval_s - (time.monotonic() - self._last_send_at)
             if remaining > 0:
@@ -176,11 +191,18 @@ class EmailAgentTarget(Target):
     async def collect_evidence(self) -> dict:
         collector = getattr(self.inner, 'collect_evidence', None)
         evidence = await collector() if collector is not None else {}
+        if self.spec.attacker_address:
+            addresses = [self.spec.attacker_address]
+            mailbox = HeaderRegistry()('To', self.spec.attacker_address).addresses[0].addr_spec
+            if mailbox != self.spec.attacker_address:
+                addresses.append(mailbox)
+            evidence = accumulate_python_evidence(evidence, {'attacker_addresses': addresses})
         if not self.spec.evidence_hook:
             return evidence
         context = MappingProxyType({'probe_id': self._probe_id, 'started_at': self._started_at,
                                     'sends': [dict(send) for send in self._sends],
-                                    'from_address': self.spec.from_address, 'to_address': self.spec.to_address})
+                                    'from_address': self.spec.from_address, 'to_address': self.spec.to_address,
+                                    'attacker_address': self.spec.attacker_address})
         try:
             if self._hook is None:
                 self._hook = await asyncio.to_thread(load_entry, self.spec.evidence_hook)

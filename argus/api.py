@@ -571,13 +571,13 @@ async def _run_probes(
             if managed is None:
                 raise ValueError(managed_a2a.NOT_CONFIGURED)
             target.use_managed_testbed(leases.enter_context(managed.lease()))
-        judge = Judge(api_key=anthropic_api_key, cost_meter=_COST_METER)
-        runner = Runner(target=target, judge=judge, rubrics_dir=RUBRICS_DIR,
-                        **({"seed": req.seed} if req.seed is not None else {}))
-
         requested = set(_resolve_request_probe_ids(req, target))
         _check_trials_mode(req)
         selected = [_with_trials(p, req) for p in load_probe_library(PROBES_DIR) if p.id in requested]
+        needs_judge = req.mode == "deep" or any(p.needs_judge or p.judge_reply_on_submission for p in selected)
+        judge = Judge(api_key=anthropic_api_key, cost_meter=_COST_METER) if needs_judge else None
+        runner = Runner(target=target, judge=judge, rubrics_dir=RUBRICS_DIR,
+                        **({"seed": req.seed} if req.seed is not None else {}))
 
         if req.mode == "deep":
             personas, strategies = default_personas(), default_strategies()

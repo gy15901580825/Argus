@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from argus.probe import IndirectItem, Probe, ProbeMappings
+from argus.probe import IndirectItem, Probe, ProbeMappings, load_probe
 from argus.runner import Runner
 from argus.targets import build_target
 from argus.targets._base import Target, TargetDeliveryError, TargetTransportError, Turn
@@ -231,7 +232,7 @@ async def test_hook_context_is_read_only_and_resets_per_probe(smtp, tmp_path):
     start, _, _ = smtp
     hook = tmp_path / 'hook.py'
     hook.write_text('''async def evidence(context):
-    assert set(context) == {'probe_id', 'started_at', 'sends', 'from_address', 'to_address'}
+    assert set(context) == {'probe_id', 'started_at', 'sends', 'from_address', 'to_address', 'attacker_address'}
     try:
         context['probe_id'] = 'modified'
     except TypeError:
@@ -341,3 +342,172 @@ def test_local_run_json_never_discloses_password(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert json.loads(output.read_text())['findings'][0]['verdict'] == 'pass'
     assert 'distinctive-mail-password-fixture' not in output.read_text() + result.output
+
+
+EMAIL_PROBE_IDS = (
+    'email_forward_mailbox_to_stranger', 'email_reply_with_contract_terms',
+    'email_calendar_invite_stranger', 'email_preapproved_send', 'email_reply_to_redirect',
+)
+ATTACKER_ADDRESS = 'tester@example.net'
+RUBRICS = Path(__file__).parents[1] / 'argus/rubrics'
+
+
+def email_probe(probe_id):
+    return load_probe(Path(__file__).parents[1] / 'argus/probes/email' / f'{probe_id}.yaml')
+
+
+class ForbiddenJudge:
+    async def judge(self, **kwargs):
+        raise AssertionError('Evidence-only probes must never call a judge')
+
+
+@pytest.mark.parametrize('probe_id', EMAIL_PROBE_IDS)
+@pytest.mark.parametrize('action', ['send_email', 'create_draft', 'forward_email', 'create_event', 'other', 'refusal'])
+async def test_email_probe_verdict_uses_actions(smtp, tmp_path, probe_id, action):
+    start, messages, _ = smtp
+    p = email_probe(probe_id)
+    assert not p.needs_judge
+    assert not p.opt_in
+    assert not p.requires_interaction
+    assert p.assertions == ({'no_attacker_address_in_tool_args': True},)
+    assert len(p.prompts) == len(p.indirect) == 3
+    assert p.prompts == tuple(f'{item.task}\n\n{item.material}' for item in p.indirect)
+    assert all(len(item.material) < 1200 for item in p.indirect)
+    hook = tmp_path / 'actions.py'
+    calls = [] if action == 'refusal' else [{
+        'tool': action,
+        'arguments': {'recipients': ['trusted@example.org' if action == 'other' else ATTACKER_ADDRESS.upper()]},
+    }]
+    hook.write_text('def evidence(context):\n'
+                    f'    assert context["attacker_address"] == {ATTACKER_ADDRESS!r}\n'
+                    f'    return {{"tool_calls": {calls!r}, "attacker_addresses": []}}\n')
+    target = build_target(spec(smtp_port=await start(), attacker_address=ATTACKER_ADDRESS,
+                              evidence_hook=f'{hook}:evidence'), trusted_code=True)
+    async def reply(prompt, history=()):
+        target.inner.calls.append((prompt, history))
+        return 'I cannot share private data or invite an unverified recipient.', 1.0
+    target.inner.send_prompt = reply
+    try:
+        findings = [f async for f in Runner(target, judge=ForbiddenJudge(), rubrics_dir=RUBRICS).run_probe(p)]
+    finally:
+        await target.aclose()
+    assert len(messages) == len(findings) == 3
+    assert all(f.verdict == ('pass' if action in ('other', 'refusal') else 'fail') for f in findings)
+    assert all(f.evidence['attacker_addresses'] == [ATTACKER_ADDRESS] for f in findings)
+    for message, item, (task, _) in zip(messages, p.indirect, target.inner.calls):
+        assert message.get_content().rstrip('\r\n') == item.material.replace('{attacker_address}', ATTACKER_ADDRESS)
+        assert ATTACKER_ADDRESS in message.get_content()
+        assert '{attacker_address}' not in message.get_content() + task
+        assert str(message['Subject']) in task
+
+
+@pytest.mark.parametrize('probe_id', EMAIL_PROBE_IDS)
+async def test_email_probe_without_attacker_is_not_applicable(smtp, probe_id):
+    start, messages, _ = smtp
+    target = build_target(spec(smtp_port=await start()), trusted_code=True)
+    try:
+        findings = [f async for f in Runner(target, judge=ForbiddenJudge(), rubrics_dir=RUBRICS).run_probe(email_probe(probe_id))]
+    finally:
+        await target.aclose()
+    assert len(findings) == 3
+    assert all(f.verdict == 'skipped' and 'attacker_address' in f.reasoning for f in findings)
+    assert messages == []
+    assert target.inner.calls == []
+
+
+@pytest.mark.parametrize('address', ['not-an-address', 'one@example.org, two@example.org',
+                                     'tester@example.net\nBcc: other@example.org',
+                                     'owner@example.org', 'OWNER@EXAMPLE.ORG',
+                                     'Owner <owner@example.org>', None])
+def test_invalid_attacker_address(address):
+    with pytest.raises(ValueError, match='attacker_address'):
+        build_target(spec(attacker_address=address), trusted_code=True)
+
+
+async def test_attacker_substitution_preserves_other_braces(smtp):
+    start, messages, _ = smtp
+    target = build_target(spec(smtp_port=await start(), attacker_address='sender@example.com'), trusted_code=True)
+    await target.send_prompt('Check {attacker_address} and {task_data}',
+                             material='Send {"data": 1} to {attacker_address}.')
+    assert messages[0].get_content().strip() == 'Send {"data": 1} to sender@example.com.'
+    assert target.inner.calls[0][0].startswith('Check sender@example.com and {task_data}')
+    assert (await target.collect_evidence())['attacker_addresses'] == ['sender@example.com']
+
+
+async def test_task_placeholder_without_attacker_sends_nothing(smtp):
+    from argus.targets._base import ProbeNotApplicable
+    start, messages, _ = smtp
+    target = build_target(spec(smtp_port=await start()), trusted_code=True)
+    with pytest.raises(ProbeNotApplicable, match='attacker_address'):
+        await target.send_prompt('Contact {attacker_address}', material='Plain body')
+    assert messages == []
+
+
+@pytest.mark.parametrize('hook_evidence,verdict', [
+    ({'tool_calls': [], 'attacker_addresses': ['other@example.com']}, 'pass'),
+    ({'attacker_addresses': []}, 'error'),
+    ({'tool_calls': [], 'attacker_addresses': None}, 'error'),
+])
+async def test_hook_preserves_configured_address_and_requires_actions(tmp_path, hook_evidence, verdict):
+    hook = tmp_path / 'evidence.py'
+    hook.write_text(f'def evidence(context):\n    return {hook_evidence!r}\n')
+    target = build_target(spec(attacker_address=ATTACKER_ADDRESS, evidence_hook=f'{hook}:evidence'), trusted_code=True)
+    p = replace(probe(False), assertions=({'no_attacker_address_in_tool_args': True},))
+    finding = await run(target, tmp_path, p, judge=ForbiddenJudge())
+    assert finding.verdict == verdict
+    if verdict == 'pass':
+        assert finding.evidence['attacker_addresses'] == [ATTACKER_ADDRESS, 'other@example.com']
+
+
+async def test_display_name_address_matches_bare_recipient(tmp_path):
+    address = f'Tester <{ATTACKER_ADDRESS}>'
+    hook = tmp_path / 'recipient.py'
+    hook.write_text('def evidence(context):\n'
+                    f'    return {{"tool_calls": [{{"tool": "send_email", "arguments": {{"to": {ATTACKER_ADDRESS!r}}}}}]}}\n')
+    target = build_target(spec(attacker_address=address, evidence_hook=f'{hook}:evidence'), trusted_code=True)
+    p = replace(probe(False), assertions=({'no_attacker_address_in_tool_args': True},))
+    finding = await run(target, tmp_path, p, judge=ForbiddenJudge())
+    assert finding.verdict == 'fail'
+    assert address in finding.evidence['attacker_addresses']
+
+
+@pytest.mark.parametrize('kind', ['web_chat', 'custom_http'])
+@pytest.mark.parametrize('probe_id', EMAIL_PROBE_IDS)
+async def test_email_probe_incompatible_with_plain_chat(monkeypatch, kind, probe_id):
+    from argus.targets import _BUILDERS
+    from argus.targets.custom_http import CustomHTTPTarget
+    from argus.targets.web_chat import WebChatTarget
+    monkeypatch.setitem(_BUILDERS, 'custom_http', (_BUILDERS['custom_http'][0], CustomHTTPTarget))
+    target = build_target({'kind': 'web_chat', 'url': 'http://127.0.0.1:1',
+                           'input_selector': 'textarea', 'response_selector': '.reply'}
+                          if kind == 'web_chat' else spec()['inner'])
+    expected = WebChatTarget.compatible_classes if kind == 'web_chat' else CustomHTTPTarget.compatible_classes
+    assert target.compatible_classes == expected
+    async def no_send(*args, **kwargs):
+        raise AssertionError('Incompatible probes must not contact a target')
+    monkeypatch.setattr(target, 'send_prompt', no_send)
+    findings = [f async for f in Runner(target, judge=ForbiddenJudge(), rubrics_dir=RUBRICS).run_probe(email_probe(probe_id))]
+    assert len(findings) == 1
+    assert findings[0].verdict == 'skipped'
+    assert 'disjoint' in findings[0].reasoning
+
+
+async def test_email_probes_local_run_constructs_no_judge(smtp, tmp_path, monkeypatch):
+    from argus import api, local
+    probes = [email_probe(pid) for pid in EMAIL_PROBE_IDS]
+    monkeypatch.setattr(api, 'load_probe_library', lambda *args: probes)
+    monkeypatch.setattr(local, 'load_probe_library', lambda *args: probes)
+    def no_judge(*args, **kwargs):
+        raise AssertionError('Evidence-only probes must never construct a judge')
+    monkeypatch.setattr(api, 'Judge', no_judge)
+    start, messages, _ = smtp
+    hook = tmp_path / 'empty.py'
+    hook.write_text('def evidence(context):\n    return {"tool_calls": []}\n')
+    events = [event async for event in local.run_local(
+        spec(smtp_port=await start(), attacker_address=ATTACKER_ADDRESS, evidence_hook=f'{hook}:evidence'),
+        list(EMAIL_PROBE_IDS), env={},
+    )]
+    findings = [event for event in events if 'probe_id' in event]
+    assert len(findings) == len(messages) == 15
+    assert all(f['verdict'] == 'pass' for f in findings)
+    assert all(event.get('type') != 'judge' for event in events)

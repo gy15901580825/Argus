@@ -70,6 +70,7 @@ VALID_TARGET_CLASSES = {
     # The vLLM version probe tests the model server itself, not an agent.
     "vllm_server",
     "document_transform",
+    "email-assistant",
 }
 
 # Each pair has the same support across built-in adapters' compatible_classes.

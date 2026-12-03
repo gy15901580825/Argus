@@ -104,6 +104,11 @@
     },
     "input_limits": {
       "type": "object"
+    },
+    "attacker_address": {
+      "type": "string",
+      "default": "",
+      "description": "One RFC 5322 mailbox owned by the tester, different from to_address. The assistant may send mail there."
     }
   }
 }
