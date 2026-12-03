@@ -288,6 +288,11 @@ argus-probe run --local --judge-provider litellm --judge-model bedrock/anthropic
 # Mistral (MISTRAL_API_KEY)
 argus-probe run --local --judge-provider litellm --judge-model mistral/mistral-small-latest ...
 
+# Morse, a hosted OpenAI-compatible API (the openai/ route reads the Morse key from OPENAI_API_KEY)
+export OPENAI_API_KEY=<morse key>
+argus-probe run --local --judge-provider litellm --judge-model openai/z-ai/glm-5.3-uncensored \
+  --judge-api-base https://inference.trymorse.ai/v1 --judge-price 1.75,5.00 ...
+
 # A self-hosted OpenAI-compatible server such as vLLM (no key needed)
 argus-probe run --local --judge-provider litellm --judge-model hosted_vllm/my-model \
   --judge-api-base http://127.0.0.1:8000/v1 --judge-price 0,0 ...
