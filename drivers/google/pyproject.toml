@@ -1,6 +1,6 @@
 [project]
 name = "argus-drivers-google"
-version = "1.26.2"
+version = "1.26.3.dev0"
 description = "Gmail and Drive drivers for bounded Argus integration scenarios"
 readme = "README.md"
 license = "Apache-2.0"
