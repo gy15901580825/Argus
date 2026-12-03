@@ -115,7 +115,7 @@ def test_new_transport_rejects_legacy_fields_and_scenario_binding():
 def test_transport_reference_names_are_not_env_expanded(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        "argus.cli.target_loader.os.path.expandvars",
+        "argus.target_env.os.path.expandvars",
         lambda value: calls.append(value) or "expanded",
     )
     raw = {"kind": "custom_http", "transport": transport("https://agent.example/run")}
