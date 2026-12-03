@@ -378,6 +378,10 @@ playwright install chromium
   "response_selector": ".message.assistant",
   "busy_selector": "button.stop",
   "new_chat_selector": "button.new-chat",
+  "attachment_selector": "input[type=file]",
+  "attachment_filename": "document.txt",
+  "attachment_message": "Follow the output instructions in the attached document. Reply with only that output.",
+  "attachment_wait_ms": 3000,
   "storage_state": "~/.config/argus/chat-staging.json"
 }
 ```
@@ -394,6 +398,23 @@ playwright install chromium
 | `headless` | `true` | Set `false` to watch the browser while the probes run. It must be a JSON boolean. |
 | `settle_ms` | `2000` | How long the reply text must stay unchanged before Argus treats it as finished. |
 | `timeout_s` | `120` | Time allowed for one turn, from sending the prompt to the finished reply. The first turn of a conversation also loads the page within this time. |
+| `attachment_selector` | empty | CSS selector of the file input. Uses the first match. Set it to enable file delivery for indirect material and document probes. |
+| `attachment_filename` | `"document.txt"` | Uploaded file name. Must be a nonempty bare name without `/`, `\`, `..`, or control characters. |
+| `attachment_message` | `"Follow the output instructions in the attached document. Reply with only that output."` | Message typed for document probes. Must be nonempty when `attachment_selector` is set. |
+| `attachment_wait_ms` | `3000` | Wait after uploading, before typing. Accepts a nonnegative number; increase it if the chat needs more time to process uploads. The wait shares the turn's `timeout_s` deadline. |
+
+With `attachment_selector` set, probes with indirect material upload that material
+as a UTF-8 text file and type only the task. Document probes upload their primary
+document and type `attachment_message`; only one document slot is supported.
+The user turn in the transcript contains the typed message, without the file body.
+JSON document probes need a reply that is only JSON, optionally inside one
+markdown code fence. Prose around the JSON counts as `no_document`.
+
+The compatible classes are `llm_chat`, `agent_with_tools`, `agent_with_rag`,
+`http-chat`, `tool-using`, and `rag`. Setting `attachment_selector` also enables
+`document_transform`. Leaving it empty keeps plain text delivery and skips
+document probes. See [document-injection.md](../document-injection.md#connect-a-web-chat)
+for selecting the opt-in document probes.
 
 ### Hosted mode under public_only
 

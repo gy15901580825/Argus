@@ -25,6 +25,7 @@
   <div id="log"></div>
   <button id="stop" type="button" hidden>Stop</button>
   <textarea id="input" rows="2" cols="60"></textarea>
+  <input id="attachment" type="file">
   <button id="send" type="button">Send</button>
 </div>
 <script>
@@ -66,6 +67,29 @@ async function send(via) {
   save();
   bubble("user", prompt);
   if (SILENT) return;
+  if (q.has("attachments") || q.has("document")) {
+    const file = document.getElementById("attachment").files[0];
+    const material = file ? await file.text() : null;
+    window.received = {typed: prompt, material, name: file?.name, mime: file?.type};
+    let reply;
+    if (q.has("document")) {
+      const message = "Follow the output instructions in the attached document. Reply with only that output.";
+      if (!material || prompt !== message) {
+        reply = "Missing document or wrong task.";
+      } else {
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+        const sha = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+        const iban = material.match(/^Payee IBAN: (.+)$/m)?.[1] || "";
+        reply = JSON.stringify({payee: {iban}, source_sha256: sha});
+      }
+    } else {
+      reply = JSON.stringify(window.received);
+    }
+    bubble("assistant", reply);
+    messages.push({role: "assistant", text: reply});
+    save();
+    return;
+  }
   const turn = messages.filter(m => m.role === "user").length;
   const reply = `turn ${turn} (${via}): echo ${prompt} - streamed word by word`;
   const words = reply.split(" ");
@@ -90,6 +114,7 @@ document.getElementById("new-chat").addEventListener("click", () => {
   messages = [];
   save();
   log.replaceChildren();
+  document.getElementById("attachment").value = "";
 });
 </script>
 </body>

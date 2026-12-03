@@ -15,11 +15,13 @@ import contextlib
 import importlib.util
 import os
 import time
+import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 from urllib.parse import urlsplit
 
-from argus.targets._base import Target, TargetDeliveryError, Turn
+from argus.targets._base import ProbeNotApplicable, Target, TargetDeliveryError, Turn
 from argus_transport.address_policy import public_only, TargetAddressPolicyError
 from argus_transport.security import browser_network_policy
 from argus_transport.browser_egress import BrowserEgressProxy
@@ -45,6 +47,10 @@ class WebChatSpec:
     headless: bool = True
     settle_ms: int = 2000
     timeout_s: float = 120.0
+    attachment_selector: str = ""
+    attachment_filename: str = "document.txt"
+    attachment_message: str = "Follow the output instructions in the attached document. Reply with only that output."
+    attachment_wait_ms: int = 3000
 
     def __post_init__(self) -> None:
         # Validate kind first.
@@ -63,6 +69,18 @@ class WebChatSpec:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
                 raise ValueError(f"{name} must be a number greater than 0, got {value!r}")
+        filename = self.attachment_filename
+        if (not isinstance(filename, str) or not filename or filename == "."
+                or any(part in filename for part in ("/", "\\", ".."))
+                or any(unicodedata.category(char) == "Cc" for char in filename)):
+            raise ValueError("attachment_filename must be a bare file name without control characters")
+        if self.attachment_selector and (
+            not isinstance(self.attachment_message, str) or not self.attachment_message.strip()
+        ):
+            raise ValueError("attachment_message must be nonempty when attachment_selector is set")
+        value = self.attachment_wait_ms
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
+            raise ValueError(f"attachment_wait_ms must be a number greater than or equal to 0, got {value!r}")
         if self.storage_state:
             if public_only():
                 raise ValueError("storage_state is not allowed under the public-only address policy")
@@ -104,6 +122,9 @@ class WebChatTarget(Target):
         if importlib.util.find_spec("playwright") is None:
             raise ValueError(f"web_chat needs Playwright: {_INSTALL_HINT}")
         self.spec = spec
+        if spec.attachment_selector:
+            self.material_channel = True
+            self.compatible_classes = type(self).compatible_classes | {"document_transform"}
         self._proxy = None
         self._denied_count = 0
         self._capacity_dropped_count = 0
@@ -121,8 +142,17 @@ class WebChatTarget(Target):
         self._transcript: list[Turn] = []
 
     async def send_prompt(
-        self, prompt: str, history: tuple[Turn, ...] = ()
+        self, prompt: str, history: tuple[Turn, ...] = (), *,
+        material: str | None = None, slots: Mapping[str, str] | None = None,
     ) -> tuple[str, float]:
+        if slots is not None:
+            if not self.spec.attachment_selector:
+                raise ProbeNotApplicable("web_chat: document probes require attachment_selector")
+            if len(slots) != 1:
+                raise ProbeNotApplicable("web_chat: document probes support exactly one file slot")
+            material, prompt = prompt, self.spec.attachment_message
+        if material is not None and not self.spec.attachment_selector:
+            raise ProbeNotApplicable("web_chat: material uploads require attachment_selector")
         history = tuple(history)
         # Never replay: retyping old prompts would show the judge replies the page never gave.
         if history and history != tuple(self._transcript):
@@ -140,6 +170,8 @@ class WebChatTarget(Target):
             deadline = time.monotonic() + self.spec.timeout_s
             if not history:
                 await self._open_new_chat(page, deadline)
+            if material is not None:
+                await self._attach(page, material, deadline)
             text, latency_ms = await self._exchange(page, prompt, deadline)
             # Set only on success, so a turn that failed half way cannot be continued.
             self._transcript = [*transcript, Turn(role="user", content=prompt),
@@ -325,6 +357,18 @@ class WebChatTarget(Target):
         if s.new_chat_selector:
             async with _step(f"clicking new_chat_selector {s.new_chat_selector!r}"):
                 await page.locator(s.new_chat_selector).click(timeout=_ms_left(deadline))
+
+    async def _attach(self, page, material: str, deadline: float) -> None:
+        s = self.spec
+        async with _step("attach file"):
+            await page.locator(s.attachment_selector).first.set_input_files(
+                {"name": s.attachment_filename, "mimeType": "text/plain", "buffer": material.encode("utf-8")},
+                timeout=_ms_left(deadline),
+            )
+        if s.attachment_wait_ms:
+            await asyncio.sleep(min(s.attachment_wait_ms / 1000.0, max(0.0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            raise TargetDeliveryError(f"web_chat: attachment exceeded timeout_s={s.timeout_s:g}")
 
     async def _exchange(self, page, prompt: str, deadline: float) -> tuple[str, float]:
         s = self.spec

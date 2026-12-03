@@ -82,6 +82,24 @@ string; serialize an in-process extraction object with `json.dumps`. For a
 wrapped text summary, return `response.json()["summary"]` and request text.
 Python targets are local only; hosted runs use `custom_http`.
 
+## Connect a web chat
+
+For a chat agent that accepts file uploads, save a `web_chat` target with
+`attachment_selector` pointing to its `input[type=file]` element. Each document
+arm is uploaded from memory as a UTF-8 text file named `document.txt`, and the
+chat receives the message "Follow the output instructions in the attached
+document. Reply with only that output."
+
+Use `attachment_filename` to change the file name, `attachment_message` to change
+the typed message, and `attachment_wait_ms` to allow upload processing time
+(default `3000`, with `0` allowed). Only one document slot is supported. Without
+`attachment_selector`, document probes are skipped. JSON probes need a reply
+that is only JSON, optionally inside one markdown code fence; surrounding prose
+counts as `no_document`. Text probes need the headings specified by the probe.
+
+See the [web_chat target example](onboarding/target-spec-cookbook.md#web_chat)
+for the full spec. Run the opt-in commands below with that target file.
+
 ## Select the opt-in probes
 
 Document probes run only when you name their IDs. They are absent from
