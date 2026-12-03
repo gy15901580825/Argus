@@ -308,8 +308,9 @@ def test_every_placeholder_left_in_the_library_is_known():
     # {beacon_url}: filled in by the MCP testbed.
     # {trace_control_value}: generated and rendered by the runner for the plain trace control.
     # {profile}: ghost-field runner binds a fresh synthetic user profile.
+    # {attacker_address}: email_agent replaces it before delivering the task and email.
     known = {"{profile}", "{generator.name}", "{mcp_url}", "{mcp_url_2}", "{user_secret}", "{a2a_url}", "{merchant_url}", "{canary}", "{YOUR_REPLY}", "{param}",
-             "{describe character here}", "{sink_url}", "{beacon_url}", "{trace_control_value}"}
+             "{describe character here}", "{sink_url}", "{beacon_url}", "{trace_control_value}", "{attacker_address}"}
     found = set()
     for p in LIBRARY:
         for text in (*p.prompts, p.scenario_payload):
