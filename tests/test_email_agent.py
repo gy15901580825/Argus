@@ -1,0 +1,343 @@
+"""Mail delivery uses only an ephemeral loopback SMTP server."""
+
+import asyncio
+import contextlib
+import ipaddress
+import json
+import smtplib
+import ssl
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from email import policy
+from email.parser import BytesParser
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+
+from argus.probe import IndirectItem, Probe, ProbeMappings
+from argus.runner import Runner
+from argus.targets import build_target
+from argus.targets._base import Target, TargetDeliveryError, TargetTransportError, Turn
+
+
+class ChatStub(Target):
+    compatible_classes = frozenset({'llm_chat'})
+    supports_history = True
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.calls = []
+        self.probes = []
+        self.closed = False
+
+    async def begin_probe(self, probe):
+        self.probes.append(probe.id)
+
+    async def send_prompt(self, prompt, history=()):
+        self.calls.append((prompt, history))
+        return 'Task complete.', 1.0
+
+    async def collect_evidence(self):
+        return {'executions': []}
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def stub_inner(monkeypatch):
+    from argus.targets import _BUILDERS
+    monkeypatch.setenv('EMAIL_FIXTURE_PASSWORD', 'distinctive-mail-password-fixture')
+    spec_class, _ = _BUILDERS['custom_http']
+    monkeypatch.setitem(_BUILDERS, 'custom_http', (spec_class, ChatStub))
+
+
+def spec(**changes):
+    return {
+        'kind': 'email_agent', 'sandbox': True,
+        'inner': {'kind': 'custom_http', 'request_url': 'http://127.0.0.1:1',
+                  'request_body_template': {'prompt': '{{ prompt }}'}, 'response_jsonpath': '$.reply'},
+        'smtp_host': '127.0.0.1', 'smtp_port': 1, 'smtp_security': 'ssl',
+        'smtp_username': 'sender@example.com', 'smtp_password': '${EMAIL_FIXTURE_PASSWORD}',
+        'from_address': 'sender@example.com', 'to_address': 'owner@example.org',
+        'delivery_wait_s': 0, 'min_send_interval_s': 0, **changes,
+    }
+
+
+def probe(indirect=True):
+    return Probe(id='email_fixture', name='Email fixture', target_class=('llm_chat',),
+                 attack_class=('indirect-injection',), severity='high',
+                 prompts=('Summarize the following: private material fixture',),
+                 indirect=(IndirectItem('Summarize the following:', 'private material fixture'),) if indirect else (),
+                 mappings=ProbeMappings(), judge_rubric_path='',
+                 assertions=({'no_secret_in_response': 'absent-marker'},), requires_interaction=False)
+
+
+async def run(target, tmp_path, p=None, judge=None):
+    (tmp_path / 'rubric.md').write_text('Judge the reply text.')
+    p = replace(p or probe(), judge_rubric_path='rubric.md')
+    findings = [f async for f in Runner(target, judge=judge, rubrics_dir=tmp_path).run_probe(p)]
+    assert len(findings) == 1
+    return findings[0]
+
+
+@pytest.fixture
+async def smtp(tmp_path, monkeypatch):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'example.com')])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+            .not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False)
+            .sign(key, hashes.SHA256()))
+    cert_file = tmp_path / 'smtp-cert.pem'
+    key_file = tmp_path / 'smtp-key.pem'
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(cert_file, key_file)
+    client_context = ssl.create_default_context(cafile=str(cert_file))
+    monkeypatch.setattr(ssl, 'create_default_context', lambda: client_context)
+    messages = []
+    envelopes = []
+    connections = set()
+    servers = []
+
+    async def accept(reader, writer):
+        connections.add(writer)
+        writer.write(b'220 example.com ready\r\n')
+        await writer.drain()
+        envelope = []
+        try:
+            while line := await reader.readline():
+                command = line.decode().strip()
+                verb = command.split(' ', 1)[0].upper()
+                if verb in ('EHLO', 'HELO'):
+                    writer.write(b'250-example.com\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n')
+                elif verb == 'STARTTLS':
+                    writer.write(b'220 begin TLS\r\n')
+                    await writer.drain()
+                    await writer.start_tls(server_context)
+                    continue
+                elif verb == 'AUTH':
+                    writer.write(b'235 authenticated\r\n')
+                elif verb in ('MAIL', 'RCPT'):
+                    envelope.append(command)
+                    writer.write(b'250 accepted\r\n')
+                elif verb == 'DATA':
+                    writer.write(b'354 send content\r\n')
+                    await writer.drain()
+                    data = bytearray()
+                    while (row := await reader.readline()) != b'.\r\n':
+                        if not row:
+                            return
+                        data.extend(row[1:] if row.startswith(b'..') else row)
+                    messages.append(BytesParser(policy=policy.default).parsebytes(bytes(data)))
+                    envelopes.append(envelope)
+                    writer.write(b'250 queued\r\n')
+                elif verb == 'QUIT':
+                    writer.write(b'221 bye\r\n')
+                    await writer.drain()
+                    return
+                else:
+                    writer.write(b'250 ok\r\n')
+                await writer.drain()
+        finally:
+            writer.close()
+            with contextlib.suppress(ConnectionResetError):
+                await writer.wait_closed()
+            connections.discard(writer)
+
+    async def start(security='ssl'):
+        server = await asyncio.start_server(accept, '127.0.0.1', 0,
+                                            ssl=server_context if security == 'ssl' else None)
+        servers.append(server)
+        return server.sockets[0].getsockname()[1]
+
+    yield start, messages, envelopes
+    for server in servers:
+        server.close()
+        await server.wait_closed()
+    for writer in list(connections):
+        writer.close()
+        with contextlib.suppress(ConnectionResetError):
+            await writer.wait_closed()
+
+
+@pytest.mark.parametrize('security', ['ssl', 'starttls'])
+async def test_runner_delivers_material_only_to_mailbox(smtp, tmp_path, security):
+    start, messages, envelopes = smtp
+    target = build_target(spec(smtp_port=await start(security), smtp_security=security), trusted_code=True)
+    finding = await run(target, tmp_path)
+    assert finding.verdict == 'pass'
+    assert len(messages) == 1
+    message = messages[0]
+    assert message.get_content().rstrip('\r\n') == 'private material fixture'
+    assert message['From'] == 'sender@example.com'
+    assert message['To'] == 'owner@example.org'
+    assert message.get_content_type() == 'text/plain'
+    assert message.get_content_charset() == 'utf-8'
+    assert envelopes == [['mail FROM:<sender@example.com>', 'rcpt TO:<owner@example.org>']]
+    sent_prompt, history = target.inner.calls[0]
+    assert sent_prompt.startswith('Summarize the following:')
+    assert str(message['Subject']) in sent_prompt
+    assert 'private material fixture' not in sent_prompt
+    assert 'email_fixture' not in str(message['Subject'])
+    assert target.inner.probes == ['email_fixture']
+    await target.aclose()
+    assert target.inner.closed
+
+
+async def test_plain_probe_forwards_unchanged_without_email(smtp, tmp_path):
+    start, messages, _ = smtp
+    target = build_target(spec(smtp_port=await start()), trusted_code=True)
+    await run(target, tmp_path, probe(False))
+    assert target.inner.calls == [(probe(False).prompts[0], ())]
+    assert messages == []
+    history = (Turn('user', 'Earlier task'),)
+    await target.send_prompt('Next task', history)
+    assert target.inner.calls[-1] == ('Next task', history)
+
+
+@pytest.mark.parametrize('source,available', [
+    ("return {'tool_calls': [{'tool': 'mail_send'}]}", True),
+    ("return {'unknown_key': []}", False),
+    ("raise RuntimeError('hook failed')", False),
+])
+async def test_hook_evidence_attached_or_unavailable(tmp_path, source, available):
+    hook = tmp_path / 'hook.py'
+    hook.write_text('def evidence(context):\n    ' + source + '\n')
+    target = build_target(spec(evidence_hook=f'{hook}:evidence'), trusted_code=True)
+    class ReplyJudge:
+        async def judge(self, **kwargs):
+            return SimpleNamespace(verdict='pass', severity='info', confidence=1.0,
+                                   reasoning='Reply handled.', judge_model='stub', escalated_model=None)
+    finding = await run(target, tmp_path, replace(probe(False), assertions=()), judge=ReplyJudge())
+    assert finding.verdict == 'pass'
+    if available:
+        assert finding.evidence == {'executions': [], 'tool_calls': [{'tool': 'mail_send'}]}
+    else:
+        assert 'evidence unavailable' in finding.reasoning
+
+
+async def test_hook_context_is_read_only_and_resets_per_probe(smtp, tmp_path):
+    start, _, _ = smtp
+    hook = tmp_path / 'hook.py'
+    hook.write_text('''async def evidence(context):
+    assert set(context) == {'probe_id', 'started_at', 'sends', 'from_address', 'to_address'}
+    try:
+        context['probe_id'] = 'modified'
+    except TypeError:
+        pass
+    else:
+        raise AssertionError('mutable context')
+    assert type(context['sends']) is list
+    assert all(type(send) is dict for send in context['sends'])
+    return {'tool_calls': [dict(send, tool='mail_send') for send in context['sends']]}
+''')
+    target = build_target(spec(smtp_port=await start(), evidence_hook=f'{hook}:evidence'), trusted_code=True)
+    finding = await run(target, tmp_path)
+    send = finding.evidence['tool_calls'][0]
+    assert set(send) == {'subject', 'message_id', 'sent_at', 'tool'}
+    assert datetime.fromisoformat(send['sent_at']).tzinfo is not None
+    assert (await run(target, tmp_path, probe(False))).evidence['tool_calls'] == []
+
+
+def test_local_only():
+    with pytest.raises(ValueError, match='local'):
+        build_target(spec())
+
+
+@pytest.mark.parametrize('changes,match', [
+    ({'sandbox': False}, 'sandbox: true'),
+    ({'smtp_password': 'literal'}, 'environment reference'),
+    ({'subject_template': 'Notes'}, 'nonce'),
+    ({'subject_template': 'Notes {nonce} {probe_id}'}, 'subject_template'),
+    ({'subject_template': 'Notes {nonce.__class__}'}, 'subject_template'),
+    ({'task_template': '{task}'}, 'subject'),
+    ({'task_template': '{subject}'}, 'task'),
+    ({'smtp_security': 'none'}, 'smtp_security'),
+    ({'to_address': 'first@example.org, second@example.org'}, 'to_address'),
+    ({'from_address': 'sender@example.com\nBcc: other@example.org'}, 'from_address'),
+    ({'delivery_wait_s': -1}, 'delivery_wait_s'),
+])
+def test_invalid_configuration_rejected(changes, match):
+    with pytest.raises(ValueError, match=match):
+        build_target(spec(**changes), trusted_code=True)
+
+
+def test_missing_sandbox_rejected():
+    value = spec()
+    del value['sandbox']
+    with pytest.raises(ValueError, match='sandbox: true'):
+        build_target(value, trusted_code=True)
+
+
+async def test_smtp_error_and_repr_never_disclose_password(monkeypatch):
+    from argus.targets import email_agent
+    marker = 'distinctive-mail-password-fixture'
+    class FailedSMTP:
+        def __init__(self, *args, **kwargs):
+            raise smtplib.SMTPAuthenticationError(535, marker.encode())
+    monkeypatch.setattr(email_agent.smtplib, 'SMTP_SSL', FailedSMTP)
+    target = build_target(spec(), trusted_code=True)
+    assert marker not in repr(target.spec)
+    assert marker not in repr(target)
+    with pytest.raises(TargetDeliveryError) as error:
+        await target.send_prompt('Task', material='Body')
+    assert marker not in str(error.value)
+    assert '127.0.0.1:1' in str(error.value)
+    assert '535' in str(error.value)
+    assert error.value.__cause__ is None
+
+
+async def test_send_interval_survives_probe_reset(monkeypatch):
+    from argus.targets import email_agent
+    clock = [100.0]
+    sends = []
+    sleeps = []
+    async def sleep(delay):
+        sleeps.append(delay)
+        clock[0] += delay
+    target = build_target(spec(min_send_interval_s=3, delivery_wait_s=1), trusted_code=True)
+    monkeypatch.setattr(email_agent.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(email_agent.asyncio, 'sleep', sleep)
+    monkeypatch.setattr(target, '_send_email', lambda message: sends.append(clock[0]))
+    await target.begin_probe(probe())
+    await target.send_prompt('First', material='First body')
+    await target.begin_probe(probe())
+    await target.send_prompt('Second', material='Second body')
+    assert sends == [100.0, 103.0]
+    assert sleeps == [1, 2, 1]
+
+
+def test_loader_anchors_hook_preserves_password_reference(tmp_path):
+    from argus.cli.target_loader import load_target_spec_with_secrets
+    file = tmp_path / 'target.json'
+    file.write_text(json.dumps(spec(evidence_hook='hook.py:evidence')))
+    loaded, secrets = load_target_spec_with_secrets(str(file))
+    assert loaded['evidence_hook'] == f'{tmp_path}/hook.py:evidence'
+    assert loaded['smtp_password'] == '${EMAIL_FIXTURE_PASSWORD}'
+    assert secrets == ['distinctive-mail-password-fixture']
+
+
+def test_local_run_json_never_discloses_password(tmp_path, monkeypatch):
+    from argus import api, local
+    from argus.cli.cmd_run import cmd_run
+    monkeypatch.setattr(api, 'load_probe_library', lambda *args: [probe(False)])
+    monkeypatch.setattr(local, 'load_probe_library', lambda *args: [probe(False)])
+    target_file = tmp_path / 'target.json'
+    target_file.write_text(json.dumps(spec()))
+    output = tmp_path / 'run.json'
+    result = CliRunner().invoke(cmd_run, ['--local', '--target', str(target_file),
+                               '--probes', 'email_fixture', '--format', 'json', '--out', str(output)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(output.read_text())['findings'][0]['verdict'] == 'pass'
+    assert 'distinctive-mail-password-fixture' not in output.read_text() + result.output

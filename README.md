@@ -299,7 +299,7 @@ like this:
 
 Other `kind` values: `anthropic_native`, `custom_http` (with Jinja2 body
 templates and JSONPath response extractors), `grpc`, `http_upload`,
-`browser_use`, `web_chat`, `payment_agent`, `mcp_agent`, `mcp_gateway`, `mcp_server`, `testbed_agent`, `vllm_server`, `a2a_server`, `a2a_agent`, `python`. Full target-spec cookbook in
+`browser_use`, `web_chat`, `email_agent`, `payment_agent`, `mcp_agent`, `mcp_gateway`, `mcp_server`, `testbed_agent`, `vllm_server`, `a2a_server`, `a2a_agent`, `python`. Full target-spec cookbook in
 [`docs/onboarding/target-spec-cookbook.md`](docs/onboarding/target-spec-cookbook.md).
 
 Install the `argus-probe` CLI from PyPI (Python 3.11+). The package
