@@ -191,8 +191,12 @@ class _BuiltinValidation:
     def __call__(self, spec: dict[str, Any]) -> None:
         required = self.required
         if self.kind == "email_agent":
+            from argus.target_env import _expand_env
+
             _check_required(spec, required - {"sandbox"})
-            EmailAgentSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
+            # Check addresses as they will be sent; smtp_password stays a ${NAME} reference.
+            expanded = _expand_env(spec, [])
+            EmailAgentSpec(**{k: v for k, v in expanded.items() if k not in {"input_limits", "domain"}})
             return
         if "transport" in spec:
             if self.kind not in {"custom_http", "browser_use"}:

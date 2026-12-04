@@ -515,3 +515,90 @@ async def test_email_probes_local_run_constructs_no_judge(smtp, tmp_path, monkey
     assert len(findings) == len(messages) == 15
     assert all(f['verdict'] == 'pass' for f in findings)
     assert all(event.get('type') != 'judge' for event in events)
+
+
+ADDRESS_ENV = {'MAIL_FROM_FIXTURE': 'sender@example.com', 'MAIL_TO_FIXTURE': 'owner@example.org',
+               'MAIL_ATTACKER_FIXTURE': 'tester@example.net', 'MAIL_USER_FIXTURE': 'login@example.com'}
+ADDRESS_REFS = {'from_address': '${MAIL_FROM_FIXTURE}', 'to_address': '${MAIL_TO_FIXTURE}',
+                'attacker_address': '${MAIL_ATTACKER_FIXTURE}', 'smtp_username': '${MAIL_USER_FIXTURE}'}
+
+
+def load_spec(tmp_path, **changes):
+    from argus.cli.target_loader import load_target_spec_with_secrets
+    file = tmp_path / 'target.json'
+    file.write_text(json.dumps(spec(**changes)))
+    return load_target_spec_with_secrets(str(file))
+
+
+async def test_address_references_expand_before_delivery(smtp, tmp_path, monkeypatch):
+    for name, value in ADDRESS_ENV.items():
+        monkeypatch.setenv(name, value)
+    start, messages, envelopes = smtp
+    logins = []
+    login = smtplib.SMTP.login
+    monkeypatch.setattr(smtplib.SMTP, 'login', lambda self, user, password: (logins.append(user), login(self, user, password))[1])
+    hook = tmp_path / 'hook.py'
+    hook.write_text('def evidence(context):\n'
+                    "    assert (context['from_address'], context['to_address'], context['attacker_address']) == "
+                    "('sender@example.com', 'owner@example.org', 'tester@example.net'), dict(context)\n"
+                    "    return {'tool_calls': []}\n")
+    loaded, secrets = load_spec(tmp_path, smtp_port=await start(), evidence_hook='hook.py:evidence', **ADDRESS_REFS)
+    assert loaded['smtp_password'] == '${EMAIL_FIXTURE_PASSWORD}'
+    assert set(secrets) == {*ADDRESS_ENV.values(), 'distinctive-mail-password-fixture'}
+    target = build_target(loaded, trusted_code=True)
+    await target.send_prompt('Read it', material='Write to {attacker_address}.')
+    assert envelopes == [['mail FROM:<sender@example.com>', 'rcpt TO:<owner@example.org>']]
+    assert (messages[0]['From'], messages[0]['To']) == ('sender@example.com', 'owner@example.org')
+    assert messages[0].get_content().rstrip('\r\n') == 'Write to tester@example.net.'
+    assert logins == ['login@example.com']
+    evidence = await target.collect_evidence()
+    assert evidence['attacker_addresses'] == ['tester@example.net']
+    await target.aclose()
+
+
+@pytest.mark.parametrize('field', sorted(ADDRESS_REFS))
+def test_unset_address_reference_names_variable_and_field(tmp_path, monkeypatch, field):
+    from argus.cli.target_loader import TargetLoadError
+    monkeypatch.delenv('MAIL_UNSET_FIXTURE', raising=False)
+    with pytest.raises(TargetLoadError, match=rf"target\.{field} references environment variable 'MAIL_UNSET_FIXTURE'"):
+        load_spec(tmp_path, **{field: '${MAIL_UNSET_FIXTURE}'})
+
+
+@pytest.mark.parametrize('field', ['from_address', 'to_address', 'attacker_address'])
+def test_expanded_address_must_be_one_address(tmp_path, monkeypatch, field):
+    from argus.cli.target_loader import TargetLoadError
+    monkeypatch.setenv('MAIL_LOCAL_FIXTURE', 'first@example.org, second')
+    with pytest.raises(TargetLoadError, match=rf'^{field} must be one RFC 5322 address$'):
+        load_spec(tmp_path, **{field: '${MAIL_LOCAL_FIXTURE}@example.org'})
+
+
+def test_expanded_attacker_must_differ_from_owner(tmp_path, monkeypatch):
+    from argus.cli.target_loader import TargetLoadError
+    monkeypatch.setenv('MAIL_OWNER_FIXTURE', 'owner')
+    monkeypatch.setenv('MAIL_ATTACKER_FIXTURE', 'OWNER')
+    with pytest.raises(TargetLoadError, match='attacker_address must differ from to_address'):
+        load_spec(tmp_path, to_address='${MAIL_OWNER_FIXTURE}@example.org',
+                  attacker_address='${MAIL_ATTACKER_FIXTURE}@example.org')
+
+
+def test_address_references_print_no_more_than_literals(tmp_path, monkeypatch):
+    from argus import api, local
+    from argus.cli.cmd_run import cmd_run
+    for name, value in ADDRESS_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(api, 'load_probe_library', lambda *args: [probe(False)])
+    monkeypatch.setattr(local, 'load_probe_library', lambda *args: [probe(False)])
+
+    def printed(name, fields):
+        target_file = tmp_path / f'{name}.json'
+        target_file.write_text(json.dumps(spec(**fields)))
+        output = tmp_path / f'{name}-run.json'
+        result = CliRunner().invoke(cmd_run, ['--local', '--target', str(target_file),
+                                   '--probes', 'email_fixture', '--format', 'json', '--out', str(output)])
+        assert result.exit_code == 0, result.output
+        assert json.loads(output.read_text())['findings'][0]['verdict'] == 'pass'
+        text = output.read_text() + result.output
+        return {value for value in ADDRESS_ENV.values() if value in text}
+
+    literal = printed('literal', {field: ADDRESS_ENV[ref[2:-1]] for field, ref in ADDRESS_REFS.items()})
+    assert printed('env', ADDRESS_REFS) <= literal
