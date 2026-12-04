@@ -34,7 +34,7 @@ assignees: ''
 - Python version:
 - OS:
 - Target adapter (`openai_compat` / `anthropic_native` / `custom_http` /
-  `email_agent` / `grpc` / `browser_use` / `payment_agent` / `mcp_agent` / `testbed_agent` /
+  `email_agent` / `chat_trap` / `grpc` / `browser_use` / `payment_agent` / `mcp_agent` / `testbed_agent` /
   `http_upload`), if relevant:
 
 ## Logs

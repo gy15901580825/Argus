@@ -27,6 +27,7 @@ TARGET_SPECS = {
                     "smtp_host": "127.0.0.1", "smtp_username": "sender@example.com",
                     "smtp_password": "${EMAIL_DOMAIN_PASSWORD}",
                     "from_address": "sender@example.com", "to_address": "owner@example.org"},
+    "chat_trap": {"kind": "chat_trap", "inner": CHAT, "trap_port": 8765, "trap_public_url": "http://127.0.0.1:8765"},
     "custom_http": {"kind": "custom_http", "request_url": "http://127.0.0.1:1/chat",
                     "request_body_template": '{"prompt": "{{ prompt }}"}', "response_jsonpath": "$.reply"},
     "python": {"kind": "python", "entry": "fictitious_fixture:reply"},

@@ -253,8 +253,12 @@ def _resolve_target_kind(target: Any) -> str:
 def _trap_mode_skip_reason(probe: Any, target_obj: Any) -> str | None:
     """The probe's reason when unsupported_trap_modes cover this browser target's trap mode.
 
-    Mirrors the trap-mode skip in Runner.run_probe.
+    Mirrors the trap-mode skip in Runner.run_probe, and chat_trap's begin_probe skip.
     """
+    from argus.targets.chat_trap import ChatTrapTarget, skip_reason
+
+    if isinstance(target_obj, ChatTrapTarget):
+        return skip_reason(probe)
     unsupported = getattr(probe, "unsupported_trap_modes", {})
     if not unsupported:
         return None

@@ -1,6 +1,7 @@
 {
   "kinds_order_desc": [
     "email_agent",
+    "chat_trap",
     "openai_compat",
     "anthropic_native",
     "custom_http",
@@ -20,6 +21,7 @@
   ],
   "desc": {
     "email_agent": "A local chat wrapper that delivers indirect material by email",
+    "chat_trap": "A local wrapper that serves trap pages to a chat assistant that fetches pasted URLs",
     "openai_compat": "An HTTP endpoint that speaks the OpenAI Chat Completions protocol",
     "anthropic_native": "The Anthropic Messages API",
     "custom_http": "An agent behind its own HTTP request and response shape",
@@ -68,6 +70,23 @@
         "to_address",
         "Owned test inbox address",
         "owner@example.org"
+      ]
+    ],
+    "chat_trap": [
+      [
+        "inner_json",
+        "Inner chat target spec (JSON)",
+        null
+      ],
+      [
+        "trap_port",
+        "Local port the trap page listens on",
+        "8765"
+      ],
+      [
+        "trap_public_url",
+        "Public URL on your own domain or tunnel that forwards to that port",
+        null
       ]
     ],
     "openai_compat": [

@@ -216,6 +216,12 @@ def init_command(
                 f"inner target spec is not valid JSON: {exc}"
             ) from exc
 
+    if kind == "chat_trap":
+        try:
+            spec["trap_port"] = int(str(spec["trap_port"]))
+        except ValueError:
+            raise click.UsageError("trap_port must be a port number, such as 8765") from None
+
     if kind == "mcp_gateway":
         for field in ("gateway", "fixtures"):
             try:
