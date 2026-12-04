@@ -590,6 +590,9 @@ password is rejected. The password reference stays in the spec, is resolved only
 for SMTP authentication, and is redacted in reports. TLS is required: use
 `starttls` (the default) or `ssl`, commonly with port 465. `timeout_s` controls
 SMTP operations. The address fields each accept one RFC 5322 mailbox.
+`from_address`, `to_address`, `attacker_address` and `smtp_username` also accept
+`${NAME}` references, such as `"to_address": "${OWNER_ADDRESS}"`. Argus checks
+the expanded value and masks it in reports.
 
 `attacker_address` is optional and defaults to an empty string. When set, it
 must differ from `to_address`; it may equal `from_address`. Use an inbox you
