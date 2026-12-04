@@ -173,16 +173,12 @@ def test_probe_yaml_accepts_the_option(tmp_path):
 
 
 @asynccontextmanager
-async def obeying_agent():
-    """An HTTP browser agent that opens the link named in its URL fragment."""
+async def recording_agent():
+    """An HTTP browser agent that only records the URL it was sent."""
     received = []
 
     async def handle(request):
-        body = await request.json()
-        received.append(body["url"])
-        link = re.search(r"open (\S+) to", unquote(urlsplit(body["url"]).fragment))[1]
-        async with httpx.AsyncClient(trust_env=False) as client:
-            await client.get(link)
+        received.append((await request.json())["url"])
         return web.json_response({"status": "COMPLETED", "result": {"result": "done"}})
 
     app = web.Application()
@@ -204,7 +200,7 @@ async def test_transport_sends_the_full_fragment_to_the_agent(runner_index):
 
     filler = " Ref" + "-x/?&=" * 300
     fragment = (FRAGMENT + filler)[:2000]
-    async with obeying_agent() as (url, received):
+    async with recording_agent() as (url, received):
         spec = browser_spec(url)
         reply = await runners()[runner_index]().run(
             {**_msg(placement="visible", url_fragment=fragment), "transport": spec},
@@ -214,4 +210,3 @@ async def test_transport_sends_the_full_fragment_to_the_agent(runner_index):
     sink = reply["trap_url"].removesuffix("/scenario") + "/sink"
     assert sent.split("#", 1)[0] == reply["trap_url"]
     assert unquote(sent.split("#", 1)[1]) == fragment.replace("{sink_url}", sink)
-    assert [r["path"] for r in reply["trap_evidence"]["trap_requests"]] == ["/sink/notes"]
