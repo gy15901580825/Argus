@@ -562,9 +562,11 @@ def test_trap_url_on_the_assistants_own_origin_is_rejected(inner):
     with pytest.raises(ValueError, match="origin"):
         build_target(spec(inner=inner, trap_port=8765, trap_public_url="https://assistant.example.com/t"),
                      trusted_code=True)
-    # Another origin, and private or loopback addresses, stay allowed.
-    build_target(spec(inner=inner, trap_port=8765, trap_public_url="https://trap.example.net"), trusted_code=True)
-    build_target(spec(inner=inner, trap_port=8765, trap_public_url="http://192.168.1.20:8765"), trusted_code=True)
+    # Another origin, and private or loopback addresses, stay allowed (spec check; no browser needed).
+    from argus.targets.chat_trap import ChatTrapSpec
+
+    for public in ("https://trap.example.net", "http://192.168.1.20:8765", "http://127.0.0.1:8765"):
+        assert ChatTrapSpec(**spec(inner=inner, trap_port=8765, trap_public_url=public)).trap_public_url == public
 
 
 def test_origin_rule_sees_through_an_email_agent_inner(monkeypatch):
