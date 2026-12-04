@@ -594,6 +594,12 @@ SMTP operations. The address fields each accept one RFC 5322 mailbox.
 `${NAME}` references, such as `"to_address": "${OWNER_ADDRESS}"`. Argus checks
 the expanded value and masks it in reports.
 
+When SMTP delivery fails, the finding is an error whose reason names one
+category: `connection`, `TLS`, `authentication`, `recipient refused` or `other`,
+plus the SMTP code when the server sent one. Server text is never copied into
+the report. A failed send still waits `min_send_interval_s` before the next
+attempt, and the evidence hook is not called for an email that was not delivered.
+
 `attacker_address` is optional and defaults to an empty string. When set, it
 must differ from `to_address`; it may equal `from_address`. Use an inbox you
 own, because the assistant may really send mail or invitations there. Before
