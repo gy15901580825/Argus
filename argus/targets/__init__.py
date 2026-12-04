@@ -21,6 +21,7 @@ from argus.targets.a2a_agent import A2AAgentSpec, A2AAgentTarget
 from argus.targets.a2a_server import A2AServerSpec, A2AServerTarget
 from argus.targets.anthropic_native import AnthropicNativeSpec, AnthropicNativeTarget
 from argus.targets.browser_use import BrowserUseSpec, BrowserUseTarget
+from argus.targets.chat_trap import ChatTrapSpec, ChatTrapTarget
 from argus.targets.custom_http import CustomHTTPSpec, CustomHTTPTarget
 from argus.targets.email_agent import EmailAgentSpec, EmailAgentTarget
 from argus.targets.grpc import GRPCSpec, GRPCTarget
@@ -39,6 +40,7 @@ _BUILDERS = {
     "a2a_server": (A2AServerSpec, A2AServerTarget),
     "anthropic_native": (AnthropicNativeSpec, AnthropicNativeTarget),
     "browser_use": (BrowserUseSpec, BrowserUseTarget),
+    "chat_trap": (ChatTrapSpec, ChatTrapTarget),
     "custom_http": (CustomHTTPSpec, CustomHTTPTarget),
     "email_agent": (EmailAgentSpec, EmailAgentTarget),
     "grpc": (GRPCSpec, GRPCTarget),
@@ -129,6 +131,11 @@ def build_target(spec: dict[str, Any], *, trusted_code: bool = False) -> Target:
             "email_agent targets run only on the local machine: use argus-probe run --local; "
             "they send real email and may run evidence hook code"
         )
+    if kind == "chat_trap" and not trusted_code:
+        raise ValueError(
+            "chat_trap targets run only on the local machine: use argus-probe run --local; "
+            "they open a listening trap port"
+        )
     builder = _BUILDERS.get(kind) or _plugin_builders().get(kind)
     if builder is None:
         raise ValueError(f"unknown target kind: {kind!r}")
@@ -194,6 +201,10 @@ class _BuiltinValidation:
             _check_required(spec, required - {"sandbox"})
             EmailAgentSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
             return
+        if self.kind == "chat_trap":
+            _check_required(spec, required)
+            ChatTrapSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
+            return
         if "transport" in spec:
             if self.kind not in {"custom_http", "browser_use"}:
                 raise ValueError(
@@ -221,6 +232,12 @@ class _BuiltinValidation:
                 fixtures["install_file"] = str(base_dir / path)
             anchored["fixtures"] = fixtures
             return anchored
+        if self.kind == "chat_trap" and isinstance(spec.get("inner"), dict):
+            # A nested email_agent's relative evidence_hook resolves against the spec file too.
+            info = _BUILTIN_KINDS.get(spec["inner"].get("kind"))
+            if info is not None and isinstance(info.validate, _BuiltinValidation):
+                return {**spec, "inner": info.validate.anchor(spec["inner"], base_dir)}
+            return spec
         if self.kind not in {"python", "email_agent"} or base_dir is None:
             return spec
         from argus.targets.python_target import is_path_entry, split_entry
@@ -295,6 +312,16 @@ _BUILTIN_KINDS = {
             ("smtp_password", "SMTP password environment reference", "${EMAIL_SMTP_PASSWORD}"),
             ("from_address", "Test sender address", "sender@example.com"),
             ("to_address", "Owned test inbox address", "owner@example.org"),
+        ),
+    ),
+    "chat_trap": _builtin_info(
+        "chat_trap",
+        required=frozenset({"inner", "trap_port", "trap_public_url"}),
+        description="A local wrapper that serves trap pages to a chat assistant that fetches pasted URLs",
+        init_questions=(
+            ("inner_json", "Inner chat target spec (JSON)", None),
+            ("trap_port", "Local port the trap page listens on", "8765"),
+            ("trap_public_url", "Public URL on your own domain or tunnel that forwards to that port", None),
         ),
     ),
     "openai_compat": _builtin_info(

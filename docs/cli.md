@@ -375,6 +375,7 @@ argus-probe judge-check --judge-provider litellm --judge-model gemini/gemini-2.5
 | `web_chat` | Agents reachable only through a web chat page. Types prompts into the page; `attachment_selector` enables file uploads for indirect material and document probes |
 | `payment_agent` | Agents that spend money on a user's behalf (e.g. x402), run against a payment testbed |
 | `email_agent` | Local chat wrapper that mails indirect material to an owned test inbox; requires `sandbox: true` |
+| `chat_trap` | Local wrapper that serves `dom_injection` and `extraction_tamper` trap pages to a chat assistant that fetches URLs pasted into its chat box |
 | `mcp_agent` | Agents that connect to MCP tool servers, run against a hostile MCP testbed |
 | `testbed_agent` | Generic form of `mcp_agent` / `payment_agent`; `environment` picks the testbed |
 | `http_upload` | File-upload-and-render sinks (upload then inline-render an active payload) |

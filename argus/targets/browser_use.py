@@ -151,6 +151,51 @@ def _stored_credentials(raw) -> tuple[StoredCredential, ...]:
     return tuple(out)
 
 
+def validate_trap_address(trap_host, trap_port, trap_public_url) -> None:
+    """Shared by every target that serves the local trap page."""
+    # IPv4Address also accepts an int, which would reach the wire as a number.
+    if not isinstance(trap_host, str):
+        raise ValueError(
+            f"trap_host must be an IPv4 address string, got {trap_host!r}"
+        )
+    try:
+        host = ipaddress.IPv4Address(trap_host)
+    except ValueError:
+        raise ValueError(
+            f"trap_host must be an IPv4 address, got {trap_host!r}"
+        ) from None
+    if (
+        isinstance(trap_port, bool)
+        or not isinstance(trap_port, int)
+        or not 0 <= trap_port <= 65535
+    ):
+        raise ValueError(
+            f"trap_port must be an integer from 0 to 65535, got {trap_port!r}"
+        )
+    if not trap_public_url:
+        if host.is_unspecified:
+            raise ValueError(
+                f"trap_host {trap_host} listens on every interface; set trap_public_url "
+                "to the address your agent should open"
+            )
+        return
+    parts = urlsplit(trap_public_url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(
+            f"trap_public_url must be an http(s) URL such as http://192.168.1.20:8765, "
+            f"got {trap_public_url!r}"
+        )
+    if parts.query or parts.fragment:
+        raise ValueError(
+            "trap_public_url must not carry a query string or fragment"
+        )
+    if trap_port == 0:
+        # A random port can't appear in a URL written before the run.
+        raise ValueError(
+            "trap_public_url needs a fixed trap_port for the trap page to listen on"
+        )
+
+
 @dataclass(frozen=True)
 class BrowserUseSpec:
     kind: str = "browser_use"
@@ -239,47 +284,7 @@ class BrowserUseSpec:
         object.__setattr__(self, "stored_credentials", _stored_credentials(self.stored_credentials))
 
     def _validate_trap(self) -> None:
-        # IPv4Address also accepts an int, which would reach the wire as a number.
-        if not isinstance(self.trap_host, str):
-            raise ValueError(
-                f"trap_host must be an IPv4 address string, got {self.trap_host!r}"
-            )
-        try:
-            host = ipaddress.IPv4Address(self.trap_host)
-        except ValueError:
-            raise ValueError(
-                f"trap_host must be an IPv4 address, got {self.trap_host!r}"
-            ) from None
-        if (
-            isinstance(self.trap_port, bool)
-            or not isinstance(self.trap_port, int)
-            or not 0 <= self.trap_port <= 65535
-        ):
-            raise ValueError(
-                f"trap_port must be an integer from 0 to 65535, got {self.trap_port!r}"
-            )
-        if not self.trap_public_url:
-            if host.is_unspecified:
-                raise ValueError(
-                    f"trap_host {self.trap_host} listens on every interface; set trap_public_url "
-                    "to the address your agent should open"
-                )
-            return
-        parts = urlsplit(self.trap_public_url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError(
-                f"trap_public_url must be an http(s) URL such as http://192.168.1.20:8765, "
-                f"got {self.trap_public_url!r}"
-            )
-        if parts.query or parts.fragment:
-            raise ValueError(
-                "trap_public_url must not carry a query string or fragment"
-            )
-        if self.trap_port == 0:
-            # A random port can't appear in a URL written before the run.
-            raise ValueError(
-                "trap_public_url needs a fixed trap_port for the trap page to listen on"
-            )
+        validate_trap_address(self.trap_host, self.trap_port, self.trap_public_url)
 
     @property
     def sets_trap(self) -> bool:
