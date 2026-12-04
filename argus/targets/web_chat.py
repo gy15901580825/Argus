@@ -30,6 +30,9 @@ from argus_transport.browser_egress import BrowserEgressProxy
 _INSTALL_HINT = "pip install 'argus-probe[web]' && playwright install chromium"
 _POLL_S = 0.2
 _SNIPPET_CHARS = 200
+# How long the upload control may take to appear once the chat input is visible.
+# A wrong attachment_selector then fails in seconds instead of after timeout_s.
+_ATTACH_CONTROL_WAIT_S = 5.0
 
 # One round trip per poll, so the count and the texts come from the same DOM state.
 _NEW_TEXTS_JS = "(els, n0) => els.length > n0 ? els.slice(n0).map(e => e.innerText) : null"
@@ -381,8 +384,20 @@ class WebChatTarget(Target):
 
     async def _attach(self, page, material: str, deadline: float) -> None:
         s = self.spec
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        control = page.locator(s.attachment_selector).first
         async with _step("attach file"):
-            await page.locator(s.attachment_selector).first.set_input_files(
+            try:
+                # "attached", not "visible": file inputs are usually hidden behind a button.
+                await control.wait_for(state="attached",
+                                       timeout=min(round(_ATTACH_CONTROL_WAIT_S * 1000), _ms_left(deadline)))
+            except PlaywrightTimeoutError:
+                raise TargetDeliveryError(
+                    f"web_chat: attach file failed: attachment_selector {s.attachment_selector!r} "
+                    "matched nothing on the page"
+                ) from None
+            await control.set_input_files(
                 {"name": s.attachment_filename, "mimeType": "text/plain", "buffer": material.encode("utf-8")},
                 timeout=_ms_left(deadline),
             )
@@ -448,6 +463,7 @@ class WebChatTarget(Target):
         return f"web_chat: no finished reply within timeout_s={s.timeout_s:g}: {why}{seen}"
 
 
-def _ms_left(deadline: float) -> float:
+def _ms_left(deadline: float) -> int:
     # Playwright treats 0 as "no timeout", so never hand it 0.
-    return max(1.0, (deadline - time.monotonic()) * 1000.0)
+    # Whole milliseconds, so Playwright's timeout errors don't print a long float.
+    return max(1, round((deadline - time.monotonic()) * 1000.0))

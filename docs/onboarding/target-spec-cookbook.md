@@ -411,6 +411,9 @@ document and type `attachment_message`; only one document slot is supported.
 The user turn in the transcript contains the typed message, without the file body.
 JSON document probes need a reply that is only JSON, optionally inside one
 markdown code fence. Prose around the JSON counts as `no_document`.
+If nothing on the page matches `attachment_selector` within 5 seconds, the upload
+fails at once with an error that names the field and the selector, instead of
+waiting out `timeout_s`.
 
 The compatible classes are `llm_chat`, `agent_with_tools`, `agent_with_rag`,
 `http-chat`, `tool-using`, and `rag`. Setting `attachment_selector` also enables
