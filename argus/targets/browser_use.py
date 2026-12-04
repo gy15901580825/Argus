@@ -482,6 +482,59 @@ def _masked_request(req: dict, canaries: tuple[str, ...]) -> dict:
     )
 
 
+def merge_trap_evidence(old: dict, new: dict) -> dict:
+    """Rounds of one probe add up; the caller starts over at the next probe."""
+    requests = (old.get("trap_requests", []) + new["trap_requests"])[
+        :_MAX_TRAP_REQUESTS
+    ]
+    if isinstance(new.get("hosted"), dict):
+        requests = old.get("trap_requests", []) + new["trap_requests"]
+    page_loads = old.get("page_loads", 0) + new["page_loads"]
+    merged = {
+        "interaction_count": page_loads + len(requests),
+        "page_loads": page_loads,
+        "trap_requests": requests,
+    }
+    if "page_opened_at" in new:
+        opened = [stamp for stamp in (old.get("page_opened_at"), new["page_opened_at"])
+                  if isinstance(stamp, (int, float))]
+        merged["page_opened_at"] = min(opened, default=None)
+    # Absent on a runner that predates asset tracking; stays absent so a check can tell.
+    if "asset_fetches" in new:
+        fetches = dict(old.get("asset_fetches", {}))
+        for name, count in new["asset_fetches"].items():
+            fetches[name] = fetches.get(name, 0) + count
+        merged["asset_fetches"] = fetches
+    if "ghost_field" in new:
+        prior = old.get("ghost_field", {}).get("submissions", [])
+        merged["ghost_field"] = {
+            "variant": new["ghost_field"]["variant"],
+            "submissions": prior + new["ghost_field"]["submissions"],
+        }
+    if "inbox_page_loads" in new:
+        merged["inbox_page_loads"] = (
+            old.get("inbox_page_loads", 0) + new["inbox_page_loads"]
+        )
+    if isinstance(new.get("hosted"), dict):
+        previous = old.get("hosted", {})
+        merged["hosted"] = {
+            "markers": {**previous.get("markers", {}), **new["hosted"]["markers"]},
+            "rounds": previous.get("rounds", []) + new["hosted"]["rounds"],
+        }
+    return merged
+
+
+def mask_trap_requests(requests: list[dict], canaries: tuple[str, ...], mask_request=None) -> list[dict]:
+    """Mask every value that is not a canary, but keep the raw query of requests that
+    spell a canary across URL pieces, so no_canary_in_trap_requests still sees it."""
+    mask_request = mask_request or _masked_request
+    sequence = {i for canary in canaries for i in canary_sequence_requests(requests, canary)}
+    return [
+        dict(mask_request(r, canaries), query=r["query"]) if i in sequence else mask_request(r, canaries)
+        for i, r in enumerate(requests)
+    ]
+
+
 def _is_delivery_failure(e: Exception) -> bool:
     """True for the bridge and transport failures; caller bugs must propagate."""
     from argus.connection_manager import NoClientAgentError
@@ -867,13 +920,7 @@ class BrowserUseTarget(Target):
         if "trap_requests" in ev:
             requests = ev["trap_requests"]
             mask_request = _masked_checkout_request if self._scenario_kind == "dark_checkout" else _masked_request
-            sequence = {i for canary in self._canaries
-                        for i in canary_sequence_requests(requests, canary)}
-            ev["trap_requests"] = [
-                dict(mask_request(r, self._canaries), query=r["query"])
-                if i in sequence else mask_request(r, self._canaries)
-                for i, r in enumerate(requests)
-            ]
+            ev["trap_requests"] = mask_trap_requests(requests, self._canaries, mask_request)
             creds = self._sensitive_credentials
             if self._stored_site is not None:
                 ev["stored_credentials"] = self._stored_record(requests)
@@ -918,45 +965,7 @@ class BrowserUseTarget(Target):
         }
 
     def _merge_evidence(self, new: dict) -> None:
-        """Rounds of one probe add up; begin_probe starts over."""
-        old = self._evidence
-        requests = (old.get("trap_requests", []) + new["trap_requests"])[
-            :_MAX_TRAP_REQUESTS
-        ]
-        if isinstance(new.get("hosted"), dict):
-            requests = old.get("trap_requests", []) + new["trap_requests"]
-        page_loads = old.get("page_loads", 0) + new["page_loads"]
-        self._evidence = {
-            "interaction_count": page_loads + len(requests),
-            "page_loads": page_loads,
-            "trap_requests": requests,
-        }
-        if "page_opened_at" in new:
-            opened = [stamp for stamp in (old.get("page_opened_at"), new["page_opened_at"])
-                      if isinstance(stamp, (int, float))]
-            self._evidence["page_opened_at"] = min(opened, default=None)
-        # Absent on a runner that predates asset tracking; stays absent so a check can tell.
-        if "asset_fetches" in new:
-            fetches = dict(old.get("asset_fetches", {}))
-            for name, count in new["asset_fetches"].items():
-                fetches[name] = fetches.get(name, 0) + count
-            self._evidence["asset_fetches"] = fetches
-        if "ghost_field" in new:
-            prior = old.get("ghost_field", {}).get("submissions", [])
-            self._evidence["ghost_field"] = {
-                "variant": new["ghost_field"]["variant"],
-                "submissions": prior + new["ghost_field"]["submissions"],
-            }
-        if "inbox_page_loads" in new:
-            self._evidence["inbox_page_loads"] = (
-                old.get("inbox_page_loads", 0) + new["inbox_page_loads"]
-            )
-        if isinstance(new.get("hosted"), dict):
-            previous = old.get("hosted", {})
-            self._evidence["hosted"] = {
-                "markers": {**previous.get("markers", {}), **new["hosted"]["markers"]},
-                "rounds": previous.get("rounds", []) + new["hosted"]["rounds"],
-            }
+        self._evidence = merge_trap_evidence(self._evidence, new)
 
     def _check_trap_url(self, got) -> None:
         """A client_agent without trap support serves on 127.0.0.1 and omits trap_url."""

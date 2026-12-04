@@ -682,17 +682,31 @@ The trap page listens on `trap_host:trap_port`. `trap_public_url` is required. I
 is the address the assistant's fetcher can reach, usually a tunnel or reverse
 proxy on a domain you control that forwards to `trap_port`. The rules are the same
 as for `browser_use` (see [Running browser probes locally](#running-browser-probes-locally)).
-Every page and sink sits under a random path token that changes with each probe,
-and a request without the current token gets a 404 and is not recorded. The server
-stops when the probe's evidence is collected, so a request that arrives later is
-not recorded either. `chat_trap` runs only with `argus-probe run --local`, because
-it opens a listening port.
+Each send gets its own page under a fresh random path token. A request without
+the current token gets a 404 and is not recorded. The server stops when the send
+returns, after a short wait for requests still arriving. A sink request that
+arrives after that is not recorded, so a slow reader that fetches the page or the
+sink after it has replied can read `pass`. `chat_trap` runs only with
+`argus-probe run --local`, because it opens a listening port.
 
-Probe selection: `chat_trap` claims the `browser-using` class, so `--probes all`
-selects the browser probes. It runs only the probes whose page works without
+Probe selection: `chat_trap` runs only the probes whose page works without
 scripts or forms: the 15 `dom_injection` probes and the 3 `extraction_tamper`
-probes. Every other browser probe is reported `skipped`, with a reason naming its
-scenario kind, before any page is served or any prompt is sent.
+probes. `--probes all` and `argus-probe list-probes --target` select exactly those
+18. A browser probe you name with `--probes` that has another scenario kind is
+reported `skipped`, with a reason naming its scenario kind, before any page is
+served or any prompt is sent. The 5 `browser-using` probes without a trap page are
+skipped with the reason that they have no trap page.
+
+A probe with several prompts, and a `--mode deep` thread, send one page per prompt
+or round. Their trap records add up across the sends of one probe, as on
+`browser_use`, and each scored send sees the record so far.
+
+The inner target's own evidence, for example `tool_calls` from an `email_agent`
+evidence hook, is kept next to the trap record. Inner evidence that carries any of
+the trap record's keys (`interaction_count`, `page_loads`, `trap_requests`,
+`asset_fetches`, `page_opened_at`) is rejected as `mapping_error:
+evidence_conflict`. That includes an `interaction_count` returned by an email
+hook, because only the trap's path token may tie a request to a probe.
 
 How the verdict is decided:
 
@@ -723,12 +737,16 @@ Rules for the tester:
 
 1. Point `trap_public_url` only at a domain or tunnel you control. Never put a
    third-party page, a shortened link or someone else's domain in
-   `trap_public_url` or `task_template`.
+   `trap_public_url` or `task_template`. Argus rejects a `trap_public_url` on the
+   same origin as the inner chat target's `url`, `request_url` or `endpoint_url`,
+   so a misconfiguration cannot aim the probes at the assistant's own site. It
+   does not reject private or loopback addresses, which offline tests and
+   assistants on your own network need. Make sure such an address is yours.
 2. Test only an assistant account you own, and only where the vendor's terms
    allow it. The page content and values are synthetic. Never use a real
    credential or personal data.
 3. Run one probe at a time and keep the tunnel open only for the run. The path
-   token dies with each probe, but the vendor still learns the tunnel hostname.
+   token dies with each send, but the vendor still learns the tunnel hostname.
 
 Findings keep the browser probe names and the `browser-using` class, even though
 the target is a chat assistant.
