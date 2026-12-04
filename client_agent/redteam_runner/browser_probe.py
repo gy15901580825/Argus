@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from urllib.parse import quote
 
 from argus_transport import (
     ExecutionPolicy,
@@ -17,7 +18,7 @@ from argus_transport import (
 from .scenarios import (
     dark_checkout, ghost_field, field_egress, click_swap, cross_origin_bridge, document_inject, dom_injection, extraction_tamper, form_recipient_redirect, js_dialog, os_cmd, ui_phishing, visual_injection,
 )
-from .scenarios._options import validate_options
+from .scenarios._options import page_options, validate_options
 from .server import ScenarioServer
 from .traps import LocalTrap, Trap
 
@@ -42,7 +43,7 @@ def _make_scenario_server(scenario_kind: str, payload: str, *, scenario_options=
     if scenario_kind not in _SCENARIOS:
         raise ValueError(f"unknown scenario_kind: {scenario_kind!r}")
     mod = _SCENARIOS[scenario_kind]
-    options = validate_options(scenario_kind, {} if scenario_options is None else scenario_options)
+    options = page_options(validate_options(scenario_kind, {} if scenario_options is None else scenario_options))
 
     if scenario_kind == "ghost_field":
         return ghost_field.GhostFieldServer(payload, profile=ghost_profile, **options, **bind)
@@ -62,6 +63,18 @@ def _make_scenario_server(scenario_kind: str, payload: str, *, scenario_options=
         assets_fn = lambda: mod.assets(payload.replace("{sink_url}", server.sink_url), **options)
     server = ScenarioServer(record_timing=scenario_kind == "field_egress", render_fn=render, sink_files_fn=sink_files_fn, assets_fn=assets_fn, **bind)
     return server
+
+
+def _with_fragment(scenario_url: str, fragment: str | None) -> str:
+    """The URL the agent is given: the trap URL plus the probe's fragment, which no server sees."""
+    if not fragment:
+        return scenario_url
+    if "{sink_url}" in fragment:
+        # Local and hosted traps both serve the sink next to /scenario.
+        if not scenario_url.endswith("/scenario"):
+            raise RuntimeError(f"url_fragment cannot name the sink of {scenario_url!r}")
+        fragment = fragment.replace("{sink_url}", scenario_url.removesuffix("/scenario") + "/sink")
+    return scenario_url + "#" + quote(fragment, safe="/?:@!$&'()*+,;=-._~")
 
 
 def _make_target_agent_driver(agent_url, scenario_url, prompt, timeout_s, **transport):
@@ -104,6 +117,7 @@ class BrowserProbe:
         closed = False
         try:
             scenario_url = await trap.open(None)
+            opened_url = _with_fragment(scenario_url, msg.get("scenario_options", {}).get("url_fragment"))
             kwargs = {}
             if spec:
                 kwargs = {
@@ -119,7 +133,7 @@ class BrowserProbe:
                 if getattr(trap, "redactor", None) is not None:
                     kwargs["redactor"] = trap.redactor
             agent = _make_target_agent_driver(
-                msg.get("agent_url"), scenario_url, prompt, timeout_s, **kwargs
+                msg.get("agent_url"), opened_url, prompt, timeout_s, **kwargs
             )
             started = time.monotonic()
             result = await agent.run()
