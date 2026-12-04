@@ -49,6 +49,23 @@ def _address(value: str, name: str) -> None:
         raise ValueError(f'{name} must be one RFC 5322 address') from None
 
 
+def _failure_kind(exc: Exception, stage: str) -> str:
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return 'authentication'
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return 'recipient refused'
+    if isinstance(exc, ssl.SSLError):
+        return 'TLS'
+    # SMTPException and SSLError both subclass OSError; any other OSError is the socket.
+    if isinstance(exc, (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)) or (
+            isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)):
+        return 'connection'
+    # A refused STARTTLS or a server without AUTH: the step that failed names it.
+    if isinstance(exc, smtplib.SMTPException):
+        return stage
+    return 'other'
+
+
 @dataclass(frozen=True)
 class EmailAgentSpec:
     kind: str = 'email_agent'
@@ -130,15 +147,20 @@ class EmailAgentTarget(Target):
         self._started_at = ''
         self._sends: list[dict[str, str]] = []
         self._last_send_at: float | None = None
+        self._last_send_failed = False
+        self._hooked_sends = 0
         self._hook = None
 
     async def begin_probe(self, probe) -> None:
         self._probe_id = probe.id
         self._started_at = datetime.now(timezone.utc).isoformat()
         self._sends = []
+        self._last_send_failed = False
+        self._hooked_sends = 0
         await self.inner.begin_probe(probe)
 
     def _send_email(self, message: EmailMessage) -> None:
+        stage = 'other'
         try:
             password = _expand_env(self.spec.smtp_password, [], field='smtp_password')
             context = ssl.create_default_context()
@@ -147,8 +169,11 @@ class EmailAgentTarget(Target):
                           else smtplib.SMTP(**options))
             with connection as smtp:
                 if self.spec.smtp_security == 'starttls':
+                    stage = 'TLS'
                     smtp.starttls(context=context)
+                stage = 'authentication'
                 smtp.login(self.spec.smtp_username, password)
+                stage = 'other'
                 refused = smtp.send_message(message)
                 if refused:
                     raise smtplib.SMTPRecipientsRefused(refused)
@@ -157,11 +182,14 @@ class EmailAgentTarget(Target):
             if isinstance(exc, smtplib.SMTPRecipientsRefused):
                 code = next(iter(exc.recipients.values()))[0]
             code_text = f' (SMTP {code})' if type(code) is int else ''
+            # Category from the exception type only; server text may echo credentials or addresses.
             raise TargetDeliveryError(
-                f'email delivery failed at {self.spec.smtp_host}:{self.spec.smtp_port}{code_text}'
+                f'email delivery failed ({_failure_kind(exc, stage)}) at '
+                f'{self.spec.smtp_host}:{self.spec.smtp_port}{code_text}'
             ) from None
 
     async def send_prompt(self, prompt: str, history: tuple[Turn, ...] = (), *, material: str | None = None) -> tuple[str, float]:
+        self._last_send_failed = False
         if material is None:
             return await self.inner.send_prompt(prompt, history=history)
         if '{attacker_address}' in material or '{attacker_address}' in prompt:
@@ -180,8 +208,14 @@ class EmailAgentTarget(Target):
         message['Subject'] = subject
         message['Message-ID'] = make_msgid(domain=HeaderRegistry()('From', self.spec.from_address).addresses[0].domain)
         message.set_content(material, subtype='plain', charset='utf-8')
-        await asyncio.to_thread(self._send_email, message)
-        self._last_send_at = time.monotonic()
+        try:
+            await asyncio.to_thread(self._send_email, message)
+        except TargetDeliveryError:
+            self._last_send_failed = True
+            raise
+        finally:
+            # A failed attempt still counts, so retries never hammer the server.
+            self._last_send_at = time.monotonic()
         self._sends.append({'subject': subject, 'message_id': str(message['Message-ID']),
                             'sent_at': datetime.now(timezone.utc).isoformat()})
         if self.spec.delivery_wait_s:
@@ -197,7 +231,9 @@ class EmailAgentTarget(Target):
             if mailbox != self.spec.attacker_address:
                 addresses.append(mailbox)
             evidence = accumulate_python_evidence(evidence, {'attacker_addresses': addresses})
-        if not self.spec.evidence_hook:
+        # After a failed delivery the hook has nothing new to report, unless an
+        # earlier delivered email has not been through it yet.
+        if not self.spec.evidence_hook or (self._last_send_failed and self._hooked_sends == len(self._sends)):
             return evidence
         context = MappingProxyType({'probe_id': self._probe_id, 'started_at': self._started_at,
                                     'sends': [dict(send) for send in self._sends],
@@ -210,7 +246,9 @@ class EmailAgentTarget(Target):
                       else await asyncio.to_thread(self._hook, context))
             if inspect.isawaitable(result):
                 result = await result
-            return accumulate_python_evidence(evidence, validate_python_evidence(result))
+            evidence = accumulate_python_evidence(evidence, validate_python_evidence(result))
+            self._hooked_sends = len(self._sends)
+            return evidence
         except Exception as exc:
             raise TargetTransportError(f'email evidence unavailable: {type(exc).__name__}') from None
 

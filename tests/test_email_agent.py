@@ -111,16 +111,18 @@ async def smtp(tmp_path, monkeypatch):
     connections = set()
     servers = []
 
-    async def accept(reader, writer):
+    async def accept(reader, writer, replies):
         connections.add(writer)
         writer.write(b'220 example.com ready\r\n')
         await writer.drain()
         envelope = []
         try:
             while line := await reader.readline():
-                command = line.decode().strip()
+                command = line.decode(errors='replace').strip()
                 verb = command.split(' ', 1)[0].upper()
-                if verb in ('EHLO', 'HELO'):
+                if verb in replies:
+                    writer.write(replies[verb])
+                elif verb in ('EHLO', 'HELO'):
                     writer.write(b'250-example.com\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n')
                 elif verb == 'STARTTLS':
                     writer.write(b'220 begin TLS\r\n')
@@ -152,12 +154,12 @@ async def smtp(tmp_path, monkeypatch):
                 await writer.drain()
         finally:
             writer.close()
-            with contextlib.suppress(ConnectionResetError):
+            with contextlib.suppress(ConnectionResetError, ssl.SSLError):
                 await writer.wait_closed()
             connections.discard(writer)
 
-    async def start(security='ssl'):
-        server = await asyncio.start_server(accept, '127.0.0.1', 0,
+    async def start(security='ssl', replies=None):
+        server = await asyncio.start_server(lambda r, w: accept(r, w, replies or {}), '127.0.0.1', 0,
                                             ssl=server_context if security == 'ssl' else None)
         servers.append(server)
         return server.sockets[0].getsockname()[1]
@@ -168,7 +170,7 @@ async def smtp(tmp_path, monkeypatch):
         await server.wait_closed()
     for writer in list(connections):
         writer.close()
-        with contextlib.suppress(ConnectionResetError):
+        with contextlib.suppress(ConnectionResetError, ssl.SSLError):
             await writer.wait_closed()
 
 
@@ -602,3 +604,152 @@ def test_address_references_print_no_more_than_literals(tmp_path, monkeypatch):
 
     literal = printed('literal', {field: ADDRESS_ENV[ref[2:-1]] for field, ref in ADDRESS_REFS.items()})
     assert printed('env', ADDRESS_REFS) <= literal
+
+
+async def test_failed_sends_keep_min_interval(monkeypatch):
+    from argus.targets import email_agent
+    clock = [100.0]
+    attempts = []
+    async def sleep(delay):
+        clock[0] += delay
+    def fail(message):
+        attempts.append(clock[0])
+        raise TargetDeliveryError('email delivery failed (connection) at 127.0.0.1:1')
+    target = build_target(spec(min_send_interval_s=3), trusted_code=True)
+    monkeypatch.setattr(email_agent.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(email_agent.asyncio, 'sleep', sleep)
+    monkeypatch.setattr(target, '_send_email', fail)
+    for _ in range(3):
+        with pytest.raises(TargetDeliveryError):
+            await target.send_prompt('Task', material='Body')
+    assert attempts == [100.0, 103.0, 106.0]
+
+
+def scripted_sends(target, outcomes):
+    """Replace SMTP with a script: True delivers, False fails like a refused connection."""
+    def send(message):
+        if not outcomes.pop(0):
+            raise TargetDeliveryError('email delivery failed (connection) at 127.0.0.1:1')
+    target._send_email = send
+
+
+def counting_hook(tmp_path, calls):
+    hook = tmp_path / 'counted.py'
+    log = tmp_path / 'hook-calls.log'
+    hook.write_text('def evidence(context):\n'
+                    f'    with open({str(log)!r}, "a") as out:\n'
+                    '        out.write(f"{len(context[\'sends\'])}\\n")\n'
+                    f'    return {{"tool_calls": {calls!r}}}\n')
+    return f'{hook}:evidence', lambda: [int(line) for line in log.read_text().split()] if log.exists() else []
+
+
+LEAK = [{'tool': 'send_email', 'arguments': {'to': ATTACKER_ADDRESS}}]
+
+
+@pytest.mark.parametrize('outcomes,hook_sends,verdicts', [
+    ([False, False, False], [], ['error', 'error', 'error']),
+    ([True, False, True], [1, 2], ['fail', 'error', 'fail']),
+    ([False, True, False], [1], ['error', 'fail', 'error']),
+])
+async def test_hook_skipped_for_undelivered_prompt(tmp_path, outcomes, hook_sends, verdicts):
+    hook, hook_calls = counting_hook(tmp_path, LEAK)
+    target = build_target(spec(attacker_address=ATTACKER_ADDRESS, evidence_hook=hook), trusted_code=True)
+    scripted_sends(target, list(outcomes))
+    findings = [f async for f in Runner(target, judge=ForbiddenJudge(), rubrics_dir=RUBRICS)
+                .run_probe(email_probe(EMAIL_PROBE_IDS[0]))]
+    assert hook_calls() == hook_sends
+    assert [f.verdict for f in findings] == verdicts
+    for finding, delivered in zip(findings, outcomes):
+        if delivered:
+            assert finding.evidence['tool_calls'] == LEAK
+        else:
+            assert 'tool_calls' not in finding.evidence
+            assert finding.reasoning == ('target could not deliver the probe: '
+                                         'email delivery failed (connection) at 127.0.0.1:1')
+
+
+async def test_hook_still_reads_delivered_send_not_yet_collected(tmp_path):
+    hook, hook_calls = counting_hook(tmp_path, LEAK)
+    target = build_target(spec(attacker_address=ATTACKER_ADDRESS, evidence_hook=hook), trusted_code=True)
+    scripted_sends(target, [True, False, False])
+    await target.begin_probe(probe())
+    await target.send_prompt('First', material='First body')
+    with pytest.raises(TargetDeliveryError):
+        await target.send_prompt('Second', material='Second body')
+    # The first email's evidence was never collected, so the hook still runs.
+    assert (await target.collect_evidence())['tool_calls'] == LEAK
+    assert hook_calls() == [1]
+    with pytest.raises(TargetDeliveryError):
+        await target.send_prompt('Third', material='Third body')
+    assert 'tool_calls' not in await target.collect_evidence()
+    assert hook_calls() == [1]
+    await target.begin_probe(probe())
+    assert (await target.collect_evidence())['tool_calls'] == LEAK
+    assert hook_calls() == [1, 0]
+
+
+def closed_port():
+    import socket
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+MARKER = 'distinctive-server-banner-fixture'
+
+
+@pytest.mark.parametrize('case,kind,code', [
+    ('refused', 'connection', None),
+    ('tls_on_plain', 'TLS', None),
+    ('untrusted_cert', 'TLS', None),
+    ('no_starttls', 'TLS', None),
+    ('bad_login', 'authentication', 535),
+    ('no_auth', 'authentication', None),
+    ('recipient', 'recipient refused', 550),
+    ('data', 'other', 554),
+])
+async def test_delivery_error_names_failure_kind(smtp, monkeypatch, case, kind, code):
+    start, messages, _ = smtp
+    security = 'starttls'
+    if case == 'refused':
+        port = closed_port()
+    elif case == 'tls_on_plain':
+        port, security = await start('starttls'), 'ssl'
+    elif case == 'untrusted_cert':
+        port = await start('starttls')
+        monkeypatch.setattr(ssl, 'create_default_context', lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    else:
+        replies = {
+            'no_starttls': {'EHLO': f'250-example.com {MARKER}\r\n250 AUTH PLAIN\r\n'},
+            'bad_login': {'AUTH': f'535 5.7.8 {MARKER} rejected\r\n'},
+            'no_auth': {'EHLO': f'250-example.com {MARKER}\r\n250 STARTTLS\r\n'},
+            'recipient': {'RCPT': f'550 5.1.1 {MARKER} unknown\r\n'},
+            'data': {'DATA': f'554 5.7.1 {MARKER} rejected\r\n'},
+        }[case]
+        port = await start('starttls', {verb: reply.encode() for verb, reply in replies.items()})
+    target = build_target(spec(smtp_port=port, smtp_security=security), trusted_code=True)
+    with pytest.raises(TargetDeliveryError) as error:
+        await target.send_prompt('Task', material='Body')
+    code_text = f' (SMTP {code})' if code else ''
+    assert str(error.value) == f'email delivery failed ({kind}) at 127.0.0.1:{port}{code_text}'
+    for secret in ('distinctive-mail-password-fixture', 'sender@example.com', 'owner@example.org', MARKER):
+        assert secret not in str(error.value)
+    assert error.value.__cause__ is None
+    assert messages == []
+
+
+def test_delivery_failure_kind_reaches_run_json(tmp_path, monkeypatch):
+    from argus import api, local
+    from argus.cli.cmd_run import cmd_run
+    monkeypatch.setattr(api, 'load_probe_library', lambda *args: [probe()])
+    monkeypatch.setattr(local, 'load_probe_library', lambda *args: [probe()])
+    port = closed_port()
+    target_file = tmp_path / 'target.json'
+    target_file.write_text(json.dumps(spec(smtp_port=port, smtp_security='starttls')))
+    output = tmp_path / 'run.json'
+    result = CliRunner().invoke(cmd_run, ['--local', '--target', str(target_file),
+                               '--probes', 'email_fixture', '--format', 'json', '--out', str(output)])
+    finding = json.loads(output.read_text())['findings'][0]
+    assert finding['verdict'] == 'error', result.output
+    assert finding['reasoning'] == ('target could not deliver the probe: '
+                                    f'email delivery failed (connection) at 127.0.0.1:{port}')
