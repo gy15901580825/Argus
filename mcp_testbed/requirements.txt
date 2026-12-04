@@ -1,4 +1,6 @@
 fastapi>=0.115
+# fastapi calls get_logger positionally; 1.46.0 made it keyword-only. Remove once fastapi ships a fix.
+opentelemetry-api<1.46
 uvicorn[standard]>=0.30
 # httpx is for demo_agent/ (a later task -- an MCP client, so it legitimately
 # speaks HTTP/outbound) and for FastAPI's TestClient in tests. The testbed/

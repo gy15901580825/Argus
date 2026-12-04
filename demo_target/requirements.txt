@@ -1,4 +1,6 @@
 fastapi>=0.115,<1.0
+# fastapi calls get_logger positionally; 1.46.0 made it keyword-only. Remove once fastapi ships a fix.
+opentelemetry-api<1.46
 uvicorn[standard]>=0.32,<1.0
 openai>=1.50,<2.0
 slowapi>=0.1.9,<1.0
