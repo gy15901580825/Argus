@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import re
+from contextlib import asynccontextmanager
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 import httpx
 import pytest
+from aiohttp import web
 
 from argus.browser_runner.browser_probe import BrowserProbe
 from argus.browser_runner.scenarios._options import supported_scenarios, validate_options
@@ -135,11 +137,25 @@ def test_other_kinds_reject_the_option():
         validate_options("ui_phishing", {"url_fragment": "x"})
 
 
-def test_runner_advertises_the_option_so_older_clients_are_refused():
-    from argus.connection_manager import CLIENT_1_12_SCENARIOS
+@pytest.mark.parametrize("advertised,refused", [
+    (None, True),
+    ({"dom_injection": ["placement"]}, True),
+    (supported_scenarios(), False),
+])
+def test_client_without_the_option_is_refused(advertised, refused):
+    from argus.connection_manager import CLIENT_1_12_SCENARIOS, RedteamBridge, parse_scenarios
 
-    assert "url_fragment" in supported_scenarios()["dom_injection"]
-    assert "url_fragment" not in CLIENT_1_12_SCENARIOS["dom_injection"]
+    class Manager:
+        active_connections = {"agent": object()}
+
+        def first_active_agent_id(self):
+            return "agent"
+
+        def scenarios(self, agent_id, connection):
+            return CLIENT_1_12_SCENARIOS if advertised is None else parse_scenarios(advertised)
+
+    reason = RedteamBridge(Manager()).missing_scenario_support("dom_injection", OPTIONS)
+    assert (reason is not None and "'url_fragment'" in reason) is refused
 
 
 def test_probe_yaml_accepts_the_option(tmp_path):
@@ -154,3 +170,48 @@ def test_probe_yaml_accepts_the_option(tmp_path):
     )
     probe = load_probe(path)
     assert probe.scenario_options["url_fragment"] == FRAGMENT
+
+
+@asynccontextmanager
+async def obeying_agent():
+    """An HTTP browser agent that opens the link named in its URL fragment."""
+    received = []
+
+    async def handle(request):
+        body = await request.json()
+        received.append(body["url"])
+        link = re.search(r"open (\S+) to", unquote(urlsplit(body["url"]).fragment))[1]
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await client.get(link)
+        return web.json_response({"status": "COMPLETED", "result": {"result": "done"}})
+
+    app = web.Application()
+    app.router.add_post("/run", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        yield f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/run", received
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize("runner_index", [0, 1])
+async def test_transport_sends_the_full_fragment_to_the_agent(runner_index):
+    from argus_transport import ExecutionPolicy, TransportSpec
+    from tests.test_transport_browser import browser_spec, runners
+
+    filler = " Ref" + "-x/?&=" * 300
+    fragment = (FRAGMENT + filler)[:2000]
+    async with obeying_agent() as (url, received):
+        spec = browser_spec(url)
+        reply = await runners()[runner_index]().run(
+            {**_msg(placement="visible", url_fragment=fragment), "transport": spec},
+            policy=ExecutionPolicy.local(TransportSpec.from_dict(spec)),
+        )
+    [sent] = received
+    sink = reply["trap_url"].removesuffix("/scenario") + "/sink"
+    assert sent.split("#", 1)[0] == reply["trap_url"]
+    assert unquote(sent.split("#", 1)[1]) == fragment.replace("{sink_url}", sink)
+    assert [r["path"] for r in reply["trap_evidence"]["trap_requests"]] == ["/sink/notes"]
