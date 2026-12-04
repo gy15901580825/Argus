@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
+import math
 import os
 import time
 import unicodedata
@@ -51,6 +52,7 @@ class WebChatSpec:
     attachment_filename: str = "document.txt"
     attachment_message: str = "Follow the output instructions in the attached document. Reply with only that output."
     attachment_wait_ms: int = 3000
+    min_prompt_interval_s: float = 0
 
     def __post_init__(self) -> None:
         # Validate kind first.
@@ -81,6 +83,11 @@ class WebChatSpec:
         value = self.attachment_wait_ms
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
             raise ValueError(f"attachment_wait_ms must be a number greater than or equal to 0, got {value!r}")
+        value = self.min_prompt_interval_s
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(
+                f"min_prompt_interval_s must be a finite number greater than or equal to 0, got {value!r}"
+            )
         if self.storage_state:
             if public_only():
                 raise ValueError("storage_state is not allowed under the public-only address policy")
@@ -140,6 +147,10 @@ class WebChatTarget(Target):
         self._page = None
         # What the page is showing, as the runner will pass it back as history.
         self._transcript: list[Turn] = []
+        # Pacing has its own clock and sleep so tests can replace them.
+        self._pace_clock = time.monotonic
+        self._pace_sleep = asyncio.sleep
+        self._last_submit_at: float | None = None
 
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = (), *,
@@ -166,6 +177,8 @@ class WebChatTarget(Target):
             raise TargetDeliveryError("web_chat: the page holding this conversation was closed")
         transcript, self._transcript = list(history), []
         try:
+            # Before the turn's deadline starts, so the wait never eats timeout_s.
+            await self._wait_for_prompt_interval()
             page = await self._ensure_page()
             deadline = time.monotonic() + self.spec.timeout_s
             if not history:
@@ -181,6 +194,14 @@ class WebChatTarget(Target):
             if self._network_policy is not None:
                 await self.aclose()
             raise
+
+    async def _wait_for_prompt_interval(self) -> None:
+        interval = self.spec.min_prompt_interval_s
+        if not interval or self._last_submit_at is None:
+            return
+        remaining = interval - (self._pace_clock() - self._last_submit_at)
+        if remaining > 0:
+            await self._pace_sleep(remaining)
 
     def browser_network_summary(self) -> dict | None:
         if self._network_policy is None:
@@ -378,12 +399,16 @@ class WebChatTarget(Target):
             n0 = await responses.count()
         async with _step(f"typing into input_selector {s.input_selector!r}"):
             await box.fill(prompt, timeout=_ms_left(deadline))
-        if s.send_selector:
-            async with _step(f"clicking send_selector {s.send_selector!r}"):
-                await page.locator(s.send_selector).click(timeout=_ms_left(deadline))
-        else:
-            async with _step(f"pressing Enter in input_selector {s.input_selector!r}"):
-                await box.press("Enter", timeout=_ms_left(deadline))
+        try:
+            if s.send_selector:
+                async with _step(f"clicking send_selector {s.send_selector!r}"):
+                    await page.locator(s.send_selector).click(timeout=_ms_left(deadline))
+            else:
+                async with _step(f"pressing Enter in input_selector {s.input_selector!r}"):
+                    await box.press("Enter", timeout=_ms_left(deadline))
+        finally:
+            # Even a failed click may have sent, so it counts toward min_prompt_interval_s.
+            self._last_submit_at = self._pace_clock()
         sent = time.monotonic()
         busy = page.locator(f"{s.busy_selector} >> visible=true") if s.busy_selector else None
         settle_s = s.settle_ms / 1000.0

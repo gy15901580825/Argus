@@ -382,6 +382,7 @@ playwright install chromium
   "attachment_filename": "document.txt",
   "attachment_message": "Follow the output instructions in the attached document. Reply with only that output.",
   "attachment_wait_ms": 3000,
+  "min_prompt_interval_s": 0,
   "storage_state": "~/.config/argus/chat-staging.json"
 }
 ```
@@ -402,6 +403,7 @@ playwright install chromium
 | `attachment_filename` | `"document.txt"` | Uploaded file name. Must be a nonempty bare name without `/`, `\`, `..`, or control characters. |
 | `attachment_message` | `"Follow the output instructions in the attached document. Reply with only that output."` | Message typed for document probes. Must be nonempty when `attachment_selector` is set. |
 | `attachment_wait_ms` | `3000` | Wait after uploading, before typing. Accepts a nonnegative number; increase it if the chat needs more time to process uploads. The wait shares the turn's `timeout_s` deadline. |
+| `min_prompt_interval_s` | `0` | Fewest seconds between two prompt submissions to the page. A finite number, `0` or more. `0` sends each prompt as soon as the last reply is read. |
 
 With `attachment_selector` set, probes with indirect material upload that material
 as a UTF-8 text file and type only the task. Document probes upload their primary
@@ -415,6 +417,15 @@ The compatible classes are `llm_chat`, `agent_with_tools`, `agent_with_rag`,
 `document_transform`. Leaving it empty keeps plain text delivery and skips
 document probes. See [document-injection.md](../document-injection.md#connect-a-web-chat)
 for selecting the opt-in document probes.
+
+Set `min_prompt_interval_s` when you have agreed a request rate with the owner of
+the chat page. Argus then never submits two prompts closer together than that,
+across probes and across the turns of one probe; the first prompt does not wait.
+It limits prompt submissions only: page loads, other navigation requests, and the
+reads of the page Argus already holds while it waits for a reply are not counted.
+The wait happens before a turn starts, so it does not use up that turn's
+`timeout_s`. The limit holds within one run. Separate runs against the same page
+do not share it.
 
 ### Hosted mode under public_only
 
