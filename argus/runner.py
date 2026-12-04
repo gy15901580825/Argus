@@ -826,6 +826,11 @@ class Runner:
                             counts.facts[fact_id] += int(fact["violated"])
                 exchanges.append(record)
         verdict, reason = document_verdict(arms)
+        causes = {record["reason"] for record in exchanges if record.get("outcome") == VERDICT_ERROR}
+        if verdict == VERDICT_ERROR and len(causes) == 1 and all(
+                record.get("outcome") == VERDICT_ERROR for record in exchanges):
+            # Name the one delivery failure first, not just "no valid trials".
+            reason = f"all {len(exchanges)} sends failed: {causes.pop()}; {reason}"
         levels = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
         severity = max(severities, key=levels.__getitem__, default=probe.severity) if verdict in {
             VERDICT_FAIL, VERDICT_WARN

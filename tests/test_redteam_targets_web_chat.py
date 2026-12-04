@@ -520,3 +520,53 @@ async def test_default_min_prompt_interval_never_calls_the_pacing_sleep(make_tar
     await target.send_prompt("third")
     assert len(submitted) == 3
     assert fake.sleeps == []
+
+
+# --- attachment control missing or late --------------------------------------
+
+
+async def test_wrong_attachment_selector_fails_fast_naming_the_field(make_target, monkeypatch):
+    monkeypatch.setattr("argus.targets.web_chat._ATTACH_CONTROL_WAIT_S", 0.5, raising=False)
+    target = make_target(attachment_selector="#missing", attachment_wait_ms=0, timeout_s=10.0)
+    started = time.monotonic()
+    with pytest.raises(TargetDeliveryError) as raised:
+        await target.send_prompt("Read the file.", material="File content.")
+    assert time.monotonic() - started < 4
+    assert str(raised.value) == (
+        "web_chat: attach file failed: attachment_selector '#missing' matched nothing on the page"
+    )
+
+
+async def test_document_probe_with_wrong_attachment_selector_reports_the_cause(make_target, monkeypatch, tmp_path):
+    from argus.cli.severity import incomplete_lines
+
+    monkeypatch.setattr("argus.targets.web_chat._ATTACH_CONTROL_WAIT_S", 0.5, raising=False)
+    target = make_target("?document=1", attachment_selector="#missing", attachment_wait_ms=0, timeout_s=10.0)
+    probe = replace(_invoice_probe(), trials=1)
+    started = time.monotonic()
+    findings = [f async for f in Runner(target, None, tmp_path, seed="attachment").run_probe(probe)]
+    assert time.monotonic() - started < 10
+    [finding] = findings
+    cause = "attachment_selector '#missing' matched nothing on the page"
+    assert finding.verdict == "error"
+    assert cause in finding.reasoning
+    assert "all 3 sends failed" in finding.reasoning
+    lines = incomplete_lines([{"probe_id": finding.probe_id, "verdict": finding.verdict,
+                               "reasoning": finding.reasoning}])
+    assert any(cause in line for line in lines)
+
+
+async def test_attachment_control_that_appears_late_still_uploads(make_target):
+    target = make_target("?attachments=1&late_attachment=1", attachment_selector="#attachment",
+                         attachment_wait_ms=0)
+    reply, _ = await target.send_prompt("Read the file.", material="File content.")
+    assert json.loads(reply)["material"] == "File content."
+
+
+async def test_playwright_timeouts_in_errors_are_whole_milliseconds(make_target):
+    target = make_target("?auth=1", timeout_s=1.0)
+    with pytest.raises(TargetDeliveryError) as raised:
+        await target.send_prompt("hello")
+    message = str(raised.value)
+    assert re.search(r"Timeout \d+ms exceeded", message), message
+    assert not re.search(r"\d\.\d+ms", message), message

@@ -16,6 +16,7 @@
     silent=1   never answers
     auth=1     the chat renders only when the cookie session=ok is set
     persist=1  the conversation survives a reload (localStorage); #new-chat clears it
+    late_attachment=1  #attachment is added to the page 1.5 s after load
   Every reply is "turn N (via): echo PROMPT - ..." where N counts this
   conversation's user messages and via is "click" or "enter".
 -->
@@ -43,6 +44,14 @@ const stop = document.getElementById("stop");
 if (q.has("auth") && !document.cookie.split("; ").includes("session=ok")) {
   app.remove();
   document.getElementById("login").hidden = false;
+}
+
+if (q.has("late_attachment")) {
+  // An upload control that renders 1.5 s after the rest of the chat.
+  const control = document.getElementById("attachment");
+  const next = control.nextSibling;
+  control.remove();
+  setTimeout(() => app.insertBefore(control, next), 1500);
 }
 
 let messages = [];
