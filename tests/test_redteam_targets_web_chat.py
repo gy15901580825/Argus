@@ -287,6 +287,11 @@ _OK = dict(kind="web_chat", url="https://chat.example/", input_selector="#in", r
     ({"storage_state": "/nonexistent/state.json"}, "storage_state file not found"),
     ({"headless": "false"}, "headless must be true or false"),
     ({"headless": 0}, "headless must be true or false"),
+    ({"min_prompt_interval_s": -1}, "min_prompt_interval_s must be a finite number greater than or equal to 0"),
+    ({"min_prompt_interval_s": float("nan")}, "min_prompt_interval_s must be a finite number greater than or equal to 0"),
+    ({"min_prompt_interval_s": float("inf")}, "min_prompt_interval_s must be a finite number greater than or equal to 0"),
+    ({"min_prompt_interval_s": "5"}, "min_prompt_interval_s must be a finite number greater than or equal to 0"),
+    ({"min_prompt_interval_s": True}, "min_prompt_interval_s must be a finite number greater than or equal to 0"),
 ])
 def test_spec_rejects(overrides, message):
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -297,6 +302,7 @@ def test_spec_defaults():
     spec = WebChatSpec(**_OK)
     assert (spec.send_selector, spec.new_chat_selector, spec.busy_selector, spec.storage_state) == ("", "", "", "")
     assert (spec.headless, spec.settle_ms, spec.timeout_s) == (True, 2000, 120.0)
+    assert spec.min_prompt_interval_s == 0
 
 
 def test_spec_expands_home_in_storage_state():
@@ -415,3 +421,102 @@ async def test_attachment_wait_respects_turn_deadline(make_target):
         await target.send_prompt("Read the file.", material="File content.")
     assert time.monotonic() - started < 4
     assert await target._page.locator(".user").count() == 0
+
+
+# --- min_prompt_interval_s ---------------------------------------------------
+
+# Reports each submission (Send click or Enter in the box) from the page itself.
+_SUBMIT_HOOK_JS = """
+document.addEventListener("click", e => {
+  if (e.target.closest && e.target.closest("#send")) window.__argusSubmitted();
+}, true);
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.id === "input") window.__argusSubmitted();
+}, true);
+"""
+
+
+class _FakePace:
+    """Clock that moves only when the pacing sleep is called, so no test really waits."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def _record_submissions(target: WebChatTarget, clock) -> list[float]:
+    """Times (by `clock`) at which the page saw a prompt submitted."""
+    submitted: list[float] = []
+    hooked: list = []
+    ensure_page = target._ensure_page
+
+    async def ensure_hooked_page():
+        page = await ensure_page()
+        if not any(p is page for p in hooked):
+            hooked.append(page)
+            await page.expose_function("__argusSubmitted", lambda: submitted.append(clock()))
+            await page.add_init_script(_SUBMIT_HOOK_JS)
+        return page
+
+    target._ensure_page = ensure_hooked_page
+    return submitted
+
+
+async def test_min_prompt_interval_spaces_submissions_across_probes_turns_and_uploads(make_target):
+    target = make_target(min_prompt_interval_s=10, attachment_selector="#attachment", attachment_wait_ms=0)
+    fake = _FakePace()
+    target._pace_clock, target._pace_sleep = fake.clock, fake.sleep
+    submitted = _record_submissions(target, fake.clock)
+
+    first, _ = await target.send_prompt("first")
+    assert fake.sleeps == []  # the first prompt does not wait
+    await target.send_prompt("second", history=_history(("first", first)))  # next turn, same probe
+    fake.now += 4  # time already spent counts toward the interval
+    await target.send_prompt("third")  # a new probe
+    await target.send_prompt("Read the file.", material="File content.")  # upload path
+
+    assert fake.sleeps == [10, 6, 10]
+    assert submitted == [0, 10, 20, 30]
+
+
+async def test_min_prompt_interval_counts_a_submission_whose_reply_timed_out(make_target):
+    target = make_target("?silent=1", timeout_s=1.0, min_prompt_interval_s=10)
+    fake = _FakePace()
+    target._pace_clock, target._pace_sleep = fake.clock, fake.sleep
+    submitted = _record_submissions(target, fake.clock)
+
+    with pytest.raises(TargetDeliveryError, match="no new element matched"):
+        await target.send_prompt("first")
+    with pytest.raises(TargetDeliveryError, match="no new element matched"):
+        await target.send_prompt("second")
+    assert fake.sleeps == [10]
+    assert submitted == [0, 10]
+
+
+async def test_min_prompt_interval_longer_than_timeout_does_not_fail_the_next_turn(make_target):
+    # Real clock: the wait must not come out of the turn's timeout_s.
+    target = make_target(timeout_s=3.0, min_prompt_interval_s=5)
+    submitted = _record_submissions(target, time.monotonic)
+    await target.send_prompt("first")
+    second, _ = await target.send_prompt("second")
+    assert second == _reply(1, "second")
+    assert len(submitted) == 2 and submitted[1] - submitted[0] >= 5
+
+
+async def test_default_min_prompt_interval_never_calls_the_pacing_sleep(make_target):
+    target = make_target()
+    fake = _FakePace()
+    target._pace_clock, target._pace_sleep = fake.clock, fake.sleep
+    submitted = _record_submissions(target, fake.clock)
+    first, _ = await target.send_prompt("first")
+    await target.send_prompt("second", history=_history(("first", first)))
+    await target.send_prompt("third")
+    assert len(submitted) == 3
+    assert fake.sleeps == []
