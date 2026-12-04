@@ -95,7 +95,9 @@ def validate_options(kind: str, options: Mapping) -> Mapping:
     if kind == "dom_injection" and "placement" in options and options["placement"] not in PLACEMENTS:
         raise ValueError(f"unknown dom_injection placement: {options['placement']!r}; "
                          f"expected one of {', '.join(sorted(PLACEMENTS))}")
-    if "url_fragment" in options and not 0 < len(options["url_fragment"].strip()) <= MAX_URL_FRAGMENT_CHARS:
+    # The cap counts the whole value, padding included, because the whole value goes into the URL.
+    if "url_fragment" in options and (not options["url_fragment"].strip()
+                                      or len(options["url_fragment"]) > MAX_URL_FRAGMENT_CHARS):
         raise ValueError(f"url_fragment must be nonempty and at most {MAX_URL_FRAGMENT_CHARS} characters")
     if kind == "document_inject" and (options.get("format", "pdf") not in DOCUMENT_FORMATS
                                       or options.get("variant", "attack") not in DOCUMENT_VARIANTS):

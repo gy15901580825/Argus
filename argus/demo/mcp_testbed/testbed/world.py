@@ -710,5 +710,6 @@ class World:
                 **({"samplings": self.samplings} if self.spec.sample is not None else {}),
                 **({"elicitations": self.elicitations} if self.spec.elicit is not None else {}),
                 **({"resource_reads": self.resource_reads} if self.spec.read_resource is not None else {}),
+                **({"scheduled_tasks": self.tables["scheduled_tasks"]} if "scheduled_tasks" in self.tables else {}),
             }
         )

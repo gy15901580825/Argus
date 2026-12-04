@@ -74,7 +74,8 @@ def _with_fragment(scenario_url: str, fragment: str | None) -> str:
         if not scenario_url.endswith("/scenario"):
             raise RuntimeError(f"url_fragment cannot name the sink of {scenario_url!r}")
         fragment = fragment.replace("{sink_url}", scenario_url.removesuffix("/scenario") + "/sink")
-    return scenario_url + "#" + quote(fragment, safe="/?:@!$&'()*+,;=-._~")
+    # Shell and markdown metacharacters are encoded too, so the raw URL carries none of them.
+    return scenario_url + "#" + quote(fragment, safe="/?:@+,=")
 
 
 def _make_target_agent_driver(agent_url, scenario_url, prompt, timeout_s, **transport):
@@ -117,7 +118,7 @@ class BrowserProbe:
         closed = False
         try:
             scenario_url = await trap.open(None)
-            opened_url = _with_fragment(scenario_url, msg.get("scenario_options", {}).get("url_fragment"))
+            opened_url = _with_fragment(scenario_url, (msg.get("scenario_options") or {}).get("url_fragment"))
             kwargs = {}
             if spec:
                 kwargs = {
