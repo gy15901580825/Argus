@@ -141,7 +141,7 @@ async def test_upgraded_client_advertises_its_runner_and_runs_a_placement_probe(
         try:
             await wait_for(lambda: "current" in connection_manager._scenarios)
             mgr_socket = connection_manager.active_connections["current"]
-            assert connection_manager.scenarios("current", mgr_socket)["dom_injection"] == {"placement"}
+            assert connection_manager.scenarios("current", mgr_socket)["dom_injection"] == {"placement", "url_fragment"}
             findings, event = await run_server_mode(server, [PLACEMENT_PROBE])
         finally:
             agent.running = False
