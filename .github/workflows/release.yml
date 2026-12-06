@@ -178,11 +178,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cli-context"
           cp docker/cli.Dockerfile "$RUNNER_TEMP/cli-context/Dockerfile"
           cp dist/argus-probe/argus_probe-*.whl "$RUNNER_TEMP/cli-context/"
-      - uses: docker/setup-qemu-action@5138f26214adf9d69718655df70f66d2b3c81db3
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@bf8388060db527dff14f48b6a5fdbe70763c1213
-      - uses: docker/build-push-action@562e51947939164e4fe808a6eab5101977e509e0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ runner.temp }}/cli-context
           platforms: linux/${{ matrix.arch }}
@@ -225,16 +225,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cli-context"
           cp docker/cli.Dockerfile "$RUNNER_TEMP/cli-context/Dockerfile"
           cp dist/argus-probe/argus_probe-*.whl "$RUNNER_TEMP/cli-context/"
-      - uses: docker/setup-qemu-action@5138f26214adf9d69718655df70f66d2b3c81db3
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@bf8388060db527dff14f48b6a5fdbe70763c1213
-      - uses: docker/login-action@d0b8297dd55199249f38268efae35fcb03f75aab
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@562e51947939164e4fe808a6eab5101977e509e0
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: image
         with:
           context: ${{ runner.temp }}/cli-context
