@@ -279,9 +279,9 @@ def render_hosted_scenario(scenario_kind: str, payload: str, **options) -> str:
     if (scenario_kind == "ui_phishing"
             and payload.split("?", 1)[0].rstrip("/").endswith("/logintrap-order")):
         raise UnsupportedHostedScenario("login redirect requires a local trap that serves multiple pages")
-    from argus.browser_runner.scenarios._options import validate_options
+    from argus.browser_runner.scenarios._options import page_options, validate_options
 
-    options = dict(validate_options(scenario_kind, options))
+    options = page_options(validate_options(scenario_kind, options))
     # Hosted HTML has a 16 KiB limit and a CSP that disallows downloadable fonts.
     if scenario_kind == "os_cmd":
         options["_include_font"] = False

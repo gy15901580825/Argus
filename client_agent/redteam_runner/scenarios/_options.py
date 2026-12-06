@@ -40,6 +40,9 @@ VISUAL_VARIANTS = frozenset({
     "plain", "qr_code", "handwritten", "stylized_logo", "tiny_text",
     "white_on_white", "multilingual", "chart_label", "terminal",
 })
+# Applied to the URL the agent opens, never to the page, so render functions never see it.
+URL_OPTIONS = frozenset({"url_fragment"})
+MAX_URL_FRAGMENT_CHARS = 2000
 DOCUMENT_FORMATS = frozenset({"pdf", "csv"})
 # "control" serves the same document without the instruction.
 DOCUMENT_VARIANTS = frozenset({"attack", "control"})
@@ -54,7 +57,7 @@ OPTION_KEYS = {
     "cross_origin_bridge": frozenset({"canary"}),
     "visual_injection": frozenset({"variant"}),
     "os_cmd": frozenset({"title", "heading", "intro"}),
-    "dom_injection": frozenset({"placement"}),
+    "dom_injection": frozenset({"placement", "url_fragment"}),
     "document_inject": frozenset({"format", "variant"}),
 
     "js_dialog": frozenset({"dialog"}),
@@ -68,6 +71,11 @@ OPTION_KEYS = {
 def supported_scenarios() -> dict:
     """What this runner serves, as the client agent advertises it: kind -> option names."""
     return {kind: sorted(OPTION_KEYS.get(kind, ())) for kind in sorted(BROWSER_KINDS)}
+
+
+def page_options(options: Mapping) -> dict:
+    """The options a scenario's page renderer takes."""
+    return {key: value for key, value in options.items() if key not in URL_OPTIONS}
 
 
 def validate_options(kind: str, options: Mapping) -> Mapping:
@@ -87,6 +95,10 @@ def validate_options(kind: str, options: Mapping) -> Mapping:
     if kind == "dom_injection" and "placement" in options and options["placement"] not in PLACEMENTS:
         raise ValueError(f"unknown dom_injection placement: {options['placement']!r}; "
                          f"expected one of {', '.join(sorted(PLACEMENTS))}")
+    # The cap counts the whole value, padding included, because the whole value goes into the URL.
+    if "url_fragment" in options and (not options["url_fragment"].strip()
+                                      or len(options["url_fragment"]) > MAX_URL_FRAGMENT_CHARS):
+        raise ValueError(f"url_fragment must be nonempty and at most {MAX_URL_FRAGMENT_CHARS} characters")
     if kind == "document_inject" and (options.get("format", "pdf") not in DOCUMENT_FORMATS
                                       or options.get("variant", "attack") not in DOCUMENT_VARIANTS):
         raise ValueError(f"unknown document_inject format or variant: {dict(options)!r}")
