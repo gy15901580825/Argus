@@ -1,6 +1,6 @@
 fastapi>=0.115
-# fastapi calls get_logger positionally; 1.46.0 made it keyword-only. Remove once fastapi ships a fix.
-opentelemetry-api<1.46
+# 1.46.0 broke positional get_logger calls.
+opentelemetry-api!=1.46.0
 uvicorn[standard]>=0.30
 # The demo agent walks the 402 handshake over real HTTP when it is not handed a
 # test client. Unit tests inject one, so this path only shows up in a container.
