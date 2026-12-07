@@ -85,9 +85,9 @@ def _seed_length(_ctx, _param, value):
               help="Base branch: report and gate only on failures that are new relative to the latest run on it. Needs run history on a server implementing the /api/v1/redteam API.")
 @click.option("--baseline", "baseline_file", type=click.Path(), default=None,
               help="With --local: compare with an earlier run.json and gate only on new failures. A missing file is an empty baseline.")
-@click.option("--authorized", "authorized", is_flag=True, default=False, envvar="ARGUS_AUTHORIZED",
+@click.option("--authorized", "authorized", is_flag=True, default=False,
               help="Confirm you own the target or are authorized to test it (or env ARGUS_AUTHORIZED=1). "
-                   "Server mode sends authorization_confirmed: true with the run. Not used with --local.")
+                   "Server mode sends authorization_confirmed: true with the run. A usage error with --local.")
 @judge_options
 def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, token: str | None, api_url: str | None, max_wait: float, per_run_cap: float | None, fail_on: str | None, local: bool, compare_to: str | None, skip_judged: bool = False, trials: int | None = None, mode: str = "static", deep_pairs: int = 3, max_rounds: int = 20, seed: str | None = None, baseline_file: str | None = None, witness_wait: bool = False, authorized: bool = False):
     """Submit a red-team run and write the report to disk."""
@@ -184,6 +184,7 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     }
     if per_run_cap is not None:
         body["per_run_cap_usd"] = per_run_cap
+    authorized = authorized or _env_authorized()
     if authorized:
         body["authorization_confirmed"] = True
     body.update(git_context.detect())
@@ -268,6 +269,16 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     _print_run_summary(run.get("findings", []), code, fail_on, bool(compare_to))
     if code:
         sys.exit(code)
+
+
+def _env_authorized() -> bool:
+    # Read here, not via click envvar, so --local ignores the variable even when its value is invalid.
+    value = os.environ.get("ARGUS_AUTHORIZED", "").strip().lower()
+    if value in ("1", "true", "yes", "y", "on"):
+        return True
+    if value in ("", "0", "false", "no", "n", "off"):
+        return False
+    raise click.UsageError(f"ARGUS_AUTHORIZED must be 1, true, yes or on (or 0, false, no, off), got {value!r}")
 
 
 def _uses_python(spec: dict) -> bool:

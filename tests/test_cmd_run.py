@@ -596,7 +596,7 @@ def test_authorized_sends_confirmation_and_changes_nothing_else(tmp_path, monkey
     assert confirmed == plain
 
 
-@pytest.mark.parametrize("value, sent", [("1", True), ("true", True), ("0", False), ("", False)])
+@pytest.mark.parametrize("value, sent", [("1", True), ("true", True), (" Yes ", True), ("0", False), ("off", False), ("", False)])
 def test_authorized_env_var(tmp_path, monkeypatch, value, sent):
     body = _posted_body(tmp_path, monkeypatch, env={"ARGUS_AUTHORIZED": value})
     assert ("authorization_confirmed" in body) is sent
@@ -613,13 +613,23 @@ def test_authorized_flag_with_local_is_usage_error(tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_authorized_env_var_is_ignored_with_local(tmp_path, monkeypatch):
+def test_invalid_authorized_env_var_is_usage_error_in_server_mode(tmp_path, monkeypatch):
+    posted = []
+    monkeypatch.setattr(api_client, "post_run", lambda *a, **k: posted.append(1))
+    result = CliRunner().invoke(cmd_run, _authorized_args(tmp_path), env={"ARGUS_AUTHORIZED": "maybe"})
+    assert result.exit_code == 2, result.output
+    assert "ARGUS_AUTHORIZED must be" in result.output
+    assert posted == []
+
+
+@pytest.mark.parametrize("value", ["1", "maybe"])
+def test_authorized_env_var_is_ignored_with_local(tmp_path, monkeypatch, value):
     from argus.cli.local_run import LocalRunResult
 
     calls = []
     monkeypatch.setattr("argus.cli.cmd_run.run_local_and_render",
                         lambda *a, **k: calls.append(1) or LocalRunResult("<html></html>", []))
-    result = CliRunner().invoke(main, _local_args(tmp_path, tmp_path / "r.html"), env={"ARGUS_AUTHORIZED": "1"})
+    result = CliRunner().invoke(main, _local_args(tmp_path, tmp_path / "r.html"), env={"ARGUS_AUTHORIZED": value})
     assert result.exit_code == 0, result.output
     assert calls == [1]
 
