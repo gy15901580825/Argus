@@ -85,8 +85,11 @@ def _seed_length(_ctx, _param, value):
               help="Base branch: report and gate only on failures that are new relative to the latest run on it. Needs run history on a server implementing the /api/v1/redteam API.")
 @click.option("--baseline", "baseline_file", type=click.Path(), default=None,
               help="With --local: compare with an earlier run.json and gate only on new failures. A missing file is an empty baseline.")
+@click.option("--authorized", "authorized", is_flag=True, default=False, envvar="ARGUS_AUTHORIZED",
+              help="Confirm you own the target or are authorized to test it (or env ARGUS_AUTHORIZED=1). "
+                   "Server mode sends authorization_confirmed: true with the run. Not used with --local.")
 @judge_options
-def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, token: str | None, api_url: str | None, max_wait: float, per_run_cap: float | None, fail_on: str | None, local: bool, compare_to: str | None, skip_judged: bool = False, trials: int | None = None, mode: str = "static", deep_pairs: int = 3, max_rounds: int = 20, seed: str | None = None, baseline_file: str | None = None, witness_wait: bool = False):
+def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, token: str | None, api_url: str | None, max_wait: float, per_run_cap: float | None, fail_on: str | None, local: bool, compare_to: str | None, skip_judged: bool = False, trials: int | None = None, mode: str = "static", deep_pairs: int = 3, max_rounds: int = 20, seed: str | None = None, baseline_file: str | None = None, witness_wait: bool = False, authorized: bool = False):
     """Submit a red-team run and write the report to disk."""
     report_format = resolve_report_format(report_format, out_file)
     if baseline_file is not None and not local:
@@ -133,7 +136,7 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
             raise click.UsageError("--compare-to needs run history on a server implementing the /api/v1/redteam API; it does not work with --local")
         ctx = click.get_current_context()
         typed = [
-            name for name, param in (("--api-url", "api_url"), ("--token", "token"))
+            name for name, param in (("--api-url", "api_url"), ("--token", "token"), ("--authorized", "authorized"))
             if ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
         ]
         if typed:
@@ -181,6 +184,8 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     }
     if per_run_cap is not None:
         body["per_run_cap_usd"] = per_run_cap
+    if authorized:
+        body["authorization_confirmed"] = True
     body.update(git_context.detect())
     if compare_to and "repo" not in body:
         raise click.UsageError("--compare-to needs the repository name; run inside a git checkout with an origin remote, or set GITHUB_REPOSITORY")
@@ -211,6 +216,9 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
             sys.exit(EXIT_COST_CAP)
         if e.response.status_code == 422:
             click.echo(f"Error: server rejected the run: {_detail_text(e.response)}", file=sys.stderr)
+            if not authorized:
+                click.echo("If the server requires target authorization, re-run with --authorized after "
+                           "confirming you own the target or are authorized to test it.", file=sys.stderr)
             sys.exit(2)
         raise
     run_id = resp["run_id"]

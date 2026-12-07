@@ -255,6 +255,8 @@ With `--skip-judged`, each probe that needs the judge is reported as `skipped` w
 
 Server mode talks to any server implementing the `/api/v1/redteam` API: set `ARGUS_API_URL` to it and `ARGUS_API_TOKEN` to a token that server issued. There is no hosted Argus instance, and the Argus repo no longer ships a server; the self-hosted stack is at tag [`v0.3-full`](https://github.com/gy15901580825/Argus/tree/v0.3-full). A `browser_use` run in server mode also needs a [`client_agent`](https://github.com/gy15901580825/Argus/blob/main/client_agent/README.md) connected to the server's orchestrator; it connects directly, with the same `AGENT_CONNECT_SECRET` set on both sides.
 
+Some servers require a per-run target authorization confirmation. Pass `--authorized` (or set `ARGUS_AUTHORIZED=1`) only when you own the target or are authorized to test it; the run request then carries `authorization_confirmed: true`. Without it the field is left out, and a server that requires it may reject the run with HTTP 422. The CLI then exits 2 and prints the server's message with a hint about `--authorized`. With `--local`, passing `--authorized` is a usage error and `ARGUS_AUTHORIZED` is ignored, because no server is involved.
+
 ## Choosing a judge
 
 Any model that [litellm](https://docs.litellm.ai/docs/providers) can call can be the judge. Choose it with flags on `run --local`, `scan-mcp` and `judge-check`, or with the environment variables in the table. A flag wins over its variable, for that command only. `quickstart` and `mcp-trap` use no judge. In server mode the server chooses the judge, so `run` without `--local` refuses the judge flags.

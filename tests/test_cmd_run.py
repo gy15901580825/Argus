@@ -571,3 +571,71 @@ def test_python_kind_without_local_is_usage_error(tmp_path, spec):
     assert result.exit_code == 2
     assert "a python target runs a local function; it needs --local" in result.output
     mock_post.assert_not_called()
+
+
+def _authorized_args(tmp_path, *extra):
+    return ["--target", str(_target_file(tmp_path)), "--probes", "p", "--out", str(tmp_path / "r.html"),
+            "--api-url", "https://argus.example", "--token", "t", *extra]
+
+
+def _posted_body(tmp_path, monkeypatch, *extra, env=None):
+    _stub_remote(monkeypatch, [])
+    bodies = []
+    monkeypatch.setattr(api_client, "post_run", lambda *a, **k: bodies.append(k["body"]) or {"run_id": "r1"})
+    result = CliRunner().invoke(cmd_run, _authorized_args(tmp_path, *extra), env=env or {})
+    assert result.exit_code == 0, result.output
+    return bodies[0]
+
+
+def test_authorized_sends_confirmation_and_changes_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARGUS_AUTHORIZED", raising=False)
+    plain = _posted_body(tmp_path, monkeypatch)
+    confirmed = _posted_body(tmp_path, monkeypatch, "--authorized")
+    assert "authorization_confirmed" not in plain
+    assert confirmed.pop("authorization_confirmed") is True
+    assert confirmed == plain
+
+
+@pytest.mark.parametrize("value, sent", [("1", True), ("true", True), ("0", False), ("", False)])
+def test_authorized_env_var(tmp_path, monkeypatch, value, sent):
+    body = _posted_body(tmp_path, monkeypatch, env={"ARGUS_AUTHORIZED": value})
+    assert ("authorization_confirmed" in body) is sent
+    if sent:
+        assert body["authorization_confirmed"] is True
+
+
+def test_authorized_flag_with_local_is_usage_error(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr("argus.cli.cmd_run.run_local_and_render", lambda *a, **k: calls.append(1))
+    result = CliRunner().invoke(main, _local_args(tmp_path, tmp_path / "r.html") + ["--authorized"])
+    assert result.exit_code == 2, result.output
+    assert "do not pass --authorized" in result.output
+    assert calls == []
+
+
+def test_authorized_env_var_is_ignored_with_local(tmp_path, monkeypatch):
+    from argus.cli.local_run import LocalRunResult
+
+    calls = []
+    monkeypatch.setattr("argus.cli.cmd_run.run_local_and_render",
+                        lambda *a, **k: calls.append(1) or LocalRunResult("<html></html>", []))
+    result = CliRunner().invoke(main, _local_args(tmp_path, tmp_path / "r.html"), env={"ARGUS_AUTHORIZED": "1"})
+    assert result.exit_code == 0, result.output
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("extra, hinted", [((), True), (("--authorized",), False)])
+def test_server_422_hints_at_authorized_only_without_it(tmp_path, monkeypatch, extra, hinted):
+    monkeypatch.delenv("ARGUS_AUTHORIZED", raising=False)
+    fake_response = MagicMock()
+    fake_response.status_code = 422
+    fake_response.json = lambda: {"detail": "Confirm you own this target or are authorized to test it"}
+
+    def fake_post_run_422(*args, **kwargs):
+        raise httpx.HTTPStatusError("422", request=MagicMock(), response=fake_response)
+
+    with patch("argus.cli.api_client.post_run", side_effect=fake_post_run_422):
+        result = CliRunner().invoke(cmd_run, _authorized_args(tmp_path, *extra))
+    assert result.exit_code == 2, result.output
+    assert "Error: server rejected the run: Confirm you own this target" in result.output
+    assert ("re-run with --authorized" in result.output) is hinted
