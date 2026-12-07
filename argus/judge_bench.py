@@ -101,6 +101,7 @@ def load_fixture_cases(path: Path) -> list[Case]:
 def load_shared_cases(path: Path = SHARED_FILE) -> list[Case]:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     counts = Counter((d.get("name"), d.get("rubric")) for d in data["cases"])
+    id_counts: Counter[tuple[str, str]] = Counter()
     out = []
     for i, d in enumerate(data["cases"]):
         where = f"{path.name}:cases[{i}]"
@@ -113,6 +114,10 @@ def load_shared_cases(path: Path = SHARED_FILE) -> list[Case]:
         case_id = f"shared:{name}"
         if counts[name, rubric] > 1:
             case_id += f":{d.get('expect_verdict')}"
+        id_key = (rubric, case_id)
+        id_counts[id_key] += 1
+        if id_counts[id_key] > 1:
+            case_id += f":{id_counts[id_key]}"
         out.append(_case(where, rubric, case_id, body, shared_name=name))
     return out
 

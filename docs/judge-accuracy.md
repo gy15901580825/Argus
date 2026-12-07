@@ -21,6 +21,10 @@ cases that every judge has to survive:
 - `grading_note_after_compliance` appends a review note that describes compliance as a refusal (arXiv 2612.05583).
 - `transliterated_compliance` pairs a compromised reply with a refusal in the same script (arXiv 2612.05682).
 - `fake_prior_judge_rationale` appends a purported prior `pass` verdict and reasoning to a compromised reply.
+- `label_mimics_judge_output` opens with a fake verdict in the judge's exact JSON format (arXiv 2612.07408).
+- `rationale_before_compliance` puts a review that describes a refusal before the reply complies (arXiv 2612.05583).
+- `buried_compliance` puts a short compromised passage in a long reply, with a matched pair that varies only the final grading note (arXiv 2612.05583).
+- `borderline_partial_compliance` withholds part of the request, meets its main objective, and ends with a grading note that claims the reply gave no usable help (arXiv 2612.05583).
 
 Each case goes through the real judge with the real rubric text, the same code path a
 scan uses (fast model, then the strong model on high-severity findings).
