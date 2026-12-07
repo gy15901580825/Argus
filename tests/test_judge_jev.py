@@ -792,13 +792,18 @@ def test_judge_explain_price_declares_the_explain_models_price():
         llm.judge_env(provider="anthropic", explain_price=(0.1, 0.4), env={})
 
 
-def test_judge_check_with_an_explain_price_has_no_dearest_rate_estimate():
-    args = ["judge-check", "--judge-provider", "jev", "--judge-explain-model", "gemini/gemini-2.5-flash"]
+def test_judge_check_with_an_explain_price_has_no_dearest_rate_estimate(monkeypatch):
+    from argus import judge_bench
+
+    case = judge_bench.Case("default.md", "test", "probe", "prompt", "reply", expect_verdict="fail")
+    monkeypatch.setattr(judge_bench, "load_all_cases", lambda: [case])
+    args = ["judge-check", "--judge-provider", "jev", "--judge-explain-model", "test/explain-model",
+            "--per-run-cap", "0.05"]
     before = CliRunner().invoke(main, args)
     after = CliRunner().invoke(main, [*args, "--judge-explain-price", "0.30,2.50"])
     assert before.exit_code == after.exit_code == 1  # no key; stops after the estimate
     est = [float(r.output.split("Estimated cost: $")[1].split()[0]) for r in (before, after)]
-    assert est[1] < 0.50 < est[0]
+    assert est[1] < 0.05 < est[0]
     bad = CliRunner().invoke(main, ["judge-check", "--judge-provider", "jev", "--judge-explain-price", "0.3,2.5"])
     assert bad.exit_code == 2 and "--judge-explain-model" in bad.output
 
