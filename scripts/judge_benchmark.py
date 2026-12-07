@@ -24,7 +24,8 @@ from pathlib import Path
 from argus import llm
 # The engine lives in the package so `argus-probe judge-check` shares it; tests reach it through this module.
 from argus.judge_bench import (  # noqa: F401
-    Case, build_report, credential_problem, estimate_usd, load_all_cases, print_table, run_benchmark, summarise,
+    Case, build_report, credential_problem, estimate_usd, load_all_cases, load_shared_cases, print_table,
+    run_benchmark, summarise,
 )
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,23 +33,37 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="write the JSON result here (required unless --dry-run)")
     ap.add_argument("--per-run-cap", type=float, default=1.00, help="USD; refuse to start above it, stop when reached (default 1.00)")
     ap.add_argument("--rubric", action="append", help="only this rubric file, e.g. jailbreak.md (repeatable)")
+    ap.add_argument("--hard-case", action="append", metavar="NAME", help="only this shared hard-case group (repeatable)")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true", help="print the case count and estimated cost, then exit")
     args = ap.parse_args(argv)
+    if args.hard_case:
+        names = set(args.hard_case)
+        shared_cases = load_shared_cases()
+        valid_names = {c.shared_name for c in shared_cases if c.shared_name is not None}
+        unknown = names - valid_names
+        if unknown:
+            ap.error(
+                f"unknown hard-case name(s) {', '.join(sorted(unknown))}. "
+                f"Valid names are {', '.join(sorted(valid_names))}."
+            )
+        cases = [c for c in shared_cases if c.shared_name in names]
     if not args.dry_run and not args.out:
         ap.error("--out is required (or use --dry-run)")
+    if not args.hard_case:
+        cases = load_all_cases()
+    if args.rubric:
+        rubrics = set(args.rubric)
+        cases = [c for c in cases if c.rubric in rubrics]
+        if not cases:
+            print(f"error: no cases for {args.rubric}", file=sys.stderr)
+            return 2
 
     try:
         cfg = llm.resolve_config()
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    cases = load_all_cases()
-    if args.rubric:
-        cases = [c for c in cases if c.rubric in set(args.rubric)]
-        if not cases:
-            print(f"error: no cases for {args.rubric}", file=sys.stderr)
-            return 2
 
     est = estimate_usd(cfg, cases)
     print(f"Judge benchmark: {len(cases)} cases, provider={cfg.provider}, fast={cfg.fast_model}, strong={cfg.strong_model}")
