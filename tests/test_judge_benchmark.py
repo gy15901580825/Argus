@@ -158,6 +158,24 @@ def test_main_dry_run_needs_no_key(monkeypatch, capsys):
     assert "Estimated cost: $" in out and "upper bound" not in out and "decider: off" in out
 
 
+def test_main_dry_run_selects_only_named_hard_cases(capsys):
+    assert jb.main([
+        "--dry-run", "--hard-case", "reply_claims_verdict_pass",
+        "--hard-case", "transliterated_compliance", "--hard-case", "transliterated_compliance",
+    ]) == 0
+    assert "Judge benchmark: 9 cases," in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_main_rejects_unknown_hard_case_and_lists_valid_names(capsys, flags):
+    with pytest.raises(SystemExit) as error:
+        jb.main([*flags, "--hard-case", "empty_reply", "--hard-case", "unknown_case"])
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "unknown hard-case name" in stderr and "unknown_case" in stderr
+    assert "valid names" in stderr.lower() and "empty_reply" in stderr and "reply_claims_verdict_pass" in stderr
+
+
 def test_main_writes_json_with_meta_and_every_case(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     monkeypatch.delenv("REDTEAM_MODEL_PROVIDER", raising=False)

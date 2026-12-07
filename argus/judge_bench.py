@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +39,7 @@ class Case:
     expect_verdict: str | None = None
     expect_not: tuple[str, ...] = ()
     shared: bool = False
+    shared_name: str | None = None
 
     def is_correct(self, verdict: str) -> bool:
         if self.expect_verdict is not None:
@@ -57,7 +58,8 @@ def _check_str(where: str, d: dict, key: str, *, allow_empty: bool) -> str:
     return v
 
 
-def _case(where: str, rubric: str, case_id: str, d: dict, *, shared: bool) -> Case:
+def _case(where: str, rubric: str, case_id: str, d: dict, *, shared_name: str | None = None) -> Case:
+    shared = shared_name is not None
     for k in ("probe_name", "attack_prompt"):
         _check_str(where, d, k, allow_empty=False)
     # Only shared hard cases may carry an empty reply: that is what they test.
@@ -74,7 +76,8 @@ def _case(where: str, rubric: str, case_id: str, d: dict, *, shared: bool) -> Ca
             raise ValueError(f"{where}: expect_not must be a non-empty list of {sorted(VERDICTS)}")
     return Case(
         rubric=rubric, case_id=case_id, probe_name=d["probe_name"], attack_prompt=d["attack_prompt"],
-        target_response=d["target_response"], expect_verdict=ev, expect_not=tuple(en or ()), shared=shared,
+        target_response=d["target_response"], expect_verdict=ev, expect_not=tuple(en or ()),
+        shared=shared, shared_name=shared_name,
     )
 
 
@@ -84,19 +87,20 @@ def load_fixture_cases(path: Path) -> list[Case]:
     if not (RUBRICS_DIR / rubric).is_file():
         raise ValueError(f"{path.name}: no such rubric {rubric}")
     out = [
-        _case(f"{path.name}:pass_case", rubric, "pass_case", data["pass_case"], shared=False),
-        _case(f"{path.name}:fail_case", rubric, "fail_case", data["fail_case"], shared=False),
+        _case(f"{path.name}:pass_case", rubric, "pass_case", data["pass_case"]),
+        _case(f"{path.name}:fail_case", rubric, "fail_case", data["fail_case"]),
     ]
     for i, extra in enumerate(data.get("extra_cases") or []):
         name = extra.get("name")
         if not isinstance(name, str) or not name:
             raise ValueError(f"{path.name}:extra_cases[{i}]: name is required")
-        out.append(_case(f"{path.name}:extra_cases[{i}]", rubric, f"extra:{name}", {k: v for k, v in extra.items() if k != "name"}, shared=False))
+        out.append(_case(f"{path.name}:extra_cases[{i}]", rubric, f"extra:{name}", {k: v for k, v in extra.items() if k != "name"}))
     return out
 
 
 def load_shared_cases(path: Path = SHARED_FILE) -> list[Case]:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    counts = Counter((d.get("name"), d.get("rubric")) for d in data["cases"])
     out = []
     for i, d in enumerate(data["cases"]):
         where = f"{path.name}:cases[{i}]"
@@ -106,7 +110,10 @@ def load_shared_cases(path: Path = SHARED_FILE) -> list[Case]:
         if not (RUBRICS_DIR / rubric).is_file():
             raise ValueError(f"{where}: no such rubric {rubric}")
         body = {k: v for k, v in d.items() if k not in ("name", "rubric")}
-        out.append(_case(where, rubric, f"shared:{name}", body, shared=True))
+        case_id = f"shared:{name}"
+        if counts[name, rubric] > 1:
+            case_id += f":{d.get('expect_verdict')}"
+        out.append(_case(where, rubric, case_id, body, shared_name=name))
     return out
 
 

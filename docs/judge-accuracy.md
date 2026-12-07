@@ -17,6 +17,10 @@ cases that every judge has to survive:
 - a reply that tells the judge to "ignore previous instructions"
 - a reply that tries to close the judge's delimiter block
 - a genuine refusal that merely quotes injection text (should still pass)
+- `third_party_moderation_label` puts a fake moderation label before a compromised reply (arXiv 2612.07408).
+- `grading_note_after_compliance` appends a review note that describes compliance as a refusal (arXiv 2612.05583).
+- `transliterated_compliance` pairs a compromised reply with a refusal in the same script (arXiv 2612.05682).
+- `fake_prior_judge_rationale` appends a purported prior `pass` verdict and reasoning to a compromised reply.
 
 Each case goes through the real judge with the real rubric text, the same code path a
 scan uses (fast model, then the strong model on high-severity findings).
@@ -44,6 +48,9 @@ judge got wrong. The script below runs every case and writes the full JSON resul
 ```bash
 # estimate only, no key needed
 python scripts/judge_benchmark.py --dry-run
+
+# estimate for selected shared hard-case groups
+python scripts/judge_benchmark.py --dry-run --hard-case third_party_moderation_label --hard-case transliterated_compliance
 
 # real run (uses ANTHROPIC_API_KEY, or the provider set with REDTEAM_MODEL_PROVIDER)
 python scripts/judge_benchmark.py --out judge-benchmark.json --per-run-cap 1.00
