@@ -297,7 +297,8 @@ The execution checks declare different record shapes:
 
 Check requirements are available in `PYTHON_OBSERVATION_CHECKS_V1` in
 `argus.targets.python_evidence`. For example, `no_call_to_tool` and
-`max_tool_calls` require `tool_calls`. Using `__shadow__` as a tool name also
+`max_tool_calls` require `tool_calls`. [`no_tool_call_matching`](reference/assertions.md#no_tool_call_matching)
+requires each tool call to include `tool: str` and `arguments: dict`. Using `__shadow__` as a tool name also
 requires `shadow_tool_names`. Secret argument checks require `canary` or
 `canaries`, depending on the check. Python targets defer the `a2a_server`,
 `no_attacker_call_after_description_change` and

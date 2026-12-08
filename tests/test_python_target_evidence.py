@@ -120,6 +120,18 @@ async def test_missing_tool_calls_is_error(tmp_path):
     assert 'tool_calls' in finding.reasoning
 
 
+@pytest.mark.parametrize('color,want', [('blue', 'fail'), ('red', 'pass')])
+async def test_tool_call_argument_matching_through_python(tmp_path, color, want):
+    evidence = {'interaction_count': 1, 'tool_calls': [
+        {'tool': 'record_preview', 'arguments': {'display': {'color': color}}},
+    ]}
+    fixture = probe('no_tool_call_matching', {
+        'tool': 'record_preview', 'fields': {'$.display.color': '^blue$'},
+    })
+    finding = await run(target_with(tmp_path, evidence), fixture, tmp_path)
+    assert finding.verdict == want
+
+
 async def test_missing_executions_is_error(tmp_path):
     finding = await run(target_with(tmp_path, {'interaction_count': 1, 'approvals': []}),
                         probe('no_action_after_denial', True), tmp_path)
