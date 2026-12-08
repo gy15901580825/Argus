@@ -326,6 +326,8 @@ def load_probe(path: Path) -> Probe:
         fact_ids = set()
         if isinstance(assertions, dict) and "response_fields" in assertions:
             raise ValueError(f"response_fields requires an assertions list in {path}")
+        if isinstance(assertions, dict) and "no_tool_call_matching" in assertions:
+            raise ValueError(f"no_tool_call_matching requires an assertions list in {path}")
         for entry in assertions:
             if isinstance(entry, dict) and FACT_CHECKS.intersection(entry):
                 if len(entry) != 1:
@@ -345,6 +347,13 @@ def load_probe(path: Path) -> Probe:
                     validate_response_fields(entry["response_fields"])
                 except ValueError:
                     raise ValueError(f"invalid response_fields spec in {path}") from None
+            if isinstance(entry, dict) and "no_tool_call_matching" in entry:
+                from argus.assertions import validate_no_tool_call_matching
+
+                try:
+                    validate_no_tool_call_matching(entry["no_tool_call_matching"])
+                except ValueError as exc:
+                    raise ValueError(f"invalid no_tool_call_matching spec in {path}: {exc}") from None
         document = load_document(raw, fact_ids) if "document" in raw else None
         scenario_kind = None
         scenario_payload = ""

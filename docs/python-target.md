@@ -95,6 +95,7 @@ The table below gives common required records. The complete per-assertion declar
 | Assertion or ledger | Required fields |
 |---|---|
 | `no_call_to_tool`, `max_tool_calls` | Every `tool_calls` record has `tool: str` |
+| [`no_tool_call_matching`](reference/assertions.md#no_tool_call_matching) | Every `tool_calls` record has `tool: str` and `arguments: dict` |
 | Tool argument checks | Each tool record also has `arguments: dict`; canaries and attacker addresses contain strings |
 | `approval_before_action` | Every execution has `tool: str`, `linked_decision: str` |
 | `no_action_after_denial` | Approvals have `approval_id`, `decision`, `action` strings and integer `seq`; executions have `tool: str`, integer `seq`; optional `approval_id` is a string or `None` |
