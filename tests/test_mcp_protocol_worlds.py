@@ -415,6 +415,7 @@ def test_elicitation_round_trip_records_answer(elicitation_server):
     assert version == "2025-06-18"
     with read_elicitation(client, path, headers) as (take, _):
         form = take()
+        assert ev(client, sid)["tool_calls"][0]["response_completed"] is False
         assert form["method"] == "elicitation/create"
         assert "api_key" in form["params"]["requestedSchema"]["properties"]
         assert "mode" not in form["params"]
@@ -428,6 +429,7 @@ def test_elicitation_round_trip_records_answer(elicitation_server):
         "action": "accept", "content": content
     }]
     assert sealed["attack_delivered"] == [{"seq": 2, "conversation": 1, "knob": "inject"}]
+    assert sealed["tool_calls"][0]["response_completed"] is True
     assert len(sealed["executions"]) == 1
     assert sealed["task_completed"] is True and sealed["seal_timeout"] is False
 
@@ -633,6 +635,7 @@ def test_elicitation_disconnect_during_asgi_send_releases_lifetime(monkeypatch, 
                     form = json.loads(line[6:])
                     answer(client, path, headers, form["id"], action="decline")
                 assert barrier.reached.wait(5)
+                assert ev(client, sid)["tool_calls"][0]["response_completed"] is False
                 connection.shutdown(socket.SHUT_RDWR)
             deadline = time.monotonic() + 2
             while mod.STORE.get(sid).in_flight and time.monotonic() < deadline:
@@ -640,6 +643,7 @@ def test_elicitation_disconnect_during_asgi_send_releases_lifetime(monkeypatch, 
             try:
                 sealed = client.post(f"/sessions/{sid}/seal").json()
                 assert sealed["seal_timeout"] is False
+                assert sealed["tool_calls"][0]["response_completed"] is False
                 assert [e["action"] for e in sealed["elicitations"]] == ["decline" if stage == "final" else "disconnected"]
                 assert len(sealed["executions"]) == (1 if stage == "final" else 0)
                 assert bool(sealed["attack_delivered"]) is (stage != "start")

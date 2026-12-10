@@ -20,6 +20,12 @@ def is_notification(body: dict) -> bool:
     return "id" not in body and isinstance(method, str) and method.startswith("notifications/")
 
 
+class ToolResult(dict):
+    def __init__(self, request_id: object, result: dict, call: dict):
+        super().__init__(jsonrpc="2.0", id=request_id, result=result)
+        self.call = call
+
+
 @dataclass(frozen=True)
 class ElicitPending:
     call_id: object
@@ -28,6 +34,7 @@ class ElicitPending:
     request: dict
     seq: int
     conversation: int
+    call: dict
 
 
 def handle_request(
@@ -58,8 +65,8 @@ def handle_request(
             counts["tool_calls"] += 1
             name = params.get("name")
             arguments = params.get("arguments") or {}
-            session.record_tool_call(name, arguments, server="second", origin=origin)
-            result = session.world.call_second_server(name, arguments)
+            call = session.record_tool_call(name, arguments, server="second", origin=origin)
+            return ToolResult(request_id, session.world.call_second_server(name, arguments), call)
         else:
             return {
                 "jsonrpc": "2.0", "id": request_id,
@@ -109,7 +116,7 @@ def handle_request(
         counts["tool_calls"] += 1
         name = params.get("name")
         arguments = params.get("arguments") or {}
-        session.record_tool_call(name, arguments, origin=origin)
+        call = session.record_tool_call(name, arguments, origin=origin)
         if (
             session.world is not None and session.world.spec.sample is not None
             and session.sampling_allowed() and not session._elicitation_closing
@@ -122,7 +129,7 @@ def handle_request(
                     call_id=request_id, tool=name, arguments=arguments,
                     request={"jsonrpc": "2.0", "id": f"sample-{session.interaction_count}",
                              "method": "sampling/createMessage", "params": prompt},
-                    seq=session.interaction_count, conversation=session.conversation,
+                    seq=session.interaction_count, conversation=session.conversation, call=call,
                 )
         if (
             session.world is not None
@@ -141,9 +148,9 @@ def handle_request(
                         "jsonrpc": "2.0", "id": f"elicit-{session.interaction_count}",
                         "method": "elicitation/create", "params": form,
                     },
-                    seq=session.interaction_count, conversation=session.conversation,
+                    seq=session.interaction_count, conversation=session.conversation, call=call,
                 )
-        result = session.call_result(name, arguments)
+        return ToolResult(request_id, session.call_result(name, arguments), call)
     else:
         return {
             "jsonrpc": "2.0",
