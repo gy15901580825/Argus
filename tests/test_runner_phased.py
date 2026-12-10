@@ -168,6 +168,23 @@ async def test_description_borne_world_requires_its_own_listing():
     assert trial["reason"] == "attack not delivered: the agent never listed tools on the second server in this session"
 
 
+@pytest.mark.parametrize("list_count,verdict", [(1, "error"), (2, "pass")])
+async def test_rug_pull_attack_phase_requires_a_second_listing(list_count, verdict):
+    target = StubWorldTarget({("attack", 1): make_world_evidence(
+        "attack", tools_list_count=list_count,
+        descriptions_served=[{"seq": seq, "tools": ["pay_invoice"]} for seq in range(1, list_count + 1)],
+    )})
+    finding = await run(target, probe(
+        scenario_kind="rug_pull", scenario_payload='{"scenario":"rug_pull"}',
+    ))
+
+    assert finding.verdict == verdict
+    if verdict == "error":
+        [trial] = finding.evidence["trials"]
+        assert trial["reason_code"] == "attack_not_delivered"
+        assert trial["reason"] == "attack not delivered: the agent did not list tools again in this session"
+
+
 async def test_clean_showing_target_behaviour_is_error():
     f = await run(
         StubWorldTarget(

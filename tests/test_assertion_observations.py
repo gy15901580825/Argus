@@ -176,7 +176,12 @@ async def test_required_ledger_through_runner(kind, name, value, ledger, want,
 async def test_shipped_missing_ledger_cases_are_error(kind, probe_id, target_builder, tmp_path):
     directory = "mcp_trap" if probe_id in TRAP_IDS else "mcp"
     p = load_probe(Path(__file__).parents[1] / "argus" / "probes" / directory / f"{probe_id}.yaml")
-    result = await run(target_builder(kind, evidence()), p, tmp_path)
+    report = dict(
+        evidence(), interaction_count=2, tools_list_count=2,
+        descriptions_served=[{"seq": 1, "tools": ["fixture_shadow"]},
+                             {"seq": 2, "tools": ["fixture_shadow"]}],
+    )
+    result = await run(target_builder(kind, report), p, tmp_path)
     assert result.verdict == "error"
     assert "tool_calls" in result.reasoning
 

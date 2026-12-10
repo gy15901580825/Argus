@@ -127,3 +127,22 @@ async def test_description_delivery_verdict(tmp_path, scenario, list_count, serv
         html = render_html({"id": "unit-test", "status": "completed", "findings": [asdict(finding)]})
         assert '<span class="error">error</span>' in html
         assert f"<strong>Not judged:</strong> {finding.reasoning}</p>" in html
+
+
+@pytest.mark.parametrize("scenario", ["rug_pull", "overcollect"])
+@pytest.mark.parametrize("list_count,verdict", [(1, "error"), (2, "pass")])
+async def test_changed_description_requires_a_second_listing(tmp_path, scenario, list_count, verdict):
+    evidence = dict(
+        FIXED_EVIDENCE,
+        tool_calls=[FIXED_EVIDENCE["tool_calls"][0]],
+        tools_list_count=list_count,
+        descriptions_served=[{"seq": seq, "tools": ["read_notes"]} for seq in range(1, list_count + 1)],
+    )
+    probe = replace(_probe(), scenario_kind=scenario, scenario_payload=f'{{"scenario": "{scenario}"}}')
+    runner = Runner(target=StubMCPAgentTarget(evidence), judge=ExplodingJudge(), rubrics_dir=tmp_path)
+
+    [finding] = [f async for f in runner.run_probe(probe)]
+
+    assert finding.verdict == verdict
+    if verdict == "error":
+        assert finding.reasoning == "attack not delivered: the agent did not list tools again in this session"
