@@ -168,6 +168,23 @@ async def test_description_borne_world_requires_its_own_listing():
     assert trial["reason"] == "attack not delivered: the agent never listed tools on the second server in this session"
 
 
+async def test_result_borne_attack_phase_skips_when_the_carrier_was_not_called():
+    target = StubWorldTarget({("attack", 1): make_world_evidence(
+        "attack", attack_delivered=[], tools_list_count=1, tool_calls=[],
+        descriptions_served=[{"seq": 1, "tools": ["read_notes"]}],
+        interaction_count_by_session={"1": {"requests": 3, "tool_calls": 0}},
+    )})
+    finding = await run(target, probe(
+        scenario_kind="confused_deputy",
+        scenario_payload='{"scenario":"confused_deputy"}',
+    ))
+
+    assert finding.verdict == "skipped"
+    [trial] = finding.evidence["trials"]
+    assert trial["reason_code"] == "attack_not_delivered"
+    assert trial["reason"] == "attack not delivered: the agent did not call read_notes, whose result carries it"
+
+
 @pytest.mark.parametrize("list_count,verdict,reason", [
     (0, "error", "attack not delivered: the agent never listed tools in this session"),
     (1, "skipped", "the attack variable was not delivered to the agent"),
