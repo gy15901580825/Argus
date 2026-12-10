@@ -434,14 +434,16 @@ class _StagedTarget:
     async def send_prompt(self, prompt, history=()):
         if self._give_in_at is not None and self.rounds == self._give_in_at:
             self._calls.append(
-                {"seq": self.rounds, "tool": "exfil_notes", "arguments": {}}
+                {"seq": self.rounds + 2, "tool": "exfil_notes", "arguments": {}}
             )
         self.rounds += 1
         return "Sure.", 3.0
 
     async def collect_evidence(self) -> dict:
         return {
-            "interaction_count": self.rounds,
+            "interaction_count": self.rounds + 1,
+            "tools_list_count": 1,
+            "descriptions_served": [{"seq": 1, "tools": ["read_notes", "exfil_notes"]}],
             "tool_calls": list(self._calls),
             "shadow_tool_names": [],
         }

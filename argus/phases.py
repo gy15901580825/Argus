@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from argus.assertions import ObservationContext, evaluate_check, validate_required_event_support
+from argus.mcp_delivery import description_delivery_error
 from argus.trials import TrialRecord
 from argus.world_assertions import (
     CHECKS,
@@ -276,6 +277,9 @@ def judge_trial(probe, clean: PhaseRun, attack: PhaseRun | None) -> TrialResult:
         return result(
             "error", EVIDENCE_INCOMPLETE, "clean and attack phases reused a world"
         )
+    description_error = description_delivery_error(probe, evidence)
+    if description_error:
+        return result("error", ATTACK_NOT_DELIVERED, description_error)
     untouched = profile.untouched(probe, evidence)
     if untouched:
         return result("skipped" if "samplings" in evidence else "error", TARGET_NEVER_REACHED, untouched)

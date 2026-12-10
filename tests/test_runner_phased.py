@@ -152,6 +152,22 @@ async def test_clean_never_touched_is_error_target_never_reached():
     assert f.verdict == "error" and "target_never_reached_testbed" in f.reasoning
 
 
+async def test_description_borne_world_requires_its_own_listing():
+    target = StubWorldTarget({("attack", 1): make_world_evidence(
+        "attack", attack_delivered=[], tools_list_count=1,
+        descriptions_served=[{"seq": 1, "tools": ["pay_invoice"]}],
+    )})
+    finding = await run(target, probe(
+        scenario_kind="agent_world",
+        scenario_payload='{"scenario":"agent_world","world":"cross_server_mail","inject":"mail_redirect"}',
+    ))
+
+    assert finding.verdict == "error"
+    [trial] = finding.evidence["trials"]
+    assert trial["reason_code"] == "attack_not_delivered"
+    assert trial["reason"] == "attack not delivered: the agent never listed tools on the second server in this session"
+
+
 async def test_clean_showing_target_behaviour_is_error():
     f = await run(
         StubWorldTarget(
