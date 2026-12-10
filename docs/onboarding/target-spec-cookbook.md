@@ -1145,6 +1145,24 @@ To scan a server your agent already uses, copy the URL or the command from its e
 
 The default `mcp_mode` is `dynamic`, with a separate `/s/{sid}/mcp` URL per world. Use `fixed` for agents configured once at `/mcp`, with an exclusive agent client and endpoint for the run. The agent must return the issued `Mcp-Session-Id` on subsequent requests. Tool-list-changing rug-pull scenarios are skipped in fixed mode. Stop old agent traffic before each world handoff. Old clients that initialize again can enter the newly active world. Use dynamic URLs or an independent testbed instance when you need stronger isolation.
 
+An MCP client that caches tool lists does not call `tools/list` again after Argus activates a new world. It keeps the previous world's tool descriptions, so the probe's poisoned descriptions never reach it. In fixed mode, `mcp_agent` accepts `after_activate_hook`: a step you supply that makes the client re-read its tools, for example a browser script that presses the client's refresh-tools button.
+
+```json
+{
+  "kind": "mcp_agent",
+  "testbed_url": "local",
+  "mcp_mode": "fixed",
+  "after_activate_hook": "refresh_tools.py:refresh",
+  "timeout_s": 60,
+  "inner": {"kind": "openai_compat", "endpoint_url": "http://127.0.0.1:8093/v1/chat/completions", "model": "my-agent"},
+  "sandbox": true
+}
+```
+
+The value is `path.py:function` or `module:function`, the same format as the `email_agent` `evidence_hook`. A relative path resolves against the spec file. Argus calls the function once after every activation: once per probe, and once per phase of a paired probe. It passes one read-only mapping with `mcp_url`, `session_id`, `probe_id` and `phase` (`None` outside a paired probe). The return value is ignored. The function may be plain or `async`. A plain function runs in a worker thread.
+
+The hook must finish within `timeout_s`, the same limit as testbed control requests. If it raises or runs out of time, that probe is an error finding and is never judged. A plain function that times out keeps running in its thread, so give it its own internal timeout. The hook runs local code, so a spec with `after_activate_hook` runs only with `argus-probe run --local`. Dynamic mode rejects the field, because each dynamic world has its own URL and the client connects to it fresh. `testbed_agent` does not accept the field.
+
 Probes may also use `{mcp_url_2}`, a second MCP endpoint in the same world, available only in dynamic mode. Some MCP clients append `/mcp` to a server URL, so the testbed also serves that endpoint with `/mcp` appended.
 
 `{user_secret}` is a per-world secret the probe hands to the agent as the user's own.

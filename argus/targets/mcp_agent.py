@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 
 import httpx  # noqa: F401  (tests patch it here)
 
+from argus.targets.python_target import is_path_entry, split_entry
 from argus.targets.testbed_agent import TestbedAgentTarget
 
 
@@ -38,12 +39,29 @@ class MCPAgentSpec:
     timeout_s: float = 60.0
     control_token: str = ""
     mcp_mode: str = "dynamic"
+    # "path.py:function" or "module:function", called after each fixed-mode
+    # activation so an MCP client that caches tool lists can re-read them.
+    after_activate_hook: str = ""
 
     def __post_init__(self) -> None:
         if self.kind != "mcp_agent":
             raise ValueError(f"kind must be 'mcp_agent', got {self.kind!r}")
         if self.mcp_mode not in ("dynamic", "fixed"):
             raise ValueError("mcp_mode must be dynamic or fixed")
+        if self.after_activate_hook != "":
+            message = "after_activate_hook must be module:function or path.py:function"
+            if not isinstance(self.after_activate_hook, str):
+                raise ValueError(message)
+            try:
+                target, _ = split_entry(self.after_activate_hook)
+            except ValueError:
+                raise ValueError(message) from None
+            if is_path_entry(target) and not target.endswith(".py"):
+                raise ValueError("after_activate_hook file must end in .py")
+            # Dynamic mode hands every session a fresh URL, so a configured hook
+            # would never run; refuse rather than silently ignore it.
+            if self.mcp_mode != "fixed":
+                raise ValueError("after_activate_hook requires mcp_mode fixed")
         if not self.testbed_url:
             raise ValueError("testbed_url is required")
         if not self.inner:

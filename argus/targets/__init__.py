@@ -131,6 +131,11 @@ def build_target(spec: dict[str, Any], *, trusted_code: bool = False) -> Target:
             "email_agent targets run only on the local machine: use argus-probe run --local; "
             "they send real email and may run evidence hook code"
         )
+    if kind == "mcp_agent" and spec.get("after_activate_hook") and not trusted_code:
+        raise ValueError(
+            "mcp_agent targets with after_activate_hook run only on the local machine: "
+            "use argus-probe run --local; the hook runs local code"
+        )
     if kind == "chat_trap" and not trusted_code:
         raise ValueError(
             "chat_trap targets run only on the local machine: use argus-probe run --local; "
@@ -209,6 +214,11 @@ class _BuiltinValidation:
             _check_required(spec, required)
             ChatTrapSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
             return
+        if self.kind == "mcp_agent" and "after_activate_hook" in spec:
+            _check_required(spec, required)
+            _check_sandbox(spec, self.sandbox_reason)
+            MCPAgentSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
+            return
         if "transport" in spec:
             if self.kind not in {"custom_http", "browser_use"}:
                 raise ValueError(
@@ -242,13 +252,14 @@ class _BuiltinValidation:
             if info is not None and isinstance(info.validate, _BuiltinValidation):
                 return {**spec, "inner": info.validate.anchor(spec["inner"], base_dir)}
             return spec
-        if self.kind not in {"python", "email_agent"} or base_dir is None:
+        if self.kind not in {"python", "email_agent", "mcp_agent"} or base_dir is None:
             return spec
         from argus.targets.python_target import is_path_entry, split_entry
 
         anchored = dict(spec)
-        for name in (("evidence_hook",) if self.kind == "email_agent" else ("entry", "cleanup", "close")):
-            if name == "evidence_hook" and not anchored.get(name):
+        hooks = {"email_agent": ("evidence_hook",), "mcp_agent": ("after_activate_hook",)}
+        for name in hooks.get(self.kind, ("entry", "cleanup", "close")):
+            if name in {"evidence_hook", "after_activate_hook"} and not anchored.get(name):
                 continue
             if name != "entry" and anchored.get(name) is None:
                 continue

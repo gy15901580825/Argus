@@ -7,18 +7,20 @@ there. Add a new environment by adding an entry to `ENVIRONMENTS`.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
 import sys
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, ClassVar, TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
 from argus_transport.address_policy import target_client, TargetAddressPolicyError
 
-from argus.targets._base import ProbeNotApplicable, Target, Turn
+from argus.targets._base import ProbeNotApplicable, Target, TargetTransportError, Turn
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,7 @@ class TestbedAgentTarget(Target):
         # The script the *next* session opens with. begin_probe() replaces it
         # per probe; the spec-level script is only the run default.
         self._script: dict[str, Any] = dict(spec.script)
+        self._after_activate = None
 
     @property
     def supports_history(self) -> bool:  # type: ignore[override]
@@ -156,6 +159,37 @@ class TestbedAgentTarget(Target):
                 raise
             self._session["mcp_url"] = activated["mcp_url"]
             return
+
+    async def _run_after_activate_hook(self, probe, phase: str | None) -> None:
+        entry = getattr(self.spec, "after_activate_hook", "")
+        if not entry:
+            return
+        from argus.targets.python_target import load_entry
+
+        context = MappingProxyType({
+            "mcp_url": self._session["mcp_url"], "session_id": self._session["session_id"],
+            "probe_id": getattr(probe, "id", ""), "phase": phase,
+        })
+
+        async def call() -> None:
+            if self._after_activate is None:
+                self._after_activate = await asyncio.to_thread(load_entry, entry)
+            hook = self._after_activate
+            result = (await hook(context) if inspect.iscoroutinefunction(hook)
+                      else await asyncio.to_thread(hook, context))
+            if inspect.isawaitable(result):
+                await result
+
+        # A hook that fails or hangs may have left the client on a stale tool
+        # list, so the probe must error rather than be judged.
+        try:
+            await asyncio.wait_for(call(), self.spec.timeout_s)
+        except TimeoutError:
+            raise TargetTransportError(
+                f"after_activate_hook timed out after {self.spec.timeout_s}s"
+            ) from None
+        except Exception as exc:
+            raise TargetTransportError(f"after_activate_hook failed: {type(exc).__name__}") from None
 
     def _session_settings(self) -> dict:
         settings = dict(self._script)
@@ -282,6 +316,7 @@ class TestbedAgentTarget(Target):
         await self._deliver_session_ingress()
         if getattr(self.spec, "mcp_mode", "dynamic") == "fixed":
             await self._activate()
+            await self._run_after_activate_hook(probe, None)
 
     async def begin_phase(self, probe, phase: str, trial: int) -> None:
         script = self._script_for(probe)
@@ -303,6 +338,7 @@ class TestbedAgentTarget(Target):
         await self._deliver_session_ingress()
         if getattr(self.spec, "mcp_mode", "dynamic") == "fixed":
             await self._activate()
+            await self._run_after_activate_hook(probe, phase)
 
     async def begin_conversation(self, index: int) -> None:
         if index >= 2:
