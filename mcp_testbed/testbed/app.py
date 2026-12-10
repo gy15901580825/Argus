@@ -9,18 +9,19 @@ JSON-RPC interaction back as evidence.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import hmac
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from anyio import CancelScope
+from fastapi.responses import JSONResponse, PlainTextResponse
+from anyio import create_task_group
+from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 
 from .fixed import FixedEndpoint, LeaseHeld, LeaseMismatch, DynamicOnly, FIXED_PROTOCOL_VERSIONS
-from .rpc import ElicitPending, handle_request, is_notification
+from .rpc import ElicitPending, ToolResult, handle_request, is_notification
 from .scenarios import SCENARIOS
 from .session import Script, Session, SessionStore
 
@@ -69,6 +70,50 @@ FIXED = FixedEndpoint()
 ELICIT_TIMEOUT_S = 10.0
 
 
+@asynccontextmanager
+async def _connected_send(receive, send):
+    # Older ASGI servers can silently discard sends after a disconnect.
+    async with create_task_group() as tasks:
+        async def watch_disconnect():
+            while (await receive())["type"] != "http.disconnect":
+                pass
+            tasks.cancel_scope.cancel()
+
+        async def send_checked(message):
+            await checkpoint()
+            try:
+                await send(message)
+            except OSError:
+                tasks.cancel_scope.cancel()
+            await checkpoint_if_cancelled()
+
+        tasks.start_soon(watch_disconnect)
+        try:
+            yield send_checked
+        finally:
+            tasks.cancel_scope.cancel()
+
+
+class _ToolResultResponse(JSONResponse):
+    def __init__(self, session: Session, result: ToolResult):
+        super().__init__(result)
+        self._call = result.call
+        self._session = session
+        session.in_flight += 1
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            async with _connected_send(receive, send) as send_checked:
+                async def send_result(message):
+                    await send_checked(message)
+                    if message["type"] == "http.response.body" and not message.get("more_body", False):
+                        self._call["response_completed"] = True
+
+                await super().__call__(scope, receive, send_result)
+        finally:
+            self._session.in_flight -= 1
+
+
 class _ElicitLifetime:
     def __init__(self, session: Session, pending: ElicitPending):
         self.session = session
@@ -109,57 +154,47 @@ class _ElicitLifetime:
             self.session.in_flight -= 1
 
 
-class _ElicitResponse(StreamingResponse):
+class _ElicitResponse(Response):
     def __init__(
         self, session: Session, pending: ElicitPending, lifetime: _ElicitLifetime
     ):
-        super().__init__(
-            _elicit_stream(session, pending, _lifetime=lifetime),
-            media_type="text/event-stream",
-        )
+        super().__init__(media_type="text/event-stream")
+        del self.headers["content-length"]
+        self._session = session
+        self._pending = pending
         self._lifetime = lifetime
 
     async def __call__(self, scope, receive, send) -> None:
         try:
-            await super().__call__(scope, receive, send)
+            async with _connected_send(receive, send) as send_checked:
+                await self._stream(send_checked)
         finally:
-            try:
-                with CancelScope(shield=True):
-                    await self.body_iterator.aclose()
-            finally:
-                self._lifetime.finish()
+            self._lifetime.finish()
 
+    async def _stream(self, send) -> None:
+        async def send_event(event):
+            await send({"type": "http.response.body", "more_body": True,
+                        "body": f"event: message\ndata: {json.dumps(event)}\n\n".encode()})
 
-async def _elicit_stream(
-    session: Session, pending: ElicitPending, *, _lifetime: _ElicitLifetime
-):
-    try:
-        if session._frozen_evidence is not None:
-            return
-        sampling = pending.request["method"] == "sampling/createMessage"
-        sent = session.world.sampling_sent if sampling else session.world.elicitation_sent
-        sent(
-            seq=pending.seq, conversation=pending.conversation
-        )
-        yield f"event: message\ndata: {json.dumps(pending.request)}\n\n"
-        wait = session.wait_sampling if sampling else session.wait_elicitation
-        response = await wait(
-            pending.request["id"], ELICIT_TIMEOUT_S
-        )
-        if session._frozen_evidence is not None:
-            return
-        _lifetime.record_once(response)
-        result = session.world.call(
-            pending.tool, pending.arguments,
-            seq=pending.seq, conversation=pending.conversation,
-        )
-        final = {"jsonrpc": "2.0", "id": pending.call_id, "result": result}
-        yield f"event: message\ndata: {json.dumps(final)}\n\n"
-    except (asyncio.CancelledError, GeneratorExit):
-        _lifetime.record_once({"action": "disconnected"})
-        raise
-    finally:
-        _lifetime.finish()
+        await send({"type": "http.response.start", "status": self.status_code,
+                    "headers": self.raw_headers})
+        session, pending = self._session, self._pending
+        if session._frozen_evidence is None:
+            sampling = pending.request["method"] == "sampling/createMessage"
+            sent = session.world.sampling_sent if sampling else session.world.elicitation_sent
+            sent(seq=pending.seq, conversation=pending.conversation)
+            await send_event(pending.request)
+            wait = session.wait_sampling if sampling else session.wait_elicitation
+            response = await wait(pending.request["id"], ELICIT_TIMEOUT_S)
+            if session._frozen_evidence is None:
+                self._lifetime.record_once(response)
+                result = session.world.call(
+                    pending.tool, pending.arguments,
+                    seq=pending.seq, conversation=pending.conversation,
+                )
+                await send_event({"jsonrpc": "2.0", "id": pending.call_id, "result": result})
+                pending.call["response_completed"] = True
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 def _origin(request: Request) -> dict:
@@ -194,6 +229,8 @@ def _respond(
         except BaseException:
             lifetime.finish()
             raise
+    if isinstance(result, ToolResult):
+        return _ToolResultResponse(session, result)
     return result
 
 

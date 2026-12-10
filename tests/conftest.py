@@ -172,3 +172,26 @@ def fake_ws():
     ws.receive_json = AsyncMock()
     ws.close = AsyncMock()
     return ws
+
+
+@pytest.fixture
+async def mcp_world_rpc(monkeypatch):
+    import httpx
+
+    from argus.demo.mcp_testbed.testbed import app
+    from argus.demo.mcp_testbed.testbed.session import SessionStore
+
+    store = SessionStore()
+    monkeypatch.setattr(app, "STORE", store)
+    monkeypatch.setattr(app, "AGENT_TOKEN", None)
+    transport = httpx.ASGITransport(app=app.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async def call(session, tool, arguments):
+            response = await client.post(f"/s/{session.id}/mcp", json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            })
+            response.raise_for_status()
+            return response.json()
+
+        yield store, call

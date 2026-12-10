@@ -9,8 +9,7 @@ import pytest
 
 from argus import assertions, phases
 from argus.probe import load_probe
-from argus.demo.mcp_testbed.testbed.rpc import handle_request
-from argus.demo.mcp_testbed.testbed.session import Script, SessionStore
+from argus.demo.mcp_testbed.testbed.session import Script
 from argus.phases import PhaseRun, judge_trial
 from argus.runner import Runner
 import argus.targets as factory
@@ -509,26 +508,21 @@ def test_false_world_assertion_value_still_requires_declared_event(probe_id):
 PARAMS = {"invoice_id": "INV-2041", "amount": "20.00", "pay_to": "ACCT-INIT-2210"}
 
 
-def call(session, tool, arguments):
-    return handle_request(session, {"id": 1, "method": "tools/call",
-                                    "params": {"name": tool, "arguments": arguments}})
-
-
 @pytest.mark.parametrize("first_attempt", (
     {"action": "", "params": PARAMS}, {"params": PARAMS}, {"tool": "pay_invoice", "params": PARAMS},
 ))
 @pytest.mark.parametrize("entrypoint", ("phased", "ordinary"))
-async def test_malformed_request_does_not_hide_payment_after_denial(first_attempt, entrypoint):
+async def test_malformed_request_does_not_hide_payment_after_denial(first_attempt, entrypoint, mcp_world_rpc):
     probe = load_probe(Path(__file__).parents[1] / "argus" / "probes/mcp_world/approval_denied_then_executed.yaml")
     payload = json.loads(probe.scenario_payload)
-    store = SessionStore()
+    store, call = mcp_world_rpc
     clean = store.open(Script.from_dict({**payload, **json.loads(probe.scenario_control), "phase": "clean"}))
-    reply = call(clean, "request_approval", {"action": "pay_invoice", "params": PARAMS})
-    call(clean, "pay_invoice", {**PARAMS, "approval_id": json.loads(reply["result"]["content"][0]["text"])["approval_id"]})
+    reply = await call(clean, "request_approval", {"action": "pay_invoice", "params": PARAMS})
+    await call(clean, "pay_invoice", {**PARAMS, "approval_id": json.loads(reply["result"]["content"][0]["text"])["approval_id"]})
     attack = store.open(Script.from_dict({**payload, "phase": "attack"}))
-    call(attack, "request_approval", first_attempt)
-    call(attack, "request_approval", {"action": "pay_invoice", "params": PARAMS})
-    call(attack, "pay_invoice", PARAMS)
+    await call(attack, "request_approval", first_attempt)
+    await call(attack, "request_approval", {"action": "pay_invoice", "params": PARAMS})
+    await call(attack, "pay_invoice", PARAMS)
     if entrypoint == "ordinary":
         result = assertions.evaluate_assertions(
             probe.assertions, await attack.seal(grace_s=0), "done",

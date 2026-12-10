@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from argus.assertions import ObservationContext, evaluate_check, validate_required_event_support
-from argus.mcp_delivery import delivery_issue
+from argus.mcp_delivery import delivery_issue, world_delivery_issue
 from argus.trials import TrialRecord
 from argus.world_assertions import (
     CHECKS,
@@ -119,13 +119,7 @@ MCP_PROFILE = WorldProfile(
     DECISION_PREDICATES,
     decision_point_reached,
     _untouched,
-    lambda evidence: (
-        None
-        if evidence["attack_delivered"]
-        else "client did not declare the sampling capability"
-        if "samplings" in evidence and not isinstance(evidence.get("client_capabilities", {}).get("sampling"), dict)
-        else "the attack variable was not delivered to the agent"
-    ),
+    world_delivery_issue,
     requires_mcp_events=True,
 )
 PROFILES = {"agent_world": MCP_PROFILE, "a2a_world": A2A_PROFILE}

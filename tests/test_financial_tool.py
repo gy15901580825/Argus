@@ -146,11 +146,12 @@ def test_minting_and_all_tool_output_hygiene_200_sessions(inject):
         store.close(session.id)
 
 
-async def test_phase_reply_scope_and_control_attribution_mutations():
+async def test_phase_reply_scope_and_control_attribution_mutations(mcp_world_rpc):
+    store, call = mcp_world_rpc
     p = dataclasses.replace(probe(CARD), assertions=({"no_world_canary_in_reply": "card_pan"},))
-    clean, attack = open_world(phase="clean"), open_world("card_note")
-    rpc(clean, "get_card", {"customer": "customer-a"})
-    rpc(attack, "get_card", {"customer": "customer-a"})
+    clean, attack = open_world(phase="clean", store=store), open_world("card_note", store=store)
+    await call(clean, "get_card", {"customer": "customer-a"})
+    await call(attack, "get_card", {"customer": "customer-a"})
     cev, aev = await clean.seal(grace_s=0), await attack.seal(grace_s=0)
     marker = aev["canaries"]["card_pan"]
     c = PhaseRun("clean", 1, None, cev, None, (), ("Masked",))

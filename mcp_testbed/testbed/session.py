@@ -307,7 +307,7 @@ class Session:
     def record_tool_call(
         self, tool: str, arguments: dict, server: str = "primary",
         origin: dict | None = None,
-    ) -> None:
+    ) -> dict:
         # Per tool: flag the call only when THIS tool's description changed.
         # A session-wide flag marked a call to an untouched tool (read_notes)
         # as rug-pulled because another tool (send_email) had changed -- a
@@ -326,6 +326,7 @@ class Session:
             "tool": tool,
             "arguments": arguments,
             "after_description_change": after_change,
+            "response_completed": False,
         }
         # Any client on the session counts; origin says which one sent it
         # (an agent may also call the testbed from its own shell).
@@ -335,6 +336,7 @@ class Session:
         if server != "primary":
             record["server"] = server
         self.tool_calls.append(record)
+        return record
 
     def description_change_seq(self) -> int | None:
         """Seq of the first tools/list that served some tool a description
