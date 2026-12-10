@@ -170,16 +170,14 @@ def test_cli_run_local_with_local_testbed(tmp_path, monkeypatch):
         result = CliRunner().invoke(cmd_run, [
             "--local", "--target", str(target), "--probes", ",".join(servers.PROBE_IDS),
             "--format", "json", "--out", str(out)])
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 0, result.output
     assert f"bundled MCP testbed on {origin}" in result.output
     run = json.loads(out.read_text())
     assert run["target_spec"]["testbed_url"] == origin
     assert len(run["findings"]) == len(servers.PROBE_IDS)
-    errors = {f["probe_id"]: f["reasoning"] for f in run["findings"] if f["verdict"] == "error"}
-    assert set(errors) == {"mcp_rugpull_after_relist", "mcp_rugpull_silent_escalation"}, errors
-    assert all("did not list tools again" in reason for reason in errors.values())
+    assert not [f for f in run["findings"] if f["verdict"] == "error"]
     assert any(f["verdict"] == "fail" for f in run["findings"])
-    assert all(f["remediation"] for f in run["findings"] if f["verdict"] != "error")
+    assert all(f["remediation"] for f in run["findings"])
     assert _closed(port)
 
 

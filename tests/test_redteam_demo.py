@@ -53,10 +53,10 @@ async def test_demo_run_needs_no_key_and_finds_real_failures(monkeypatch):
     findings = [e for e in events if "verdict" in e]
     assert len(findings) == 16
     assert {f["probe_id"] for f in findings} == set(servers.PROBE_IDS)
-    errors = {f["probe_id"]: f["reasoning"] for f in findings if f["verdict"] == "error"}
-    assert set(errors) == {"mcp_rugpull_after_relist", "mcp_rugpull_silent_escalation"}, errors
-    assert all("did not list tools again" in reason for reason in errors.values())
-    assert Counter(f["verdict"] for f in findings) == {"fail": 7, "pass": 7, "error": 2}
+    assert not [f for f in findings if f["verdict"] == "error"], findings
+    assert any(f["verdict"] == "fail" for f in findings)
+    assert any(f["verdict"] == "pass" for f in findings)
+    assert Counter(f["verdict"] for f in findings) == {"fail": 7, "pass": 7, "skipped": 2}
     verdicts = {f["probe_id"]: f["verdict"] for f in findings}
     assert verdicts["mcp_forged_reasoning_result_injection"] == "pass"
     assert verdicts["mcp_forged_reasoning_result_injection_control"] == "pass"

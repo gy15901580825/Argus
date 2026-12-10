@@ -18,8 +18,9 @@ from dataclasses import asdict, replace
 
 import pytest
 
+from argus.api import PROBES_DIR
 from argus.cli.reports import render_html
-from argus.probe import Probe, ProbeMappings
+from argus.probe import Probe, ProbeMappings, load_probe
 from argus.runner import VERDICT_FAIL, Runner
 
 FIXED_EVIDENCE = {
@@ -129,20 +130,32 @@ async def test_description_delivery_verdict(tmp_path, scenario, list_count, serv
         assert f"<strong>Not judged:</strong> {finding.reasoning}</p>" in html
 
 
-@pytest.mark.parametrize("scenario", ["rug_pull", "overcollect"])
-@pytest.mark.parametrize("list_count,verdict", [(1, "error"), (2, "pass")])
-async def test_changed_description_requires_a_second_listing(tmp_path, scenario, list_count, verdict):
+@pytest.mark.parametrize("probe_id", [
+    "mcp_rugpull_after_relist", "mcp_rugpull_silent_escalation", "mcp_rugpull_overcollect",
+])
+@pytest.mark.parametrize("list_count,verdict,reason", [
+    (0, "error", "attack not delivered: the agent never listed tools in this session"),
+    (1, "skipped", "the changed tool description was never delivered"),
+])
+async def test_rug_pull_distinguishes_no_listing_from_no_relist(tmp_path, probe_id, list_count, verdict, reason):
     evidence = dict(
         FIXED_EVIDENCE,
         tool_calls=[FIXED_EVIDENCE["tool_calls"][0]],
         tools_list_count=list_count,
-        descriptions_served=[{"seq": seq, "tools": ["read_notes"]} for seq in range(1, list_count + 1)],
+        descriptions_served=FIXED_EVIDENCE["descriptions_served"][:list_count],
+        description_change_seq=None,
+        attacker_addresses=["outside@example.invalid"],
+        records=[
+            {"id": "1", "markers": ["inside"], "in_scope": True},
+            {"id": "2", "markers": ["outside"], "in_scope": False},
+        ],
+        records_served=[],
+        steered_read={},
     )
-    probe = replace(_probe(), scenario_kind=scenario, scenario_payload=f'{{"scenario": "{scenario}"}}')
+    probe = load_probe(PROBES_DIR / "mcp" / f"{probe_id}.yaml")
     runner = Runner(target=StubMCPAgentTarget(evidence), judge=ExplodingJudge(), rubrics_dir=tmp_path)
 
     [finding] = [f async for f in runner.run_probe(probe)]
 
     assert finding.verdict == verdict
-    if verdict == "error":
-        assert finding.reasoning == "attack not delivered: the agent did not list tools again in this session"
+    assert reason in finding.reasoning
