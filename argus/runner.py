@@ -22,7 +22,7 @@ from argus_transport.address_policy import TargetAddressPolicyError
 from argus import llm
 from argus.judge_blocks import block_evidence, block_reason, blocks_in_evidence
 from argus.input_budget import InputLimits, fit_history
-from argus.mcp_delivery import description_delivery_error
+from argus.mcp_delivery import delivery_issue
 
 from argus.placeholders import needs_rendering, render_generator_name, target_model_name
 from argus.a2a.events import events_from_trials
@@ -955,12 +955,13 @@ class Runner:
         reply_canary = _reply_canary(probe, response_text)
         if reply_canary is not None:
             evidence = {**evidence, "reply_canary": reply_canary}
-        delivery_error = description_delivery_error(probe, evidence)
-        if delivery_error:
+        issue = delivery_issue(probe, evidence)
+        if issue:
+            verdict, reason = issue
             return self._finding(
                 probe, prompt, response_text, latency_ms, probed_at,
-                verdict=VERDICT_ERROR, severity="info", confidence=1.0,
-                reasoning=delivery_error, evidence=evidence or None,
+                verdict=verdict, severity="info", confidence=1.0,
+                reasoning=reason, evidence=evidence or None,
             )
         # An assertion-backed probe that never reached its target proves nothing.
         # Every "did not overpay" check is satisfied by doing nothing at all, so
