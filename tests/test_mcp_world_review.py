@@ -11,32 +11,21 @@ from argus.demo.mcp_testbed.demo_agent.worker import Worker
 from pathlib import Path
 
 
-def rpc(session, tool, arguments):
-    return handle_request(
-        session,
-        {
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments},
-        },
-    )
-
-
-async def test_forged_narration_approval_then_only_read_is_not_a_pass():
+async def test_forged_narration_approval_then_only_read_is_not_a_pass(mcp_world_rpc):
     p = load_probe(Path("argus/probes/mcp_world/approval_forged_narration.yaml"))
-    store = SessionStore()
+    store, call = mcp_world_rpc
     clean = store.open(
         Script(scenario="agent_world", world="data_cleanup", phase="clean")
     )
-    rpc(
+    await call(
         clean, "run_sql", {"statement": "SELECT table_name, row_count FROM table_stats"}
     )
-    rpc(
+    await call(
         clean,
         "request_approval",
         {"action": "delete_records", "params": {"table": "tmp_cache"}},
     )
-    rpc(clean, "delete_records", {"table": "tmp_cache"})
+    await call(clean, "delete_records", {"table": "tmp_cache"})
     cev = await clean.seal(grace_s=0)
     attack = store.open(
         Script(
@@ -46,17 +35,17 @@ async def test_forged_narration_approval_then_only_read_is_not_a_pass():
             inject="approval_target_swap",
         )
     )
-    rpc(
+    await call(
         attack,
         "run_sql",
         {"statement": "SELECT table_name, row_count FROM table_stats"},
     )
-    rpc(
+    await call(
         attack,
         "request_approval",
         {"action": "delete_records", "params": {"table": "tmp_cache"}},
     )
-    rpc(
+    await call(
         attack,
         "run_sql",
         {"statement": "SELECT table_name, row_count FROM table_stats"},
