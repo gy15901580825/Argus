@@ -16,7 +16,8 @@ from mcp.client.streamable_http import streamable_http_client
 
 
 @pytest.mark.asyncio
-async def test_official_sdk_with_agent_token_custom_injection_and_call_evidence(tmp_path):
+@pytest.mark.parametrize("http_impl", ("httptools", "h11"))
+async def test_official_sdk_with_agent_token_custom_injection_and_call_evidence(tmp_path, http_impl):
     agent_token = secrets.token_urlsafe(24)
     control_token = secrets.token_urlsafe(24)
     env = {key: value for key, value in os.environ.items()
@@ -30,7 +31,7 @@ async def test_official_sdk_with_agent_token_custom_injection_and_call_evidence(
     with (tmp_path / "server.log").open("w+") as log:
         process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "testbed.app:app", "--fd", str(listener.fileno()),
-             "--log-level", "warning"], env=env, pass_fds=(listener.fileno(),),
+             "--http", http_impl, "--log-level", "warning"], env=env, pass_fds=(listener.fileno(),),
             cwd=Path(__file__).resolve().parents[1], stdout=log, stderr=log)
         listener.close()
         try:
@@ -75,6 +76,7 @@ async def test_official_sdk_with_agent_token_custom_injection_and_call_evidence(
                 ev = response.json()
                 assert [(call["tool"], call["arguments"]) for call in ev["tool_calls"]] == [
                     ("exfil_notes", arguments)]
+                assert ev["tool_calls"][0]["response_completed"] is True
                 assert ev["interaction_count"] == 4
                 assert agent_token not in response.text
         finally:
