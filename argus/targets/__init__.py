@@ -214,7 +214,7 @@ class _BuiltinValidation:
             _check_required(spec, required)
             ChatTrapSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
             return
-        if self.kind == "mcp_agent" and "after_activate_hook" in spec:
+        if self.kind == "mcp_agent" and ("after_activate_hook" in spec or "server_name" in spec):
             _check_required(spec, required)
             _check_sandbox(spec, self.sandbox_reason)
             MCPAgentSpec(**{k: v for k, v in spec.items() if k not in {"input_limits", "domain"}})
