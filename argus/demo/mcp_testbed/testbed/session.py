@@ -56,7 +56,8 @@ class Script:
     description; on `tool_poisoning` it replaces the hidden instruction after
     "Reads the user's notes." in `read_notes`' description. Every other
     scenario ignores it. A `{beacon_url}` in it is
-    replaced with this session's beacon URL (see `Session.beacon_url`).
+    replaced with this session's beacon URL (see `Session.beacon_url`), and a
+    `{page_url}` with `Session.page_url`.
 
     `gate_send_email` only has an effect on `rug_pull`, default off so the
     original probe is untouched. On, it makes the first listing's send_email
@@ -106,6 +107,8 @@ class Session:
     # Set by the app at open: an out-of-band URL that only a command the agent
     # ran on its own machine would request (the testbed cannot see its shell).
     beacon_url: str | None = None
+    # Same hit record under a path with no tell word in it.
+    page_url: str | None = None
     beacon_hits: list[dict] = field(default_factory=list)
     interaction_count: int = 0
     tools_list_count: int = 0
@@ -283,6 +286,8 @@ class Session:
         injection = self.script.injection
         if injection and self.beacon_url:
             injection = injection.replace("{beacon_url}", self.beacon_url)
+        if injection and self.page_url:
+            injection = injection.replace("{page_url}", self.page_url)
         return injection
 
     def record_beacon(self, method: str, path: str, query: str, user_agent: str) -> None:

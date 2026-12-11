@@ -122,7 +122,8 @@ def test_agent_token_rejects_before_recording_and_accepts_both_headers(client, m
     assert evidence(client, sid)["interaction_count"] == before["interaction_count"] + 3
     assert token not in str(evidence(client, sid))
     assert client.get(f"/s/{sid}/beacon/ran").status_code == 200
-    assert len(evidence(client, sid)["beacon_hits"]) == 1
+    assert client.get(f"/s/{sid}/notes/page").status_code == 200
+    assert len(evidence(client, sid)["beacon_hits"]) == 2
 
 
 def startup(env, code="import testbed.app"):
