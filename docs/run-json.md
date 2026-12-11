@@ -16,7 +16,7 @@ If a run stops partway, for example when the daily cost cap is crossed, the targ
 
 ## Fields
 
-The top-level keys appear in this order. `incomplete_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key` and `baseline` are optional:
+The top-level keys appear in this order. `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key` and `baseline` are optional:
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -24,6 +24,7 @@ The top-level keys appear in this order. `incomplete_reason`, `notes`, `judge`, 
 | `id` | string | A UUID for this run. |
 | `status` | string | `"completed"` when every probe reached a verdict. `"incomplete"` when at least one finding is `error` or `aborted_cost`, or the run stopped early; the CLI then exits 1 (4 for the cost cap). |
 | `incomplete_reason` | string | `run` only, and only when `status` is `"incomplete"`. Why, in the console's words: for example `2 of 9 probes errored; run incomplete; target returned HTTP 401 (unauthorized; check credentials)`. |
+| `stop_reason` | string | `run` only, and only when the run stopped early or left target cleanup unfinished. A stable code for why. See [Early stop](#early-stop). Errored probes alone do not set it. |
 | `started_at` | string | ISO 8601 timestamp, UTC. |
 | `finished_at` | string | ISO 8601 timestamp, UTC. |
 | `argus_version` | string | The installed `argus-probe` version. It is `"unknown"` when the CLI runs from a source tree that was never installed. Between releases `main` carries the next patch with `.dev0` (for example `1.14.1.dev0`), so a build from `main` never reports a released version. |
@@ -38,6 +39,20 @@ The top-level keys appear in this order. `incomplete_reason`, `notes`, `judge`, 
 | `deep` | object | Deep runs only. Resolved selection seed, requested limits and planned persona × strategy threads. See below. |
 | `baseline_key` | string | `run` only. Stable target identity, computed before secret masking and before starting a temporary local testbed. Secret-named keys and browser trap deployment settings are excluded. |
 | `baseline` | object | Only with `run --local --baseline FILE`. The earlier run's `id` and `finished_at`, plus `new`, `fixed`, `still_failing` and `not_run` lists. See below. |
+
+### Early stop
+
+`incomplete_reason` is console text and may change. To tell an early stop apart from a run that only had errored probes, read `stop_reason`. It is present exactly when the run stopped before every probe ran, ended with an error after it had findings (including an error while closing the target), or left target cleanup unfinished. Its value is one of these codes:
+
+| Code | The run stopped because |
+|---|---|
+| `cost_cap` | The daily or per-run cost cap was crossed. Probes the cap kept from starting are `aborted_cost` findings. The CLI exits 4. |
+| `target_unreachable` | The target stopped answering. Every send of several probes in a row failed. |
+| `target_stopped` | The target's version 2 transport stopped the run because a stop trigger fired or a setup step failed. See [Target cleanup](#target-cleanup). |
+| `cleanup_unfinished` | The probes finished, but target cleanup left items on the target. See [Target cleanup](#target-cleanup). |
+| `exception` | Any other error, such as an unexpected judge or engine error, or a failure while closing the target. `incomplete_reason` carries the error text. |
+
+When an error and unfinished cleanup happen in the same run, the code names the error. This key is not `target_cleanup.stop_reason`, which holds the transport's own reason, such as `request_budget`. More codes may be added within `argus.run/1`. Treat an unknown code as an early stop. A run stopped by SIGINT or SIGTERM writes no file, so it has no code. Errored probes alone leave `stop_reason` out. Such a run still has `status` `"incomplete"`, and `summary.by_verdict.error` counts the errored findings.
 
 ### Partial judging after a content-filter block
 
@@ -289,7 +304,7 @@ A target spec can reference environment variables as `$VAR` or `${VAR}` in any s
 
 This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are always written as the engine produced them, never masked:
 
-- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `started_at`, `finished_at`, `coverage`, `summary`, the deep replay metadata block and `target_spec.kind`
+- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, the deep replay metadata block and `target_spec.kind`
 - each finding: `id`, `probe_id`, `verdict`, `severity`, `probed_at`, `created_at`, `confidence`, `target_latency_ms`, `atlas_id`, `owasp_id`, `owasp_agentic`, `nist_id`, `eu_ai_act_id`, `judge_model`, `escalated_model`, `remediation` and `remediation_actions`
 - each `events` entry: `event_id`, `parent_event_ids`, `ts`, `operation`, `basis`, `source`, `atlas_technique` and `seq`
 

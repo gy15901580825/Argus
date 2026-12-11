@@ -99,6 +99,7 @@ def render_json(run: dict, secret_values: Iterable[str] = (), include_notes: boo
         "status": plain.get("status"),
         # Optional keys (format version 1 only grows): present only when they say something.
         **({"incomplete_reason": plain["incomplete_reason"]} if plain.get("incomplete_reason") else {}),
+        **({"stop_reason": plain["stop_reason"]} if plain.get("stop_reason") else {}),
         "started_at": plain.get("started_at"),
         "finished_at": plain.get("finished_at"),
         "argus_version": _argus_version(),

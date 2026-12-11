@@ -5,7 +5,7 @@ from functools import lru_cache
 BROWSER_COUNT_FIELDS = ("interaction_count", "page_loads")
 BROWSER_REQUEST_FIELDS = ("method", "path", "query", "body")
 
-RUN_VALUE_FIELDS = ("id", "status", "started_at", "finished_at", "coverage", "baseline_key", "baseline")
+RUN_VALUE_FIELDS = ("id", "status", "stop_reason", "started_at", "finished_at", "coverage", "baseline_key", "baseline")
 
 # These frame, run-record and browser-evidence dictionaries have no model schema.
 _RECORD_KEYS = frozenset("""
