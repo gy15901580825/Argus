@@ -40,6 +40,9 @@ class TargetCleanupIncomplete(Exception):
     pass
 
 
+_LOCAL_ERROR_STOP_CODES = {"cost": "cost_cap", "unreachable": "target_unreachable"}
+
+
 def cleanup_lines(report: dict) -> list[str]:
     lines = []
     if not report["complete"]:
@@ -291,6 +294,7 @@ def _run_and_render(
 
     stopped_by: Exception | None = None
     stop_reason: str | None = None
+    stop_code: str | None = None
     stopped = None
     try:
         stopped = asyncio.run(_with_signals())
@@ -301,10 +305,13 @@ def _run_and_render(
         stopped_by = e
         if isinstance(e, LocalRunError):
             stop_reason = str(e)
+            stop_code = _LOCAL_ERROR_STOP_CODES.get(e.code, "exception")
         elif isinstance(e, TargetRunStopped):
             stop_reason = f"target stopped the run: {run_error_detail(e)}"
+            stop_code = "target_stopped"
         else:
             stop_reason = f"{type(e).__name__}: {run_error_detail(e)}" if run_error_detail(e) else type(e).__name__
+            stop_code = "exception"
         if coverage is None:
             # The engine emits coverage only at the end; build it from what did run.
             from argus.api import PROBES_DIR
@@ -318,6 +325,7 @@ def _run_and_render(
     if target_cleanup is not None and not target_cleanup["complete"] and stopped_by is None:
         stop_reason = f"target cleanup incomplete: {len(target_cleanup['open'])} item(s) left on the target"
         stopped_by = TargetCleanupIncomplete(stop_reason)
+        stop_code = "cleanup_unfinished"
 
     incomplete = [line.strip() for line in incomplete_lines(findings, stop_reason)]
     notes = list(incomplete)
@@ -358,6 +366,8 @@ def _run_and_render(
     run["exit_code"] = exit_code
     if incomplete:
         run["incomplete_reason"] = "; ".join(incomplete)
+    if stop_code is not None:
+        run["stop_reason"] = stop_code
     if notes:
         run["notes"] = notes
     if report_format == "json":
