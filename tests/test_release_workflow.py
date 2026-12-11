@@ -164,3 +164,12 @@ def test_argus_probe_publishes_before_google_driver(job):
         assert step["with"]["skip-existing"] is True
         assert "if" not in step
         assert not step.get("continue-on-error", False)
+
+
+def test_maintenance_release_publishes_only_its_versioned_image():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    [push] = [step for step in jobs["publish-image"]["steps"]
+              if step.get("uses", "").startswith("docker/build-push-action@")]
+    # This branch ships a patch to an older line; moving :latest would roll it back below newer releases.
+    assert [line.strip() for line in push["with"]["tags"].splitlines() if line.strip()] == [
+        "ghcr.io/gy15901580825/argus-probe:${{ needs.build.outputs.version }}"]
