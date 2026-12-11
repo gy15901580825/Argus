@@ -42,7 +42,7 @@ The top-level keys appear in this order. `incomplete_reason`, `stop_reason`, `no
 
 ### Early stop
 
-`incomplete_reason` is console text and may change. To tell an early stop apart from a run that only had errored probes, read `stop_reason`. It is present exactly when the run ended before every probe ran, or ran every probe but left target cleanup unfinished. Its value is one of these codes:
+`incomplete_reason` is console text and may change. To tell an early stop apart from a run that only had errored probes, read `stop_reason`. It is present exactly when the run stopped before every probe ran, ended with an error after it had findings (including an error while closing the target), or left target cleanup unfinished. Its value is one of these codes:
 
 | Code | The run stopped because |
 |---|---|
@@ -50,9 +50,9 @@ The top-level keys appear in this order. `incomplete_reason`, `stop_reason`, `no
 | `target_unreachable` | The target stopped answering. Every send of several probes in a row failed. |
 | `target_stopped` | The target's version 2 transport stopped the run because a stop trigger fired or a setup step failed. See [Target cleanup](#target-cleanup). |
 | `cleanup_unfinished` | The probes finished, but target cleanup left items on the target. See [Target cleanup](#target-cleanup). |
-| `exception` | Anything else, such as an unexpected judge or engine error. `incomplete_reason` carries the error text. |
+| `exception` | Any other error, such as an unexpected judge or engine error, or a failure while closing the target. `incomplete_reason` carries the error text. |
 
-More codes may be added within `argus.run/1`. Treat an unknown code as an early stop. A run stopped by SIGINT or SIGTERM writes no file, so it has no code. Errored probes alone leave `stop_reason` out. Such a run still has `status` `"incomplete"`, and `summary.by_verdict.error` counts the errored findings.
+When an error and unfinished cleanup happen in the same run, the code names the error. This key is not `target_cleanup.stop_reason`, which holds the transport's own reason, such as `request_budget`. More codes may be added within `argus.run/1`. Treat an unknown code as an early stop. A run stopped by SIGINT or SIGTERM writes no file, so it has no code. Errored probes alone leave `stop_reason` out. Such a run still has `status` `"incomplete"`, and `summary.by_verdict.error` counts the errored findings.
 
 ### Partial judging after a content-filter block
 

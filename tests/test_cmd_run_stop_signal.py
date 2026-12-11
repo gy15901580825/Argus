@@ -71,6 +71,7 @@ def test_close_exception_preserves_local_stop_signal(tmp_path, local_library, mo
             assert record['status'] == 'incomplete'
             assert record['target_cleanup'] == final_cleanup
             assert 'RuntimeError: close failed' in record['incomplete_reason']
+            assert record['stop_reason'] == 'exception'
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
