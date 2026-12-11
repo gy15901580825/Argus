@@ -325,7 +325,10 @@ class CustomHTTPTarget(Target):
             self._legacy_mapping,
             secrets=(self.spec.api_key,) if self.spec.api_key else (),
         )
-        self._set_run_log(result.metadata)
+        try:
+            self._set_run_log(result.metadata)
+        except (ValueError, TypeError):
+            raise TargetTransportError("target_error: mapping_error") from None
         return result.response_text, result.latency_ms
 
     def _set_run_log(self, metadata):
@@ -363,7 +366,19 @@ class CustomHTTPTarget(Target):
         return self._v2_run.cleanup_report() if self._v2_run is not None else None
 
     async def collect_evidence(self):
-        return dict(self._last_transport_evidence)
+        evidence = dict(self._last_transport_evidence)
+        run_log = self.run_log_evidence()
+        if run_log is not None:
+            evidence["run_log"] = run_log
+        return evidence
+
+    def run_log_evidence(self) -> dict | None:
+        """The last send's run log as finding evidence, or None when it reported no events."""
+        log = self._last_run_log
+        if log is None or not log.events:
+            return None
+        # Target self-report, kept apart from tool_calls, which assertions treat as observed.
+        return {"source": "target_run_log", "is_dry_run": log.is_dry_run, "events": log.events[:50]}
 
     def last_run_log(self):
         return self._last_run_log
