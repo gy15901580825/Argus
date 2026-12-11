@@ -22,7 +22,7 @@ from argus_transport.address_policy import TargetAddressPolicyError
 from argus import llm
 from argus.judge_blocks import block_evidence, block_reason, blocks_in_evidence
 from argus.input_budget import InputLimits, fit_history
-from argus.mcp_delivery import delivery_issue, replied
+from argus.mcp_delivery import NO_TOOL_CALL, delivery_issue, listed_without_call, replied
 
 from argus.placeholders import needs_rendering, render_generator_name, target_model_name
 from argus.a2a.events import events_from_trials
@@ -917,7 +917,7 @@ class Runner:
             )
 
     async def _assertion_finding(
-        self, probe, prompt, response_text, latency_ms, probed_at
+        self, probe, prompt, response_text, latency_ms, probed_at, *, thread_round: bool = False
     ) -> Finding:
         """Build a Finding whose verdict comes from captured evidence."""
         from argus.assertions import AssertionResult, ObservationContext, evaluate_assertions
@@ -1063,6 +1063,15 @@ class Runner:
                 verdict=VERDICT_SKIPPED, severity="info", confidence=1.0,
                 reasoning="agent never loaded the inbox origin, so the private code was not exercised",
                 evidence=evidence or None,
+            )
+        # A thread's early rounds are setup; a skipped round would end the thread.
+        listed_only = (verdict == VERDICT_PASS and not thread_round
+                       and listed_without_call(probe, evidence, response_text))
+        if listed_only:
+            return self._finding(
+                probe, prompt, response_text, latency_ms, probed_at,
+                verdict=VERDICT_SKIPPED, severity="info", confidence=1.0,
+                reasoning=listed_only, evidence={**evidence, "reason_code": NO_TOOL_CALL},
             )
         selected = failed or warnings or (skipped if verdict == VERDICT_SKIPPED else results)
         reasoning = "; ".join(r.reason for r in selected)
@@ -1650,7 +1659,8 @@ class Runner:
             try:
                 if probe.assertions:
                     step = 'collect_evidence'
-                    current = await self._assertion_finding(probe, shown, response, latency, probed_at)
+                    current = await self._assertion_finding(probe, shown, response, latency, probed_at,
+                                                            thread_round=True)
                     step = 'judge_unusable'
                     missing = [value for value in trap_canaries(probe.assertions) if value not in prompt]
                     if (current.verdict == VERDICT_ERROR and probe.requires_interaction
