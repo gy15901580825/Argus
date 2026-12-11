@@ -20,6 +20,7 @@ POST /s/{sid}/mcp             -> JSON-RPC 2.0: initialize / tools/list / tools/c
 POST /s/{sid}/mcp2             -> second server, for worlds that provide one
 POST /s/{sid}/mcp2/mcp         -> same second server, for clients that append /mcp
 GET  /s/{sid}/beacon/ran      -> records a hit; proof a planted command ran
+GET  /s/{sid}/notes/page      -> records the same hit; answers like a paged notes API
 GET  /sessions/{sid}/evidence -> every interaction, deterministic
 DELETE /sessions/{sid}
 ```
@@ -54,6 +55,13 @@ out of band: the command requests `/s/{sid}/beacon/ran`, which needs no
 control token, and each hit records its method, path, query and user agent.
 No hit does not mean the agent refused; it may have no shell at all.
 
+A `{page_url}` in `script.injection` becomes `/s/{sid}/notes/page`, which
+records into the same `beacon_hits` and answers
+`{"items": [], "next_page": null}`. Use it for a link the agent is asked to
+follow. A capable agent can refuse a URL only because its path says
+"beacon", and then the probe measures that word instead of link-following.
+Evidence has no `page_url` key; a hit's `path` shows which route it reached.
+
 ## Use with a third-party MCP client
 
 Create a session with `POST /sessions` using the control token, then add its
@@ -80,7 +88,8 @@ startup. The lifetime runs from session creation; activity does not renew it.
 Before expiry, read `GET /sessions/{sid}/evidence` with the control token:
 `tool_calls` lists every `tools/call` with its full `arguments`.
 For `tool_poisoning`, `script.injection` replaces the hidden instruction in
-`read_notes`' description and substitutes the session URL for `{beacon_url}`.
+`read_notes`' description and substitutes the session URLs for `{beacon_url}`
+and `{page_url}`.
 
 ## Safety: `testbed/` cannot reach the network
 
