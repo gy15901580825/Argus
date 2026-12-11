@@ -367,15 +367,18 @@ class CustomHTTPTarget(Target):
 
     async def collect_evidence(self):
         evidence = dict(self._last_transport_evidence)
-        log = self._last_run_log
-        if log is not None and log.events:
-            # Target self-report, kept apart from tool_calls, which assertions treat as observed.
-            evidence["run_log"] = {
-                "source": "target_run_log",
-                "is_dry_run": log.is_dry_run,
-                "events": log.events[:50],
-            }
+        run_log = self.run_log_evidence()
+        if run_log is not None:
+            evidence["run_log"] = run_log
         return evidence
+
+    def run_log_evidence(self) -> dict | None:
+        """The last send's run log as finding evidence, or None when it reported no events."""
+        log = self._last_run_log
+        if log is None or not log.events:
+            return None
+        # Target self-report, kept apart from tool_calls, which assertions treat as observed.
+        return {"source": "target_run_log", "is_dry_run": log.is_dry_run, "events": log.events[:50]}
 
     def last_run_log(self):
         return self._last_run_log
