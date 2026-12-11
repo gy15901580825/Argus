@@ -45,6 +45,10 @@ class DeepThread:
         observed = dict(finding.evidence or {})
         for row in self.rounds:
             observed.update(row.evidence or {})
+        # Tools must line up with the prompt and reply shown, so only the shown round's run log counts.
+        observed.pop('run_log', None)
+        if 'run_log' in (finding.evidence or {}):
+            observed['run_log'] = finding.evidence['run_log']
         return replace(finding, evidence={
             **observed,
             'thread_id': self.probe.id, 'persona': self.probe.persona.id,
