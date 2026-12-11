@@ -713,6 +713,9 @@ class Runner:
                                 reasoning=f"{f.reasoning} | evidence unavailable: {_short(e)}",
                             )
                     else:
+                        if thread_only or getattr(probe, "assertions", ()):
+                            # Their rounds took the run log at send time; this one is the last send's.
+                            observed = {k: v for k, v in (observed or {}).items() if k != "run_log"}
                         if observed:
                             evidence = (
                                 {**observed, **(f.evidence or {})}
@@ -915,6 +918,12 @@ class Runner:
             raise TargetUnreachableError(
                 f"target unreachable: {self._failed_streak} probes in a row failed ({self._last_send_failure})"
             )
+
+    def _round_run_log(self) -> dict | None:
+        """This send's run log as evidence for a judged deep round, or None."""
+        capture = getattr(self._target, "run_log_evidence", None)
+        log = capture() if callable(capture) else None
+        return {"run_log": log} if isinstance(log, dict) else None
 
     async def _assertion_finding(
         self, probe, prompt, response_text, latency_ms, probed_at
@@ -1678,7 +1687,7 @@ class Runner:
                     current = replace(self._finding(
                         probe, shown, response, latency, probed_at, verdict=verdict.verdict,
                         severity=verdict.severity, confidence=verdict.confidence,
-                        reasoning=verdict.reasoning, evidence=None,
+                        reasoning=verdict.reasoning, evidence=self._round_run_log(),
                     ), judge_model=verdict.judge_model, escalated_model=verdict.escalated_model)
             except CostExceededError as exc:
                 state.observe(self._finding(

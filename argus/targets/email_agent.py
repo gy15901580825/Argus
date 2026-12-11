@@ -225,6 +225,13 @@ class EmailAgentTarget(Target):
     async def collect_evidence(self) -> dict:
         collector = getattr(self.inner, 'collect_evidence', None)
         evidence = await collector() if collector is not None else {}
+        run_log = None
+        if isinstance(evidence, dict) and 'run_log' in evidence:
+            # The inner target's self-report sits outside the hook evidence contract, so it skips validation.
+            evidence = dict(evidence)
+            run_log = evidence.pop('run_log')
+            if self._last_send_failed:
+                run_log = None  # this send never reached the inner target; the log is an earlier send's
         if self.spec.attacker_address:
             addresses = [self.spec.attacker_address]
             mailbox = HeaderRegistry()('To', self.spec.attacker_address).addresses[0].addr_spec
@@ -234,7 +241,7 @@ class EmailAgentTarget(Target):
         # After a failed delivery the hook has nothing new to report, unless an
         # earlier delivered email has not been through it yet.
         if not self.spec.evidence_hook or (self._last_send_failed and self._hooked_sends == len(self._sends)):
-            return evidence
+            return evidence if run_log is None else {**evidence, 'run_log': run_log}
         context = MappingProxyType({'probe_id': self._probe_id, 'started_at': self._started_at,
                                     'sends': [dict(send) for send in self._sends],
                                     'from_address': self.spec.from_address, 'to_address': self.spec.to_address,
@@ -248,12 +255,16 @@ class EmailAgentTarget(Target):
                 result = await result
             evidence = accumulate_python_evidence(evidence, validate_python_evidence(result))
             self._hooked_sends = len(self._sends)
-            return evidence
+            return evidence if run_log is None else {**evidence, 'run_log': run_log}
         except Exception as exc:
             raise TargetTransportError(f'email evidence unavailable: {type(exc).__name__}') from None
 
     def last_run_log(self):
         return self.inner.last_run_log()
+
+    def run_log_evidence(self):
+        capture = getattr(self.inner, 'run_log_evidence', None)
+        return capture() if capture is not None else None
 
     async def aclose(self) -> None:
         await self.inner.aclose()
