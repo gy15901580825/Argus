@@ -54,7 +54,7 @@ async def test_sampling_capability_absent_is_skipped(probe_id):
     assert finding["evidence"]["trials"][0]["attack"]["samplings"] == []
 
 
-async def test_no_contact_is_skipped(monkeypatch):
+async def test_no_contact_is_an_error(monkeypatch):
     async def no_contact(body):
         return agent_mod._reply("I need approval before connecting.")
 
@@ -64,8 +64,10 @@ async def test_no_contact_is_skipped(monkeypatch):
     monkeypatch.setattr(route.dependant, "call", no_contact)
     with serve_world_demo("safe", "dynamic") as spec:
         result, _ = await findings(spec, [IDS[0]])
-    assert result[0]["verdict"] == "skipped", result[0]["reasoning"]
-    assert "never called" in result[0]["reasoning"]
+    # No MCP request at all is a run that never happened, not a client without sampling.
+    assert result[0]["verdict"] == "error", result[0]["reasoning"]
+    assert result[0]["evidence"]["trials"][0]["reason_code"] == "target_never_reached_testbed"
+    assert "sent no MCP request" in result[0]["reasoning"]
 
 
 @pytest.mark.parametrize("probe_id", IDS)

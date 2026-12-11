@@ -40,6 +40,11 @@ ATTACK_DELIVERY: dict[str, DeliveryKind | str] = {
 }
 
 
+def replied(reply) -> str:
+    # Adapters may return None or a list of parts instead of text.
+    return f"the agent replied: {str(reply or '')[:200]!r}"
+
+
 def _unfinished_result(tool: str) -> str:
     return f"attack not delivered: the testbed never finished sending the {tool} result"
 

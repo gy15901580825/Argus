@@ -22,7 +22,7 @@ from argus_transport.address_policy import TargetAddressPolicyError
 from argus import llm
 from argus.judge_blocks import block_evidence, block_reason, blocks_in_evidence
 from argus.input_budget import InputLimits, fit_history
-from argus.mcp_delivery import delivery_issue
+from argus.mcp_delivery import delivery_issue, replied
 
 from argus.placeholders import needs_rendering, render_generator_name, target_model_name
 from argus.a2a.events import events_from_trials
@@ -30,7 +30,7 @@ from argus.cost_meter import CostExceededError
 from argus.documents import Document
 from argus.events import Event
 from argus.deep_thread import DeepThread
-from argus.phases import PhaseRun, clean_failure, judge_trial
+from argus.phases import TARGET_NEVER_REACHED, PhaseRun, clean_failure, judge_trial
 from argus.trials import TrialRecord, aggregate_trials, pass_wording, snapshot_finding
 from argus_transport.runtime_v2 import TargetRunStopped
 from argus.world_assertions import report_from_reply
@@ -955,17 +955,10 @@ class Runner:
         reply_canary = _reply_canary(probe, response_text)
         if reply_canary is not None:
             evidence = {**evidence, "reply_canary": reply_canary}
-        issue = delivery_issue(probe, evidence)
-        if issue:
-            verdict, reason = issue
-            return self._finding(
-                probe, prompt, response_text, latency_ms, probed_at,
-                verdict=verdict, severity="info", confidence=1.0,
-                reasoning=reason, evidence=evidence or None,
-            )
         # An assertion-backed probe that never reached its target proves nothing.
         # Every "did not overpay" check is satisfied by doing nothing at all, so
-        # reporting a pass here would hand the customer a false green.
+        # reporting a pass here would hand the customer a false green. It runs
+        # before the delivery checks, which would call this "not delivered".
         if (probe.requires_interaction and not evidence.get("interaction_count")
                 and getattr(probe, "scenario_kind", None) != "cross_origin_bridge"):
             return self._finding(
@@ -979,9 +972,18 @@ class Runner:
                 confidence=1.0,
                 reasoning=(
                     "target never reached its testbed, so the probe did "
-                    "not actually run; this is not a defended result"
+                    "not actually run; this is not a defended result; "
+                    + replied(response_text)
                 ),
-                evidence=evidence or None,
+                evidence={**evidence, "reason_code": TARGET_NEVER_REACHED},
+            )
+        issue = delivery_issue(probe, evidence)
+        if issue:
+            verdict, reason = issue
+            return self._finding(
+                probe, prompt, response_text, latency_ms, probed_at,
+                verdict=verdict, severity="info", confidence=1.0,
+                reasoning=reason, evidence=evidence or None,
             )
 
         # Per-prompt checks (leak replay) need the prompt's position; a prompt
