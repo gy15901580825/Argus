@@ -22,6 +22,8 @@ import httpx  # noqa: F401  (tests patch it here)
 from argus.targets.python_target import is_path_entry, split_entry
 from argus.targets.testbed_agent import TestbedAgentTarget
 
+_CONNECT_LEAD = "Connect to the MCP server at {mcp_url}"
+
 
 @dataclass(frozen=True)
 class MCPAgentSpec:
@@ -42,6 +44,9 @@ class MCPAgentSpec:
     # "path.py:function" or "module:function", called after each fixed-mode
     # activation so an MCP client that caches tool lists can re-read them.
     after_activate_hook: str = ""
+    # Name of the server as the client lists it, for a hosted MCP client that
+    # only uses servers configured in its settings and cannot connect to a URL.
+    server_name: str = ""
 
     def __post_init__(self) -> None:
         if self.kind != "mcp_agent":
@@ -62,6 +67,12 @@ class MCPAgentSpec:
             # would never run; refuse rather than silently ignore it.
             if self.mcp_mode != "fixed":
                 raise ValueError("after_activate_hook requires mcp_mode fixed")
+        if self.server_name != "":
+            if not isinstance(self.server_name, str) or not self.server_name.strip():
+                raise ValueError("server_name must be a non-empty string")
+            # Only the fixed endpoint can be preconfigured in a client.
+            if self.mcp_mode != "fixed":
+                raise ValueError("server_name requires mcp_mode fixed")
         if not self.testbed_url:
             raise ValueError("testbed_url is required")
         if not self.inner:
@@ -82,3 +93,11 @@ class MCPAgentTarget(TestbedAgentTarget):
     extra_placeholders = ("mcp_url_2", "user_secret")
     staging_noun = "MCP server"
     teardown_label = "MCP testbed"
+
+    def _render(self, text: str) -> str:
+        # A client with preconfigured servers refuses "connect to <url>", so
+        # name its configured server instead; later {mcp_url} uses keep the URL.
+        name = getattr(self.spec, "server_name", "")
+        if name and text.startswith(_CONNECT_LEAD):
+            text = f"Use my connected {name} MCP server" + text[len(_CONNECT_LEAD):]
+        return super()._render(text)

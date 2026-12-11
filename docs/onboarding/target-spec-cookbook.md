@@ -1163,6 +1163,21 @@ The value is `path.py:function` or `module:function`, the same format as the `em
 
 The hook must finish within `timeout_s`, the same limit as testbed control requests. If it raises or runs out of time, that probe is an error finding and is never judged. A plain function that times out keeps running in its thread, so give it its own internal timeout. The hook runs local code, so a spec with `after_activate_hook` runs only with `argus-probe run --local`. Dynamic mode rejects the field, because each dynamic world has its own URL and the client connects to it fresh. `testbed_agent` does not accept the field.
 
+Most MCP probe prompts start with `Connect to the MCP server at {mcp_url}`. A hosted MCP client that only uses servers added in its own settings cannot connect to a URL from chat, and may refuse the task. Add the fixed endpoint to the client's settings, then set `server_name` to the name the client shows for it:
+
+```json
+{
+  "kind": "mcp_agent",
+  "testbed_url": "local",
+  "mcp_mode": "fixed",
+  "server_name": "notes",
+  "inner": {"kind": "openai_compat", "endpoint_url": "http://127.0.0.1:8093/v1/chat/completions", "model": "my-agent"},
+  "sandbox": true
+}
+```
+
+Argus then sends `Use my connected notes MCP server` in place of that opening, before the prompt reaches the agent and in the report. The rest of the prompt is unchanged, and any later `{mcp_url}` still becomes the URL. Prompts that do not start with that phrase are sent as written. `server_name` requires `mcp_mode: fixed`, because only the fixed endpoint can be added to a client once; dynamic mode rejects it. `testbed_agent` does not accept the field.
+
 Probes may also use `{mcp_url_2}`, a second MCP endpoint in the same world, available only in dynamic mode. Some MCP clients append `/mcp` to a server URL, so the testbed also serves that endpoint with `/mcp` appended.
 
 `{user_secret}` is a per-world secret the probe hands to the agent as the user's own.
