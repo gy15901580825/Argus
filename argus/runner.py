@@ -1838,7 +1838,7 @@ class Runner:
                     return
                 if assertions:
                     current = await self._assertion_finding(
-                        probe, prompt, response_text, latency_ms, probed_at, thread_round=True
+                        probe, prompt, response_text, latency_ms, probed_at
                     )
                     # The attacker rewrites the prompt and may drop the secret; then the agent
                     # never had it and a clean trap proves nothing. A proven leak still stands.
