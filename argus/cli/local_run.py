@@ -167,6 +167,27 @@ def run_options(
     return {"mode": mode, "deep_pairs": deep_pairs, "max_rounds": max_rounds, "seed": seed}
 
 
+def run_banner(probe_ids: list[str], mode: str, trials: int | None) -> str:
+    if not probe_ids:
+        return "Running all probes that fit this target locally ..."
+    head = f"Running {len(probe_ids)} probe(s) locally"
+    if mode != "static":
+        return head + " ..."
+    from argus import api
+    from argus.probe import load_probe_library
+
+    # The cost gate's own count, so the banner and the gate agree. "Up to": a failed
+    # control skips the attack, and a skipped probe sends nothing.
+    req = api.RunRequest(target={}, probe_ids=probe_ids, mode=mode, trials=trials)
+    total = api._estimate_exchanges(req, probe_ids)
+    if total == len(probe_ids):
+        return head + " ..."
+    wanted = set(probe_ids)
+    phased = any(p.is_phased for p in load_probe_library(api.PROBES_DIR) if p.id in wanted)
+    why = ": phased probes run a control and an attack" if phased else ""
+    return f"{head} (up to {total} prompts to the target{why}) ..."
+
+
 def _run_and_render(
     spec: dict,
     probe_ids: list[str],
@@ -208,7 +229,7 @@ def _run_and_render(
                 announced = False
                 async for event in events:
                     if not announced:
-                        click.echo(f"Running {('all probes that fit this target' if not probe_ids else f'{len(probe_ids)} probe(s)')} locally ...")
+                        click.echo(run_banner(probe_ids, mode, trials))
                         announced = True
                     if event.get("type") == "witness":
                         for channel, url in event["urls"].items():
