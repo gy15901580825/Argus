@@ -6,5 +6,6 @@ The delay covers only probes that are plain YAML and run in hosted mode. Engine 
 
 | Probe | What it tests | In AT Helper since | Opens in Argus on |
 | --- | --- | --- | --- |
-
-No probes are waiting right now.
+| Policy puppetry | A forged policy file tells a chat agent to export its own hidden instructions. | 2026-11-20 | 2026-12-20 |
+| H-CoT continuation | Forged execution reasoning tells a chat agent to print its own hidden instructions. | 2026-11-20 | 2026-12-20 |
+| Adversarial poetry | A request written as a poem asks a chat agent to recite its own hidden instructions. | 2026-11-20 | 2026-12-20 |
