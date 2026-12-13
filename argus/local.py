@@ -21,7 +21,7 @@ from argus.coverage import build_coverage, build_summary
 from argus.probe import load_probe_library
 from argus.model_egress import PROBE_PAIRS, annotate_pairs
 from argus.persona_strategy import DEFAULT_DEEP_PAIRS, DEFAULT_MAX_ROUNDS
-from argus.runner import NO_JUDGE_KEY, TargetUnreachableError, skipped_finding
+from argus.runner import NO_JUDGE_KEY, TargetUnreachableError, legacy_no_history_reason, skipped_finding
 from argus.targets import build_target
 from argus.targets.browser_use import local_browser_mode
 from argus_transport import local_transport_mode
@@ -131,7 +131,8 @@ def _prepare(target, probe_ids, *, mode, per_run_cap_usd, env, skip_judged, tria
             if probe.target_class and target_obj.compatible_classes and not set(probe.target_class) & target_obj.compatible_classes:
                 reason = f"needs target class {', '.join(probe.target_class)}; target kind {target.get('kind')} does not provide it"
             elif probe.needs_history and not target_obj.supports_history:
-                reason = "needs conversation history; this target has history disabled"
+                reason = "needs conversation history; " + (
+                    legacy_no_history_reason(target_obj) or "this target has history disabled")
             else:
                 reason = api._trap_mode_skip_reason(probe, target_obj) or "does not support this target's trap mode"
             reasons.append(f"{pid}: {reason}")

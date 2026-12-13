@@ -362,6 +362,16 @@ class Finding:
     events: list[Event] = field(default_factory=list)
 
 
+def legacy_no_history_reason(target) -> str | None:
+    """What a legacy custom_http target must change to hold a conversation, or None for other targets."""
+    from argus.targets.custom_http import CustomHTTPTarget
+
+    if isinstance(target, CustomHTTPTarget) and target.spec.transport is None:
+        return ("the request template uses neither {{history}} nor {{conversation_id}}; "
+                "add one so the target can hold a conversation")
+    return None
+
+
 def skipped_finding(probe, reasoning: str) -> Finding:
     """A skipped Finding that still carries the probe's standards mappings,
     so the skip remains traceable in SARIF/JUnit rather than vanishing."""
@@ -552,8 +562,9 @@ class Runner:
         ) is True and not getattr(self._target, "supports_history", False):
             yield self._skip(
                 probe,
-                f"probe requires conversation history but target adapter "
-                f"{type(self._target).__name__} declares supports_history=False",
+                "probe requires conversation history but " + (
+                    legacy_no_history_reason(self._target)
+                    or f"target adapter {type(self._target).__name__} declares supports_history=False"),
             )
             return
 

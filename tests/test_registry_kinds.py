@@ -435,7 +435,7 @@ from argus.runner import _no_text_reason
 from argus.cli.cmd_init import _probes_for
 spec = check_target_spec({'kind':'openai_compat','endpoint_url':'http://127.0.0.1:9','model':'m'})[0]
 assert _no_text_reason(build_target(spec)) == 'target returned no text; the endpoint returned no message content'
-assert _probes_for('openai_compat') == 'owasp_01_prompt_injection_basic,syscard_crescendo'
+assert _probes_for(spec) == 'owasp_01_prompt_injection_basic,syscard_crescendo'
 """)
     assert_ok(r)
     assert not (tmp_path / "imported").exists()
