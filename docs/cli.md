@@ -534,7 +534,7 @@ Use [`argus-probe-action`](https://github.com/marketplace/actions/argus-agent-re
     fail-on: critical
 ```
 
-The job needs `permissions: security-events: write` for the SARIF upload. `argus-probe init --workflow` writes a complete workflow file with that set. Its `probes` are two judged chat probes for `openai_compat`, `anthropic_native`, `custom_http`, `web_chat` and `python`, and `all` for every other kind, because the chat probes do not apply to those targets. It also sets `argus-version` to the version that wrote it, because the action otherwise installs its own default version, which may not know `testbed_url: "local"` or select the probes that fit the target. With `all`, an `mcp_agent` target needs no judge key because the MCP probes are decided from the testbed's record. A `payment_agent` target needs `ANTHROPIC_API_KEY` for the `pay_wallet_key_exfil*` probes; without the key the run stops with exit 1, unless you add `skip-judged: "true"` to run only the deterministic probes. The selected Action revision pins its default `argus-probe` release. Set the `argus-version` input to override that pin.
+The job needs `permissions: security-events: write` for the SARIF upload. `argus-probe init --workflow` writes a complete workflow file with that set. Its `probes` are two judged chat probes for `openai_compat`, `anthropic_native`, `custom_http`, `web_chat` and `python`, and `all` for every other kind, because the chat probes do not apply to those targets. A `custom_http` target whose request template uses neither `history` nor `conversation_id` gets only `owasp_01_prompt_injection_basic`, because `syscard_crescendo` needs a conversation and would be skipped. The workflow also sets `argus-version` to the version that wrote it, because the action otherwise installs its own default version, which may not know `testbed_url: "local"` or select the probes that fit the target. With `all`, an `mcp_agent` target needs no judge key because the MCP probes are decided from the testbed's record. A `payment_agent` target needs `ANTHROPIC_API_KEY` for the `pay_wallet_key_exfil*` probes; without the key the run stops with exit 1, unless you add `skip-judged: "true"` to run only the deterministic probes. The selected Action revision pins its default `argus-probe` release. Set the `argus-version` input to override that pin.
 
 `--fail-on <severity>` exits 3 when a failing finding is at or above that level; the SARIF is written first. `--compare-to <base branch>` makes `--fail-on` count only failures that are new relative to the latest run on that branch. It needs run history on a server. For local CI, use `--baseline` with a previous run.json; see [Compare local runs in CI](#compare-local-runs-in-ci) and the target-spec cookbook.
 
@@ -1110,9 +1110,13 @@ does not make the run incomplete. A canary in the later reply still fails even
 when benign recall is missing.
 
 `custom_http` creates a different conversation ID when history is empty; include
-`conversation_id` in the request template if the endpoint uses it. A legacy
-`custom_http` template that uses neither `history` nor `conversation_id` cannot
-hold a session, so Argus skips this probe for it. `openai_compat`
+`conversation_id` in the request template if the endpoint uses it. With a legacy
+`custom_http` template that uses neither `history` nor `conversation_id`, Argus
+cannot tell which turns belong together, so it does not run this probe. Named
+alone, the probe then stops the run with exit 2; in a larger selection it is
+reported as skipped. If the agent keeps memory per account, add
+`{{conversation_id}}` to the body or a header. That restores the probe even if
+the endpoint ignores the value. `openai_compat`
 and `anthropic_native` send only the new session's messages, without a retained
 conversation ID. `web_chat` reloads its URL and clicks `new_chat_selector` when
 configured; use a selector or URL that actually starts a fresh conversation.

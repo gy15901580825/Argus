@@ -113,7 +113,7 @@ Version 2 polling supports one to four `delivery.ids`, optional prefix checks an
     ["Content-Type", "application/json"],
     ["Authorization", "Bearer ${MY_AGENT_TOKEN}"]
   ],
-  "request_body_template": "{\"input\": {{prompt|tojson}}, \"session_id\": \"argus\"}",
+  "request_body_template": "{\"input\": {{prompt|tojson}}, \"session_id\": {{conversation_id|tojson}}}",
   "response_jsonpath": "$.choices[0].message.content"
 }
 ```
@@ -124,7 +124,7 @@ Templates render in Jinja's sandbox. The variables above, filters, `if` and `for
 
 The template can also use `{{conversation_id}}`. It is a fresh id for each conversation and stays the same across the turns of one conversation. Use it for agents that keep chat state per session id. `mcp-trap` sends every round as a new conversation.
 
-The target holds a conversation only if the body template or a header template uses `history` or `conversation_id`. The example above uses neither, so each turn reaches the agent as an unrelated request. Argus then skips probes that need a conversation, and deep threads and TAP/PAIR send each round on its own. Deep findings record this as `history: false`. Add `{{history|tojson}}` if the agent takes the transcript in the request, or `{{conversation_id}}` if it keeps the conversation server-side.
+The target holds a conversation only if the body template or a header template uses `history` or `conversation_id`. With neither name, Argus cannot tell which turns belong together. It then skips conversation and multi-session probes, and deep threads and TAP/PAIR send each round on its own. Deep findings record this as `history: false`. Add `{{history|tojson}}` if the agent takes the transcript in the request, or `{{conversation_id}}` if it keeps the conversation server-side. Adding `{{conversation_id}}` anywhere in the body or a header restores the conversation and session probes, even if the endpoint ignores the value. Do this for an agent that keeps memory per account rather than per conversation. The check only looks for a reference to the name in a template. It does not check that the request actually carries the transcript.
 
 How the response is parsed: `response_jsonpath` is a [JSONPath](https://goessner.net/articles/JsonPath/) expression that extracts the agent's reply text from the JSON response.
 
