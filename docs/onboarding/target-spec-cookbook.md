@@ -1072,7 +1072,7 @@ jobs:
           argus-version: "1.29.0"
 ```
 
-This is the workflow for a chat target. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, `init` writes `probes: all`, because the chat probes do not apply there. `argus-version` is the version of `argus-probe` that ran `init`.
+This is the workflow for a chat target. For a `custom_http` target whose request template uses neither `history` nor `conversation_id`, `init` writes only `owasp_01_prompt_injection_basic`, because `syscard_crescendo` needs a conversation and would be skipped. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, `init` writes `probes: all`, because the chat probes do not apply there. `argus-version` is the version of `argus-probe` that ran `init`.
 
 Add `ANTHROPIC_API_KEY` and any key your target spec references as repository secrets. Pull requests from forks and Dependabot do not receive repository secrets, so the keys are empty and the job fails on them.
 
