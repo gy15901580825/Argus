@@ -176,14 +176,12 @@ class CustomHTTPTarget(Target):
         self.material_channel = binding != "none"
         self._material_required = binding == "required"
         self._indirect = ()
-        self.supports_history = (
-            spec.transport is None or spec.transport.session.mode != "none"
-            or (
+        if spec.transport is not None:
+            self.supports_history = spec.transport.session.mode != "none" or (
                 isinstance(spec.transport, TransportSpecV2)
                 and _v2_uses_context(spec.transport, "history")
             )
-        )
-        if spec.transport is None:
+        else:
             warnings.warn(
                 "custom_http legacy fields are deprecated; migrate to transport before the next major release",
                 DeprecationWarning,
@@ -200,6 +198,11 @@ class CustomHTTPTarget(Target):
                 )
                 for key, value in spec.request_headers
             ]
+            # Without either name in a template, Argus cannot tell the target which turns belong together.
+            self.supports_history = any(
+                {"history", "conversation_id"} & tpl.context_names
+                for tpl in (self._body_tpl, *(t for _, _, t in self._header_tpls))
+            )
             self._legacy_mapping = LegacyResponseSelector(
                 text_path=spec.response_jsonpath,
                 latency_path=spec.response_latency_jsonpath,
