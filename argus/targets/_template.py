@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from jinja2 import Template, TemplateError, TemplateSyntaxError, nodes
+from jinja2 import Template, TemplateError, TemplateSyntaxError, meta, nodes
 from jinja2.sandbox import ImmutableSandboxedEnvironment, SecurityError
 
 
@@ -46,6 +46,7 @@ def compile_template(source: str, field: str, dry_run_ctx: dict[str, Any]) -> Te
                 slots.add(node.arg.value)
     tpl.document_slots = frozenset(slots)
     tpl.uses_prompt = any(node.name == "prompt" for node in ast.find_all(nodes.Name))
+    tpl.context_names = frozenset(meta.find_undeclared_variables(ast))
     try:
         tpl.render(**dry_run_ctx)
     except (SecurityError, OverflowError) as e:

@@ -374,7 +374,7 @@ def test_legacy_normalization_and_conflicting_fields():
     target = build_target(legacy)
     assert target.spec.timeout_s == 120.0
     assert target.spec.request_method == "POST"
-    assert target.supports_history is True
+    assert target.supports_history is False
     for key, value in [
         ("timeout_s", 120.0),
         ("request_method", "POST"),
