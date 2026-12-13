@@ -72,6 +72,48 @@ async def test_conversation_probe_is_skipped_when_template_cannot_carry_history(
     assert route.call_count == 0
 
 
+ADD_A_NAME = ("the request template uses neither {{history}} nor {{conversation_id}}; "
+              "add one so the target can hold a conversation")
+
+
+def transport_target():
+    from tests.test_transport_integration import transport
+
+    return build_target({"kind": "custom_http", "transport": transport(URL)})
+
+
+@respx.mock
+async def test_skip_reason_says_what_to_add_to_a_legacy_template():
+    findings = await run(target(), conversation_probe())
+    assert findings[0].reasoning == f"probe requires conversation history but {ADD_A_NAME}"
+
+
+async def test_transport_target_without_a_session_keeps_the_adapter_skip_reason():
+    findings = await run(transport_target(), conversation_probe())
+    assert findings[0].reasoning == (
+        "probe requires conversation history but target adapter CustomHTTPTarget declares supports_history=False")
+
+
+async def refusal(spec):
+    from argus import local
+
+    with pytest.raises(local.LocalRunError) as raised:
+        [e async for e in local.run_local(spec, ["syscard_crescendo"])]
+    return str(raised.value)
+
+
+async def test_local_refusal_says_what_to_add_to_a_legacy_template():
+    spec = {"kind": "custom_http", "request_url": URL, "request_body_template": STATELESS, "response_jsonpath": "$.reply"}
+    assert f"syscard_crescendo: needs conversation history; {ADD_A_NAME}." in await refusal(spec)
+
+
+async def test_local_refusal_for_a_transport_target_keeps_its_reason():
+    from tests.test_transport_integration import transport
+
+    message = await refusal({"kind": "custom_http", "transport": transport(URL)})
+    assert "syscard_crescendo: needs conversation history; this target has history disabled." in message
+
+
 @respx.mock
 async def test_conversation_id_in_body_keeps_one_conversation():
     route = replies(respx.post(URL))
