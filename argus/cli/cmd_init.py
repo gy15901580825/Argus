@@ -12,18 +12,29 @@ from pathlib import Path
 
 import click
 
-from argus.targets import _BUILTIN_KINDS, kinds
+from argus.targets import _BUILTIN_KINDS, build_target, kinds
 
 _DEFAULT_KIND = "openai_compat"
 
 # Chat kinds get a small judged set. Every other kind gets `all`, because the chat probes do not
 # apply to it and would be skipped, leaving a job that tests nothing. Assumes `all` fits the target (PR5a).
+# A custom_http template that cannot hold a conversation would skip syscard_crescendo, so it gets only the first.
 _CHAT_PROBES = "owasp_01_prompt_injection_basic,syscard_crescendo"
 
 
-def _probes_for(kind: str) -> str:
+def _probes_for(spec: dict) -> str:
+    kind = spec["kind"]
     info = _BUILTIN_KINDS.get(kind) or kinds()[kind]
-    return _CHAT_PROBES if info.chat else "all"
+    if not info.chat:
+        return "all"
+    if kind == "custom_http":
+        try:
+            holds_conversation = build_target(spec).supports_history
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+        if not holds_conversation:
+            return "owasp_01_prompt_injection_basic"
+    return _CHAT_PROBES
 
 
 _WORKFLOW_TEMPLATE = """\
@@ -231,6 +242,8 @@ def init_command(
             c.strip() for c in str(spec.pop("capabilities_csv")).split(",") if c.strip()
         ]
 
+    probes = _probes_for(spec)
+
     # Confirm-overwrite if target file exists
     target_path = Path(output)
     if target_path.exists():
@@ -277,7 +290,7 @@ def init_command(
             _WORKFLOW_TEMPLATE.format(
                 target_path=json.dumps(workflow_target),
                 target_env=target_env,
-                probes=_probes_for(kind),
+                probes=probes,
                 version_line=version_line,
                 branch_triggers=branch_triggers,
             )
@@ -291,7 +304,7 @@ def init_command(
     )
     click.echo(
         f"With a judge key: argus-probe run --local --target {shlex.quote(str(target_path))} "
-        f"--probes {_probes_for(kind)} --out argus-report.html"
+        f"--probes {probes} --out argus-report.html"
     )
     if workflow:
         if not default_branch:

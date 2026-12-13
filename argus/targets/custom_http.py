@@ -198,7 +198,7 @@ class CustomHTTPTarget(Target):
                 )
                 for key, value in spec.request_headers
             ]
-            # Without either name in a template, every turn reaches the target as an unrelated request.
+            # Without either name in a template, Argus cannot tell the target which turns belong together.
             self.supports_history = any(
                 {"history", "conversation_id"} & tpl.context_names
                 for tpl in (self._body_tpl, *(t for _, _, t in self._header_tpls))
