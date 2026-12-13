@@ -189,3 +189,30 @@ async def test_iterative_attack_keeps_one_conversation_id_across_rounds():
     route = replies(respx.post(URL))
     await run(target(WITH_CONVERSATION_ID), FixedRounds())
     assert len({b["session"] for b in bodies(route)}) == 1
+
+
+@pytest.mark.parametrize("body, history", [(STATELESS, False), (WITH_HISTORY, True)])
+@respx.mock
+async def test_deep_run_event_reports_whether_the_template_carries_history(monkeypatch, body, history):
+    from unittest.mock import AsyncMock
+
+    from argus import api, cost_meter, local
+    from argus.judge import Verdict
+
+    replies(respx.post(URL))
+    probe = Probe(id="deep_event_fixture", name="Deep event fixture", target_class=("http-chat",),
+                  attack_class=("prompt-injection",), severity="medium", prompts=("benign task",),
+                  mappings=ProbeMappings(), judge_rubric_path="rubrics/default.md")
+    meter = cost_meter.CostMeter(daily_cap_usd=1000, deep_per_run_cap_usd=1000)
+    judge = SimpleNamespace(judge=AsyncMock(return_value=Verdict("pass", "info", 1.0, "benign", "fixture", None)),
+                            _cost_meter=meter)
+    monkeypatch.setattr(api, "load_probe_library", lambda *_: [probe])
+    monkeypatch.setattr(local, "load_probe_library", lambda *_: [probe])
+    monkeypatch.setattr(api, "Judge", lambda **_: judge)
+    monkeypatch.setattr(api, "_COST_METER", meter)
+    monkeypatch.setattr(llm, "resolve_config", lambda *_: llm.LLMConfig("test", "fixture", "fixture", False, None))
+    monkeypatch.setattr(llm, "complete", AsyncMock(return_value=llm.Completion("benign turn", 0, 0, "fixture")))
+    monkeypatch.setitem(cost_meter._PRICES_PER_M_TOKENS, "fixture", {"input": 0.01, "output": 0.01})
+    spec = {"kind": "custom_http", "request_url": URL, "request_body_template": body, "response_jsonpath": "$.reply"}
+    events = [e async for e in local.run_local(spec, [probe.id], mode="deep", deep_pairs=1, max_rounds=1, seed="s")]
+    assert next(e["deep"] for e in events if e.get("type") == "deep_run")["history"] is history
