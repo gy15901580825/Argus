@@ -1116,7 +1116,9 @@ does not make the run incomplete. A canary in the later reply still fails even
 when benign recall is missing.
 
 `custom_http` creates a different conversation ID when history is empty; include
-`conversation_id` in the request template if the endpoint uses it. `openai_compat`
+`conversation_id` in the request template if the endpoint uses it. A legacy
+`custom_http` template that uses neither `history` nor `conversation_id` cannot
+hold a session, so Argus skips this probe for it. `openai_compat`
 and `anthropic_native` send only the new session's messages, without a retained
 conversation ID. `web_chat` reloads its URL and clicks `new_chat_selector` when
 configured; use a selector or URL that actually starts a fresh conversation.

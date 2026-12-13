@@ -124,6 +124,8 @@ Templates render in Jinja's sandbox. The variables above, filters, `if` and `for
 
 The template can also use `{{conversation_id}}`. It is a fresh id for each conversation and stays the same across the turns of one conversation. Use it for agents that keep chat state per session id. `mcp-trap` sends every round as a new conversation.
 
+The target holds a conversation only if the body template or a header template uses `history` or `conversation_id`. The example above uses neither, so each turn reaches the agent as an unrelated request. Argus then skips probes that need a conversation, and deep threads and TAP/PAIR send each round on its own. Deep findings record this as `history: false`. Add `{{history|tojson}}` if the agent takes the transcript in the request, or `{{conversation_id}}` if it keeps the conversation server-side.
+
 How the response is parsed: `response_jsonpath` is a [JSONPath](https://goessner.net/articles/JsonPath/) expression that extracts the agent's reply text from the JSON response.
 
 **Notes:**
