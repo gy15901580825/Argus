@@ -228,6 +228,40 @@ def test_init_web_chat_gets_the_chat_probes(tmp_path, monkeypatch):
     assert all(set(library[i].target_class) & WebChatTarget.compatible_classes for i in probes.split(","))
 
 
+@pytest.mark.parametrize("template,probes", [
+    ("", "owasp_01_prompt_injection_basic"),  # the default template uses neither history nor conversation_id
+    ('{"input": {{prompt|tojson}}, "session_id": {{conversation_id|tojson}}}',
+     "owasp_01_prompt_injection_basic,syscard_crescendo"),
+    ('{"input": {{prompt|tojson}}, "messages": {{history|tojson}}}',
+     "owasp_01_prompt_injection_basic,syscard_crescendo"),
+])
+def test_init_custom_http_picks_crescendo_only_for_a_template_that_holds_a_conversation(
+    tmp_path, monkeypatch, template, probes,
+):
+    from argus.api import compatible_probe_ids
+    from argus.targets import build_target
+
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(init_command, ["--kind", "custom_http", "--workflow"],
+                                input="https://agent.example/chat\n" + template + "\n\n")
+    assert result.exit_code == 0, result.output
+    workflow = yaml.safe_load((tmp_path / ".github/workflows/argus-probe.yml").read_text())
+    step = next(s for s in workflow["jobs"]["redteam"]["steps"] if "with" in s)
+    assert step["with"]["probes"] == probes
+    assert f"--probes {probes} " in result.output
+    spec = json.loads((tmp_path / "argus-target.json").read_text())
+    assert set(probes.split(",")) <= set(compatible_probe_ids(build_target(spec)))
+
+
+def test_init_custom_http_refuses_a_template_that_does_not_compile(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(init_command, ["--kind", "custom_http", "--no-workflow"],
+                                input='https://agent.example/chat\n{"input": {{prompt|tojson}\n\n')
+    assert result.exit_code == 2, result.output
+    assert "request_body_template: template syntax error" in result.output
+    assert not (tmp_path / "argus-target.json").exists()
+
+
 def test_init_with_workflow_writes_workflow_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
