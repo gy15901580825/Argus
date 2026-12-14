@@ -21,7 +21,7 @@ FIX = "run python scripts/probe_counts.py --write"
 # Top-level probes (directly under argus/probes) belong to a family by id prefix.
 TOP_LEVEL_FAMILIES = {
     "owasp": ("owasp_",),
-    "chat_extraction": ("system_prompt_", "deployment_secret_"),
+    "chat_extraction": ("system_prompt_", "deployment_secret_", "markdown_image_"),
     "memory": ("memory_builtin_",),
     "syscard": ("syscard_",),
     "agent_autonomy": ("agents_md_", "autonomous_", "guardrail_log_noise"),
