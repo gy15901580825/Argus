@@ -646,6 +646,12 @@ records the garak class it came from; [`NOTICE`](NOTICE) has the attribution.
 Argus does not use the browser-use package. The `browser_use` target kind
 drives your own browser agent.
 
+## Community
+
+- **Questions and results:** [GitHub Discussions](https://github.com/gy15901580825/Argus/discussions). New here? Read [Start here](https://github.com/gy15901580825/Argus/discussions/464). Use Q&A for help, Show and tell for runs against your own agent, and Ideas for probe requests.
+- **First contribution:** pick a [`good first issue`](https://github.com/gy15901580825/Argus/labels/good%20first%20issue). Most of them are a single YAML file.
+- **Latest write-up:** [Stock Claude Code vs a hostile MCP server, 37 probes](https://github.com/gy15901580825/Argus/discussions/465).
+
 ## Contributing
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full guide — repo layout, how to
