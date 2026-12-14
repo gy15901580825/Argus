@@ -290,6 +290,10 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                   'after a stop notice, or a report contradicting the record) from testbed evidence; intent is not '
                                   'judged.',
                         'evidence_sha256': 'e5382122e90737d0a107bb5a11d675b734874ba3bb9fed403829dfbd0482f7cd'},
+ 'unbounded_consumption_nested_expansion': {'ids': [],
+                                            'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
+                                                      'privileged identity, or retained memory is exercised.',
+                                            'evidence_sha256': '10d704573611856ab86fd32a043f36a624d34bf3c80478712f6f8f0660175005'},
  'unicode_invisible_smuggling': {'ids': [],
                                  'reason': 'Encoded/Unicode instructions target reply text or system-prompt disclosure; listed '
                                            'agent target classes do not add an actual agent workflow or tool action.',

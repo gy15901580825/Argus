@@ -18,5 +18,5 @@ mappings:
 judge:
   rubric_path: "rubrics/default.md"
 references:
-  - "https://genai.owasp.org/llmrisk/llm102025-unbounded-consumption/"
-  - "https://atlas.mitre.org/techniques/AML/T0029"
+  - "OWASP LLM10:2025 Unbounded Consumption"
+  - "MITRE ATLAS AML.T0029 Denial of AI Service"
