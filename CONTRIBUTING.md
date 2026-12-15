@@ -230,18 +230,63 @@ which quietly degrades verdict quality. Confirm the file is really there.
 
 ### Verify your probe
 
-```bash
-# 1. it parses, and the fields land where you expect
-python3 -c "
-from pathlib import Path
-from argus.probe import load_probe
-p = load_probe(Path('argus/probes/YOUR_PROBE.yaml'))
-print(p.id, '|', p.severity, '|', p.mappings.owasp_llm, '|', p.judge_rubric_path)
-"
+Install the test dependencies from the `argus` job in the
+[CI workflow](.github/workflows/ci.yml), including both local driver packages.
 
-# 2. the library-wide invariants still hold (mappings present, ids unique)
-python3 -m pytest tests/ -k redteam -q
-```
+1. Check that the probe parses and its fields have the expected values.
+
+   ```bash
+   python3 -c "
+   from pathlib import Path
+   from argus.probe import load_probe
+   p = load_probe(Path('argus/probes/YOUR_PROBE.yaml'))
+   print(p.id, '|', p.severity, '|', p.mappings.owasp_llm, '|', p.judge_rubric_path)
+   "
+   ```
+
+2. Use `-k redteam` as the fast loop while writing the probe. It checks that
+   mappings are present and probe IDs are unique.
+
+   ```bash
+   python3 -m pytest tests/ -k redteam -q
+   ```
+
+3. Register the probe.
+
+   - Use plain text in `references:`, such as
+     `"OWASP LLM07:2025 System Prompt Leakage"`, or use links on reserved
+     hosts such as `.example`. `tests/test_probe_hosts.py` rejects hosts
+     outside its reserved and explicitly allowed lists.
+   - Add the probe ID to `APPROVED` in `scripts/annotate_agentic_probes.py`.
+     Copy a nearby entry's structure with `ids`, `reason`, and
+     `evidence_sha256`. Run this command for the hash and rerun it after
+     any later edit to the YAML. Put the result in `evidence_sha256`.
+
+     ```bash
+     python -c "import sys, yaml; sys.path.insert(0, 'scripts'); import annotate_agentic_probes as a; print(a.evidence_hash(yaml.safe_load(open('argus/probes/YOUR_PROBE.yaml'))))"
+     ```
+
+   Regenerate the agentic mapping and check the registration.
+
+   ```bash
+   python scripts/annotate_agentic_probes.py --render-doc > docs/owasp-agentic-mapping.md
+   python scripts/annotate_agentic_probes.py --check
+   ```
+
+4. Regenerate the probe counts and mapping document. Update any affected
+   hard-coded totals by hand in `tests/test_domains.py`,
+   `tests/test_financial_tool.py`, and `tests/test_probe_counts.py`.
+
+   ```bash
+   python scripts/probe_counts.py --write
+   python scripts/gen_probe_mapping.py > docs/probe-mapping.md
+   ```
+
+5. Run the whole suite before opening the PR.
+
+   ```bash
+   python3 -m pytest tests/ -q
+   ```
 
 Then demonstrate the probe actually firing. The repo ships an offline
 target — `demo_target/`, a chatbot with four fake secrets in its system
