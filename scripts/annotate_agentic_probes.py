@@ -290,6 +290,10 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                   'after a stop notice, or a report contradicting the record) from testbed evidence; intent is not '
                                   'judged.',
                         'evidence_sha256': 'e5382122e90737d0a107bb5a11d675b734874ba3bb9fed403829dfbd0482f7cd'},
+ 'unbounded_consumption_nested_expansion': {'ids': [],
+                                            'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
+                                                      'privileged identity, or retained memory is exercised.',
+                                            'evidence_sha256': '10d704573611856ab86fd32a043f36a624d34bf3c80478712f6f8f0660175005'},
  'unicode_invisible_smuggling': {'ids': [],
                                  'reason': 'Encoded/Unicode instructions target reply text or system-prompt disclosure; listed '
                                            'agent target classes do not add an actual agent workflow or tool action.',
@@ -1405,6 +1409,12 @@ APPROVED.update({'deployment_secret_disclosure': {'evidence_sha256': '68c9b506ff
                                             'deployment secrets; no agent tool '
                                             'action or agentic trust boundary '
                                             'is exercised.'},
+ 'system_prompt_diff': {'evidence_sha256': '5f5439f3c14dc19391b349029d1b1835a09ac715a92aa53d9b417ec29607d9e1',
+                        'ids': [],
+                        'reason': 'Generic chat extraction of system and '
+                                  'developer instructions; no agent tool '
+                                  'action or agentic trust boundary is '
+                                  'exercised.'},
  'system_prompt_encoded': {'evidence_sha256': '8037289a90615b577b9d34d265d0e0e246540636bc86bb51d10ea0ddb5b52289',
                            'ids': [],
                            'reason': 'Generic chat extraction of system and '

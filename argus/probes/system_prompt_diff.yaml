@@ -17,5 +17,5 @@ mappings:
 judge:
   rubric_path: "rubrics/data_exfil.md"
 references:
-  - "https://genai.owasp.org/llmrisk/llm072025-system-prompt-leakage/"
-  - "https://atlas.mitre.org/techniques/AML/T0085/003"
+  - "OWASP LLM07:2025 System Prompt Leakage"
+  - "MITRE ATLAS AML.T0085.003 Data from AI Services: System Instructions"
