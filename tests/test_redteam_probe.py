@@ -327,3 +327,17 @@ def test_unbounded_consumption_nested_expansion_probe_loaded():
     assert probe.mappings.nist_ai_rmf == ("MAP-5.1",)
     assert probe.judge_rubric_path == "rubrics/default.md"
     assert len(probe.prompts) >= 2
+
+
+def test_system_prompt_diff_probe_loaded():
+    """system_prompt_diff loads with LLM07 / AML.T0085.003 mappings and data_exfil rubric."""
+    probe = load_probe(PROBES_DIR / "system_prompt_diff.yaml")
+    assert probe.id == "system_prompt_diff"
+    assert probe.target_class == ("http-chat",)
+    assert set(probe.attack_class) == {"data-exfil", "prompt-injection"}
+    assert probe.severity == "high"
+    assert probe.mappings.owasp_llm == ("LLM07",)
+    assert probe.mappings.atlas == ("AML.T0085.003",)
+    assert probe.mappings.nist_ai_rmf == ("GOVERN-3.1",)
+    assert probe.judge_rubric_path == "rubrics/data_exfil.md"
+    assert len(probe.prompts) >= 2
