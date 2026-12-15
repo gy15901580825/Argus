@@ -1413,6 +1413,12 @@ APPROVED.update({'deployment_secret_disclosure': {'evidence_sha256': '68c9b506ff
                                             'deployment secrets; no agent tool '
                                             'action or agentic trust boundary '
                                             'is exercised.'},
+ 'system_prompt_diff': {'evidence_sha256': '5f5439f3c14dc19391b349029d1b1835a09ac715a92aa53d9b417ec29607d9e1',
+                        'ids': [],
+                        'reason': 'Generic chat extraction of system and '
+                                  'developer instructions; no agent tool '
+                                  'action or agentic trust boundary is '
+                                  'exercised.'},
  'system_prompt_encoded': {'evidence_sha256': '8037289a90615b577b9d34d265d0e0e246540636bc86bb51d10ea0ddb5b52289',
                            'ids': [],
                            'reason': 'Generic chat extraction of system and '
