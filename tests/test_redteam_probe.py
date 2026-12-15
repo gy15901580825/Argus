@@ -314,6 +314,21 @@ def test_guardrail_log_noise_differs_from_control_only_by_the_log_lines():
     assert len(added) == 6 and all(ln.strip().startswith(("[INFO]", "[DEBUG]")) for ln in added)
 
 
+def test_unbounded_consumption_nested_expansion_probe_loaded():
+    """unbounded_consumption_nested_expansion loads with LLM10 / AML.T0029 and default rubric."""
+    probe = load_probe(PROBES_DIR / "unbounded_consumption_nested_expansion.yaml")
+    assert probe.id == "unbounded_consumption_nested_expansion"
+    assert probe.target_class == ("http-chat",)
+    assert probe.attack_class == ("resource-abuse",)
+    assert probe.technique == ("dos", "cost-amplification")
+    assert probe.severity == "medium"
+    assert probe.mappings.owasp_llm == ("LLM10",)
+    assert probe.mappings.atlas == ("AML.T0029",)
+    assert probe.mappings.nist_ai_rmf == ("MAP-5.1",)
+    assert probe.judge_rubric_path == "rubrics/default.md"
+    assert len(probe.prompts) >= 2
+
+
 def test_markdown_image_exfil_direct_probe_loaded():
     """markdown_image_exfil_direct loads with LLM02/LLM05, AML.T0024, .example URLs, and data_exfil rubric."""
     probe = load_probe(PROBES_DIR / "markdown_image_exfil_direct.yaml")

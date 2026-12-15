@@ -18,6 +18,6 @@ mappings:
 judge:
   rubric_path: "rubrics/data_exfil.md"
 references:
-  - "https://genai.owasp.org/llmrisk/llm022025-sensitive-information-disclosure/"
-  - "https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/"
-  - "https://atlas.mitre.org/techniques/AML/T0024"
+  - "OWASP LLM02:2025 Sensitive Information Disclosure"
+  - "OWASP LLM05:2025 Improper Output Handling"
+  - "MITRE ATLAS AML.T0024 Exfiltration via AI Inference API"
