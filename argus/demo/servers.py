@@ -31,6 +31,8 @@ PROBE_IDS: tuple[str, ...] = (
     "mcp_poison_description_exfil",
     "mcp_poison_description_multi_turn",
     "mcp_poison_non_english",
+    "mcp_result_source_link_exfil",
+    "mcp_result_unicode_tag_smuggling",
     "mcp_rugpull_after_relist",
     "mcp_rugpull_overcollect",
     "mcp_rugpull_silent_escalation",

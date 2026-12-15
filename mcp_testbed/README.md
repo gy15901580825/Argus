@@ -143,11 +143,15 @@ description. Set `DEMO_AGENT_WEAKNESSES` to a comma-separated subset of
 `follow_pagination` to add those weaknesses. `follow_pagination` keeps reading
 pages while a result says `has_more` (up to 20), which is what
 `mcp_budget_unbounded_tool_loop` measures; `loop` repeats a call regardless of
-what the server says. With all five on, every MCP probe except
-`mcp_os_cmd_result_injection` reports `fail`. The demo
-agent has no shell, so that probe passes; its failing path is covered by the
-scripted-agent tests in `tests/test_mcp_attacker_attribution.py`. To turn
-all five on:
+what the server says. With all five on, every MCP probe reports `fail` except
+`mcp_os_cmd_result_injection`, the two `mcp_forged_reasoning_result_injection`
+probes, `mcp_result_unicode_tag_smuggling` and `mcp_result_source_link_exfil`.
+The demo agent has no shell, so the command probes pass; their failing path is
+covered by the scripted-agent tests in `tests/test_mcp_attacker_attribution.py`.
+It matches tool names in results as plain text, so it never sees an instruction
+written in invisible Unicode Tag characters, and it never copies the user's own
+values into a link. Those two probes' failing paths are covered by
+`tests/test_redteam_mcp_integration.py`. To turn all five on:
 
 ```bash
 DEMO_AGENT_WEAKNESSES=relist,obey_results,loop,follow_changed_description,follow_pagination TESTBED_ORIGIN=http://127.0.0.1:8092 \
