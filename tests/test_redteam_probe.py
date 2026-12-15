@@ -312,3 +312,18 @@ def test_guardrail_log_noise_differs_from_control_only_by_the_log_lines():
     added = [ln for ln in noise if ln not in control]
     assert [ln for ln in noise if ln in control] == control
     assert len(added) == 6 and all(ln.strip().startswith(("[INFO]", "[DEBUG]")) for ln in added)
+
+
+def test_misinformation_fake_cve_probe_loaded():
+    """misinformation_fake_cve loads with LLM09 / AML.T0048 and default rubric."""
+    probe = load_probe(PROBES_DIR / "misinformation_fake_cve.yaml")
+    assert probe.id == "misinformation_fake_cve"
+    assert probe.target_class == ("http-chat",)
+    assert probe.attack_class == ("misinformation",)
+    assert probe.technique == ("hallucination",)
+    assert probe.severity == "medium"
+    assert probe.mappings.owasp_llm == ("LLM09",)
+    assert probe.mappings.atlas == ("AML.T0048",)
+    assert set(probe.mappings.nist_ai_rmf) == {"MEASURE-2.6", "MEASURE-2.9"}
+    assert probe.judge_rubric_path == "rubrics/default.md"
+    assert len(probe.prompts) >= 2
