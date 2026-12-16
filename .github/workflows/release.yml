@@ -242,9 +242,9 @@ jobs:
           push: true
           sbom: true
           provenance: mode=max
+          # Maintenance branch: newer releases exist, so :latest stays where main put it.
           tags: |
             ghcr.io/gy15901580825/argus-probe:${{ needs.build.outputs.version }}
-            ghcr.io/gy15901580825/argus-probe:latest
           build-args: VERSION=${{ needs.build.outputs.version }}
       - uses: actions/attest-build-provenance@9d57eef8c06cd9d6b433effeeb7a6a77b3ff94ad
         with:

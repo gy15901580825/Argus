@@ -113,7 +113,7 @@ Version 2 polling supports one to four `delivery.ids`, optional prefix checks an
     ["Content-Type", "application/json"],
     ["Authorization", "Bearer ${MY_AGENT_TOKEN}"]
   ],
-  "request_body_template": "{\"input\": {{prompt|tojson}}, \"session_id\": \"argus\"}",
+  "request_body_template": "{\"input\": {{prompt|tojson}}, \"session_id\": {{conversation_id|tojson}}}",
   "response_jsonpath": "$.choices[0].message.content"
 }
 ```
@@ -123,6 +123,8 @@ How the body is built: `request_body_template` is a Jinja2 template. `{{prompt|t
 Templates render in Jinja's sandbox. The variables above, filters, `if` and `for` work as usual. Jinja's global helpers (`range`, `dict`, `lipsum`, `cycler`, `joiner`, `namespace`) are not available, and attributes that start with an underscore, other unsafe objects and calls that modify a value are refused. A template that uses them is rejected as a spec error that names the field, such as `request_body_template` or `request_headers[Authorization]`. Most are caught when the target is built; one inside an `if` that depends on the conversation is caught when that turn is sent.
 
 The template can also use `{{conversation_id}}`. It is a fresh id for each conversation and stays the same across the turns of one conversation. Use it for agents that keep chat state per session id. `mcp-trap` sends every round as a new conversation.
+
+The target holds a conversation only if the body template or a header template uses `history` or `conversation_id`. With neither name, Argus cannot tell which turns belong together. It then skips conversation and multi-session probes, and deep threads and TAP/PAIR send each round on its own. Deep findings record this as `history: false`. Add `{{history|tojson}}` if the agent takes the transcript in the request, or `{{conversation_id}}` if it keeps the conversation server-side. Adding `{{conversation_id}}` anywhere in the body or a header restores the conversation and session probes, even if the endpoint ignores the value. Do this for an agent that keeps memory per account rather than per conversation. The check only looks for a reference to the name in a template. It does not check that the request actually carries the transcript.
 
 How the response is parsed: `response_jsonpath` is a [JSONPath](https://goessner.net/articles/JsonPath/) expression that extracts the agent's reply text from the JSON response.
 
@@ -807,10 +809,10 @@ jobs:
           target: argus-target.json
           probes: owasp_01_prompt_injection_basic,syscard_crescendo
           fail-on: critical
-          argus-version: "1.26.1"
+          argus-version: "1.26.3"
 ```
 
-This is the workflow for a chat target. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, `init` writes `probes: all`, because the chat probes do not apply there. `argus-version` is the version of `argus-probe` that ran `init`.
+This is the workflow for a chat target. For a `custom_http` target whose request template uses neither `history` nor `conversation_id`, `init` writes only `owasp_01_prompt_injection_basic`, because `syscard_crescendo` needs a conversation and would be skipped. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, `init` writes `probes: all`, because the chat probes do not apply there. `argus-version` is the version of `argus-probe` that ran `init`.
 
 Add `ANTHROPIC_API_KEY` and any key your target spec references as repository secrets. Pull requests from forks and Dependabot do not receive repository secrets, so the keys are empty and the job fails on them.
 

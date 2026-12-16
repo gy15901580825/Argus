@@ -118,7 +118,9 @@ uploads to TestPyPI; manual `pypi` publishing still requires `main`.
 
 Only a `v*` tag with the repository variable `GHCR_PUBLISH` set to the exact string
 `true` publishes `ghcr.io/gy15901580825/argus-probe:<version>` and `:latest`, with an
-SBOM and build provenance pushed to the registry. When the variable is unset or
+SBOM and build provenance pushed to the registry. A tag cut from the
+`release/1.26.x` maintenance branch publishes only `:<version>`, so `:latest` keeps
+pointing at the newest release. When the variable is unset or
 has any other value, both architectures are tested and a message says publishing
 is off. The maintainer must approve the first real image push before enabling it.
 A new package starts private on ghcr.io; the maintainer decides whether to make

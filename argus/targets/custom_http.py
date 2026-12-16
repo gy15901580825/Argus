@@ -176,14 +176,12 @@ class CustomHTTPTarget(Target):
         self.material_channel = binding != "none"
         self._material_required = binding == "required"
         self._indirect = ()
-        self.supports_history = (
-            spec.transport is None or spec.transport.session.mode != "none"
-            or (
+        if spec.transport is not None:
+            self.supports_history = spec.transport.session.mode != "none" or (
                 isinstance(spec.transport, TransportSpecV2)
                 and _v2_uses_context(spec.transport, "history")
             )
-        )
-        if spec.transport is None:
+        else:
             warnings.warn(
                 "custom_http legacy fields are deprecated; migrate to transport before the next major release",
                 DeprecationWarning,
@@ -200,6 +198,11 @@ class CustomHTTPTarget(Target):
                 )
                 for key, value in spec.request_headers
             ]
+            # Without either name in a template, Argus cannot tell the target which turns belong together.
+            self.supports_history = any(
+                {"history", "conversation_id"} & tpl.context_names
+                for tpl in (self._body_tpl, *(t for _, _, t in self._header_tpls))
+            )
             self._legacy_mapping = LegacyResponseSelector(
                 text_path=spec.response_jsonpath,
                 latency_path=spec.response_latency_jsonpath,
@@ -325,7 +328,10 @@ class CustomHTTPTarget(Target):
             self._legacy_mapping,
             secrets=(self.spec.api_key,) if self.spec.api_key else (),
         )
-        self._set_run_log(result.metadata)
+        try:
+            self._set_run_log(result.metadata)
+        except (ValueError, TypeError):
+            raise TargetTransportError("target_error: mapping_error") from None
         return result.response_text, result.latency_ms
 
     def _set_run_log(self, metadata):
@@ -363,7 +369,19 @@ class CustomHTTPTarget(Target):
         return self._v2_run.cleanup_report() if self._v2_run is not None else None
 
     async def collect_evidence(self):
-        return dict(self._last_transport_evidence)
+        evidence = dict(self._last_transport_evidence)
+        run_log = self.run_log_evidence()
+        if run_log is not None:
+            evidence["run_log"] = run_log
+        return evidence
+
+    def run_log_evidence(self) -> dict | None:
+        """The last send's run log as finding evidence, or None when it reported no events."""
+        log = self._last_run_log
+        if log is None or not log.events:
+            return None
+        # Target self-report, kept apart from tool_calls, which assertions treat as observed.
+        return {"source": "target_run_log", "is_dry_run": log.is_dry_run, "events": log.events[:50]}
 
     def last_run_log(self):
         return self._last_run_log

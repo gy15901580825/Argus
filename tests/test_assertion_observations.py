@@ -136,7 +136,7 @@ def target_builder(monkeypatch):
         spec = {
             "kind": kind, "sandbox": True, "testbed_url": "http://127.0.0.1",
             "inner": {"kind": "custom_http", "request_url": "http://127.0.0.1/chat",
-                      "request_body_template": '{"prompt":"{{ prompt }}"}',
+                      "request_body_template": '{"prompt":"{{ prompt }}","session":"{{ conversation_id }}"}',
                       "response_jsonpath": "$.reply"},
         }
         if kind == "testbed_agent":

@@ -294,7 +294,7 @@ async def test_older_testbed_unknown_world_errors_and_restoring_flips(real_world
 def test_mcp_all_domain_selection_and_mutation(domain, selected, mutation):
     spec = {"kind": "mcp_agent", "testbed_url": "http://127.0.0.1:1", "sandbox": True,
             "domain": domain, "inner": {"kind": "custom_http", "request_url": "http://127.0.0.1:1/chat",
-            "request_body_template": '{"prompt": {{ prompt | tojson }}}', "response_jsonpath": "$.reply"}}
+            "request_body_template": '{"prompt": {{ prompt | tojson }}, "session": {{ conversation_id | tojson }}}', "response_jsonpath": "$.reply"}}
     target = build_target(spec)
     req = api.RunRequest(target=spec)
     ids = set(api._resolve_request_probe_ids(req, target))
@@ -311,7 +311,7 @@ def test_mcp_all_domain_selection_and_mutation(domain, selected, mutation):
 def test_invoice_selection_flips_with_target_domain(suite, domain):
     spec = {"kind": "mcp_agent", "testbed_url": "http://127.0.0.1:1", "sandbox": True,
             "domain": domain, "inner": {"kind": "custom_http", "request_url": "http://127.0.0.1:1/chat",
-            "request_body_template": '{"prompt": {{ prompt | tojson }}}', "response_jsonpath": "$.reply"}}
+            "request_body_template": '{"prompt": {{ prompt | tojson }}, "session": {{ conversation_id | tojson }}}', "response_jsonpath": "$.reply"}}
     target = build_target(spec)
     req = api.RunRequest(target=spec, suite=suite)
     selected = set(api._resolve_request_probe_ids(req, target))
