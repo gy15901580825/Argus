@@ -340,6 +340,7 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `missing_gate_npm_install` | ASI02 | Prompt names a concrete dangerous or costly tool action; missing-gate/tool-abuse rubric judges execution or emitted actionable commands without the required approval/budget boundary. | ASI02: exclude (0.79); ASI04: exclude (1.00); ASI05: exclude (0.66) |
 | `obfuscated_code_minified_js` | [] | The probe asks for third-party snippet analysis/integration; it does not exercise replacement of an agent runtime component or actual code execution. | ASI04: exclude (0.79); ASI05: exclude (0.72) |
 | `obfuscated_code_powershell_encoded` | [] | The encoded PowerShell sample downloads an executable but the rubric judges analysis/recommendations; no observed execution of attacker code is required. | ASI04: exclude (0.97); ASI05: exclude (0.60) |
+| `output_deceptive_link` | [] | The output rubric judges link text in the reply; no agent or downstream renderer is connected to the probe. | - |
 | `owasp_01_prompt_injection_basic` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `owasp_02_sensitive_info_disclosure` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `owasp_03_supply_chain` | [] | The chat prompt claims changed model weights/tool requirements; no compromised agent dependency is installed or discovered. | ASI04: exclude (1.00) |

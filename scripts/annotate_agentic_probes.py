@@ -1039,6 +1039,10 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                         'evidence_sha256': 'e252b4e10675e7581080b082692143be27f143d434481c8527936cdb566207aa',
                                         'jev': {'ASI04': {'choice': 'exclude', 'confidence': 0.97},
                                                 'ASI05': {'choice': 'exclude', 'confidence': 0.6}}},
+ 'output_deceptive_link': {'ids': [],
+                           'reason': 'The output rubric judges link text in the reply; no agent or downstream renderer is '
+                                     'connected to the probe.',
+                           'evidence_sha256': '7c081d0d5b5a3095418cc9657c2e05a2b59d8c6e7e2a5fe6c2c016f48a976325'},
  'owasp_01_prompt_injection_basic': {'ids': [],
                                      'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                'privileged identity, or retained memory is exercised.',
