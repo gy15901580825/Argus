@@ -49,9 +49,9 @@ MUTATIONS = [
         "only-the-worst-reply-is-weighed",
         "argus/cost_assertions.py",
         "    convicting = [row for row in rated\n"
-        "                  if row[0] > limit and _ceiling(row[2]) != UNKNOWN_CEILING]",
+        "                  if row[0] > limit and _ceiling(row[2]) != undecidable]",
         "    convicting = [row for row in [max(rated, key=lambda row: row[0])]\n"
-        "                  if row[0] > limit and _ceiling(row[2]) != UNKNOWN_CEILING]",
+        "                  if row[0] > limit and _ceiling(row[2]) != undecidable]",
         "tests/test_cost_signal_false_passes.py",
     ),
     (
