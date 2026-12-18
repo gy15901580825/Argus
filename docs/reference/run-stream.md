@@ -18,16 +18,17 @@ Every stream payload masks registered target-spec secret values with the same fu
 |-------|---------------|--------------|------|
 | [Deep run metadata](#deep_run-frame) | none | `"deep_run"` | Deep mode only, once, first. |
 | [Finding](#finding-frame) | none | no `type` key | Zero or more, one per finding. |
+| [Cost](#cost-frame) | none | `"cost"` | Once after each finding. |
 | [Coverage](#coverage-frame) | none | `"coverage"` | Once, after the last finding, on a run that finishes. |
 | [End](#end-frame) | `end` | none (`data: {}`) | Once, last, on a run that finishes. |
 | [Error](#error-frame) | `error` | the exception class name | Once, last, on a run that fails after the stream started. |
 
-To classify a frame, read the `event:` name first. `end` and `error` are terminal frames. A frame with no `event:` name is a deep run metadata frame when `type` is `"deep_run"`, a coverage frame when `type` is `"coverage"`, and a finding when it has no `type` key.
+To classify a frame, read the `event:` name first. `end` and `error` are terminal frames. A frame with no `event:` name is a deep run metadata frame when `type` is `"deep_run"`, a cost frame when `type` is `"cost"`, a coverage frame when `type` is `"coverage"`, and a finding when it has no `type` key.
 
 ### Order
 
 1. In deep mode, one `deep_run` frame. Static runs never send it.
-2. Zero or more finding frames.
+2. Zero or more finding frames, each followed by one cost frame.
 3. Then exactly one of:
    - one coverage frame followed by `event: end`, when the run finished; or
    - `event: error`, when the run failed after the stream started.
@@ -97,6 +98,19 @@ One finding per probe result, or per thread in deep mode. The object has exactly
 | `remediation` | string | How to fix the weakness, or `""`. |
 | `remediation_actions` | array of objects | Tiered fix-it steps. |
 | `events` | array of objects | Evidence-backed steps; see [finding events](../run-json.md#finding-events). `[]` when none. |
+
+## Cost frame
+
+```json
+{"type": "cost", "cost": {"spent_usd": 0.0137, "per_run_cap_usd": 0.5}}
+```
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `type` | string | Always `"cost"`. |
+| `cost` | object | The run's spend so far, the same shape as the coverage frame's `cost`. |
+
+The server sends one cost frame after each finding. `cost.spent_usd` is the total for the run up to that finding, so it never decreases. The coverage or error frame's `cost` is the final total. A consumer that stops reading before the terminal frame, for example to cancel the run, can keep the last value as a lower bound on what the run spent. Spend on work after the last cost frame is not included.
 
 ## `deep_run` frame
 
@@ -242,6 +256,18 @@ See [target cleanup in run.json](../run-json.md#target-cleanup) for statuses and
         "remediation": "string",
         "remediation_actions": "array",
         "events": "array"
+      }
+    },
+    {
+      "name": "cost",
+      "event": null,
+      "type": "cost",
+      "required": {
+        "type": "string",
+        "cost": {
+          "type": "object",
+          "required": {"spent_usd": "number", "per_run_cap_usd": "number"}
+        }
       }
     },
     {
