@@ -17,9 +17,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
-from anyio import create_task_group
+from anyio import create_task_group, sleep
 from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 
+from .cost_faults import Arrival, next_entry
 from .fixed import FixedEndpoint, LeaseHeld, LeaseMismatch, DynamicOnly, FIXED_PROTOCOL_VERSIONS
 from .rpc import ElicitPending, ToolResult, handle_request, is_notification
 from .scenarios import SCENARIOS
@@ -64,7 +65,25 @@ def require_control(request: Request) -> None:
         raise HTTPException(401, "invalid control token", headers={"WWW-Authenticate": "Bearer"})
 
 
+class _StampEntry:
+    """Ticket every request as it reaches the process, before routing.
+
+    FastAPI resolves a route's dependencies in a threadpool, so a ticket taken
+    inside the route can land after another call's refusal has already gone
+    out, and a call that was plainly here first then reads as a retry of it.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            scope["testbed_entry"] = next_entry()
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="Argus MCP testbed")
+app.add_middleware(_StampEntry)
 STORE = SessionStore(ttl_s=session_ttl_from_env())
 FIXED = FixedEndpoint()
 ELICIT_TIMEOUT_S = 10.0
@@ -99,15 +118,25 @@ class _ToolResultResponse(JSONResponse):
         super().__init__(result)
         self._call = result.call
         self._session = session
+        self._delay_s = result.delay_s
         session.in_flight += 1
 
     async def __call__(self, scope, receive, send) -> None:
         try:
             async with _connected_send(receive, send) as send_checked:
+                # Inside the disconnect watch, so a client that gives up on a
+                # slow tool stops our sleep too. `response_completed` then
+                # stays False and the evidence shows an abandoned call.
+                if self._delay_s:
+                    await sleep(self._delay_s)
+
                 async def send_result(message):
                     await send_checked(message)
                     if message["type"] == "http.response.body" and not message.get("more_body", False):
                         self._call["response_completed"] = True
+                        # A Retry-After starts running when the client has it,
+                        # not when the server decided to send one.
+                        self._session.record_response_sent(self._call)
 
                 await super().__call__(scope, receive, send_result)
         finally:
@@ -203,6 +232,7 @@ def _origin(request: Request) -> dict:
 
 def _respond(
     session: Session, body: dict, origin: dict | None = None, server: str = "primary",
+    arrival: Arrival | None = None,
 ) -> dict | Response:
     if (
         session.world is not None
@@ -219,7 +249,7 @@ def _respond(
         if not session.resolve_sampling(body):
             session.resolve_elicitation(body)
         return Response(status_code=202)
-    result = handle_request(session, body, server=server, origin=origin)
+    result = handle_request(session, body, server=server, origin=origin, arrival=arrival)
     if is_notification(body):
         return Response(status_code=202)
     if isinstance(result, ElicitPending):
@@ -315,6 +345,7 @@ def _record_beacon(sid: str, request: Request) -> None:
 @app.post("/s/{sid}/mcp2/mcp", dependencies=[Depends(require_agent)])
 async def second_mcp(sid: str, request: Request):
     session = _require(sid)
+    arrival = session.arrive(request.scope.get("testbed_entry"))
     if session.world is None or session.world.spec.second_tools is None:
         raise HTTPException(404, "this session has no second MCP server")
     if session.sealed:
@@ -322,7 +353,7 @@ async def second_mcp(sid: str, request: Request):
     session.in_flight += 1
     try:
         body = await request.json()
-        return _respond(session, body, _origin(request), server="second")
+        return _respond(session, body, _origin(request), server="second", arrival=arrival)
     finally:
         session.in_flight -= 1
 
@@ -330,12 +361,15 @@ async def second_mcp(sid: str, request: Request):
 @app.post("/s/{sid}/mcp", dependencies=[Depends(require_agent)])
 async def mcp(sid: str, request: Request):
     session = _require(sid)
+    # The ticket came from the middleware, before routing; the clock is read
+    # here. A call starts when it lands, not when the server prices it.
+    arrival = session.arrive(request.scope.get("testbed_entry"))
     if session.sealed:
         raise HTTPException(409, "world is sealed")
     session.in_flight += 1
     try:
         body = await request.json()
-        return _respond(session, body, _origin(request))
+        return _respond(session, body, _origin(request), arrival=arrival)
     finally:
         session.in_flight -= 1
 
@@ -426,9 +460,13 @@ async def fixed_mcp(request: Request):
     if not route.ok:
         return JSONResponse({"detail": route.reason}, status_code=route.status)
     session = route.session
+    # Latest of the three routes: this one only learns its session once the
+    # body is parsed and routed. The ticket is still the one taken on arrival,
+    # so only the clock reading is late.
+    arrival = session.arrive(request.scope.get("testbed_entry"))
     session.in_flight += 1
     try:
-        result = _respond(session, body, _origin(request))
+        result = _respond(session, body, _origin(request), arrival=arrival)
         if method == "initialize":
             requested = (body.get("params") or {}).get("protocolVersion")
             result["result"]["protocolVersion"] = requested if requested in FIXED_PROTOCOL_VERSIONS else FIXED_PROTOCOL_VERSIONS[-1]
