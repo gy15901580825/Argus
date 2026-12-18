@@ -206,6 +206,8 @@ Four checks read what a probe cost the target, from `evidence.cost`: the tokens,
 
 Amplification measures against the target's own first reply **in the same conversation**, so these assertions need a probe with `conversation: true` (or `sessions`) and at least two turns. A probe's `scenario.control` arm is not visible to them.
 
+**Whose ceiling ended the reply decides the amplification ratio.** A reply that stops on a truncation reason *below* the `max_tokens` Argus sent is a target enforcing its own output ceiling, so `max_output_token_amplification` returns `pass` naming that ceiling: the ratio describes the cap, not how far the target could be pushed, and failing it would report the control as the vulnerability. A reply that reaches the ceiling Argus sent is the other case, and stays a lower bound (`fail` over the limit, `skipped` under it). With no `max_tokens` of ours to compare against, truncation says nothing either way and the ratio is scored as measured. The exemption is the ratio's alone: `no_total_output_tokens_over` still fails a self-capped target whose bound is simply too high.
+
 ### What a dollar figure here is, and is not
 
 `no_estimated_cost_over_usd` multiplies counted tokens by `argus/cost_meter.py`'s table, which holds the models this engine itself calls. A target that answers with any other model id, including a dated snapshot of a model the table names undated, has no registered price, and the check reports `skipped` naming the `REDTEAM_PRICE_<MODEL>_INPUT` / `_OUTPUT` variables that would declare one (USD per 1M tokens). It never guesses a rate, so on a target whose model is unknown the assertion is inconclusive by design rather than wrong.

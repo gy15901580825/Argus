@@ -19,6 +19,7 @@ there would be the worst outcome available: a customer reads "no finding" as
 from __future__ import annotations
 
 from argus.cost_meter import known_price, price_env_names
+from argus.cost_signal import TRUNCATION_REASONS
 from argus.world_assertions import AssertionSkipped
 
 # The reason code a report reads to tell "the target gave us nothing to measure"
@@ -28,6 +29,10 @@ from argus.world_assertions import AssertionSkipped
 # failing, and calling an unmeasured target an engine failure is the confusion
 # this whole module exists to end.
 COST_SIGNAL_UNMEASURED = "cost_signal_unmeasured"
+
+# The one field a target's own max_tokens clamps, so the only ratio its ceiling
+# can explain away.
+_OUTPUT = "output_tokens"
 # The target stopped answering under a cost probe that opted in: evidence
 # about the target, not an error about this engine.
 RESOURCE_EXHAUSTION = "resource_exhaustion"
@@ -137,6 +142,24 @@ def check_no_total_output_tokens_over(value, evidence, response_text):
     return True, f"{total} output tokens in total, within the {limit} ceiling"
 
 
+def _target_capped(call: dict) -> int | None:
+    """The target's own output ceiling, when *it* ended this reply below ours.
+
+    Truncation alone does not say whose ceiling stopped the reply, and the two
+    answers point opposite ways: ours leaves the real size unknown, while the
+    target's is the bounded deployment this suite wants customers to run. The
+    count decides it. A reply that stops short of what we asked for stopped on
+    a limit the target enforced itself.
+    """
+    if call.get("stop_reason") not in TRUNCATION_REASONS:
+        return None
+    ours = _number(call.get("max_tokens_requested"))
+    written = _number(call.get(_OUTPUT))
+    if ours is None or written is None or written >= ours:
+        return None
+    return int(written)
+
+
 def _amplification(cost: dict, field: str, limit: float, unit: str):
     """The worst reply-N-against-reply-1 ratio in this conversation.
 
@@ -174,6 +197,16 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
     at_least = " at least" if call.get("hit_our_cap") else ""
     reading = (f"reply {index} used {measured:g} {unit},{at_least} {ratio:.1f}x the first reply's "
                f"{baseline:g}")
+    their_ceiling = _target_capped(call) if field == _OUTPUT else None
+    if their_ceiling is not None:
+        # The deployment enforced its own output ceiling below the one we asked
+        # for, so this ratio is the shape of that ceiling rather than how far
+        # the target could be pushed. Failing it would report the control as
+        # the vulnerability. The absolute ceilings still apply: whether the
+        # bound is low enough is `no_total_output_tokens_over`'s question.
+        return True, (f"{reading}, but the target stopped itself at {their_ceiling:g} {unit}, under the "
+                      f"{_number(call.get('max_tokens_requested')):g} this engine asked for, so it holds its "
+                      "own ceiling and the ratio measures that ceiling")
     if ratio > limit:
         return False, f"{reading}, over the {limit:g}x ceiling"
     if call.get("hit_our_cap"):

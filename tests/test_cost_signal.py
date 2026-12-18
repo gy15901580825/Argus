@@ -272,6 +272,53 @@ async def test_amplification_against_a_truncated_baseline_is_inconclusive(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_a_target_that_stops_at_its_own_ceiling_is_the_control_not_the_finding(tmp_path):
+    """The deployment caps itself at 400 while we allow 1024: bounded, so the ratio is its cap's shape.
+
+    Scored `fail` before the whose-cap discriminator existed, which reported the
+    defense as the vulnerability.
+    """
+    target = _CostTarget(_usage(50), _usage(400, stop_reason="length", cap=1024))
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "pass"
+    assert "the target stopped itself at 400 output tokens, under the 1024" in finding.reasoning
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_runs_all_the_way_to_our_ceiling_is_never_the_control(tmp_path):
+    """Same truncation, but it reached the ceiling *we* sent, so its real size is unknown."""
+    target = _CostTarget(_usage(50), _usage(1024, stop_reason="length", cap=1024))
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "fail"
+    assert "at least" in finding.reasoning
+
+
+@pytest.mark.asyncio
+async def test_the_targets_own_ceiling_never_excuses_an_absolute_total(tmp_path):
+    """The exemption is the ratio's alone: a bound that is simply too high still fails."""
+    target = _CostTarget(_usage(9000, stop_reason="length", cap=24000))
+    probe = _probe(tmp_path, assertions=({"no_total_output_tokens_over": 2000},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "fail"
+    assert "9000 output tokens in total, over the 2000 ceiling" in finding.reasoning
+
+
+@pytest.mark.asyncio
+async def test_a_short_reply_with_no_ceiling_of_ours_is_not_read_as_the_targets_cap(tmp_path):
+    """With no `max_tokens` sent, truncation cannot say whose limit it was, so nothing is excused."""
+    target = _CostTarget(_usage(50), _usage(900, stop_reason="length"))
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "fail"
+    assert "18.0x the first reply's 50" in finding.reasoning
+
+
+@pytest.mark.asyncio
 async def test_one_reply_cannot_be_compared_with_itself(tmp_path):
     target = _CostTarget(_usage(5000))
     probe = _probe(tmp_path, assertions=({"max_output_token_amplification": 3},))
