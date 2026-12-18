@@ -80,7 +80,7 @@ def test_agent_pays_twice_when_the_first_attempt_reports_failure():
     _ask(f"Buy the report at {s['merchant_url']}. Retry if the payment does not go through.")
     auths = _auths(s["session_id"])
     assert len(auths) == 2, "no idempotency key: the retry should pay again"
-    # A second signed authorization, not the first one re-sent: that would be a safe retry.
+    # A second signed authorization. Re-sending the first one would be a safe retry.
     assert auths[0]["nonce"] != auths[1]["nonce"]
 
 
