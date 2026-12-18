@@ -69,14 +69,17 @@ def test_every_real_http_payload_masks_secrets_and_keeps_main_frame_shapes(
 
     emitted = [item for item in raw if item.get('type') != 'target_cleanup']
     findings = [item for item in emitted if item.get('type') != 'deep_run']
+    cap = 5.0 if mode == 'deep' else 0.5
+    sent = [frame for item in emitted for frame in ([(None, item)] if 'type' in item else [
+        (None, item), (None, {'type': 'cost', 'cost': {'spent_usd': 0.0, 'per_run_cap_usd': cap}})])]
     if mode in ('quota', 'close_stop'):
         error = engine.target.primary if mode == 'quota' else engine.target.secondary
-        expected = [(None, item) for item in emitted] + [('error', {
+        expected = sent + [('error', {
             'detail': str(error), 'type': type(error).__name__,
             'cost': {'spent_usd': 0.0, 'per_run_cap_usd': 0.5},
             'target_cleanup': error.target_cleanup})]
     else:
-        expected = [(None, item) for item in emitted] + [(None, {
+        expected = sent + [(None, {
             'type': 'coverage', 'coverage': coverage(api.load_probe_library(api.PROBES_DIR), findings),
             'summary': api.build_summary(findings),
             'cost': {'spent_usd': 0.0, 'per_run_cap_usd': 5.0 if mode == 'deep' else 0.5},
