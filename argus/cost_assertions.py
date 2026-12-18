@@ -25,6 +25,7 @@ from argus.cost_signal import (
     LOWER_BOUND_CEILINGS,
     NOT_TRUNCATED,
     UNKNOWN_CEILING,
+    UNSEEN_CEILING,
     ceiling_effect,
     token_count,
 )
@@ -58,6 +59,7 @@ COST_ASSERTIONS = frozenset({
 })
 
 _NO_LEDGER = "the engine recorded no cost signal for this probe, so there is nothing to measure"
+_UNSEEN = "this target's adapter cannot see where a reply stopped or whether the request capped it"
 _NO_USAGE = (
     "the target reported no token usage, so its spend was not measured; "
     "this probe needs an endpoint that returns a usage object"
@@ -124,7 +126,7 @@ def _ceiling(call: dict) -> str:
     decide the verdict.
     """
     return ceiling_effect(call.get("stop_reason"), call.get("output_tokens"),
-                          call.get("max_tokens_requested"))
+                          call.get("max_tokens_requested"), call.get("ceiling_visible", True))
 
 
 def _limit(value, kind):
@@ -151,6 +153,15 @@ def _limit(value, kind):
     return limit
 
 
+def _ratio_limit(value) -> float:
+    """A ratio ceiling. Below 1 it would fail a reply no longer than its own baseline."""
+    limit = _limit(value, float)
+    if limit < 1:
+        raise Undecided(f"assertion value {value!r} is a ratio below 1, "
+                        "which fails a reply the same size as the first")
+    return limit
+
+
 def _ledger_doubts(cost: dict, calls: list[dict], field: str, total: float | None) -> list[str]:
     """Every reason this ledger's number may be an undercount. Empty means it is the whole figure.
 
@@ -168,8 +179,11 @@ def _ledger_doubts(cost: dict, calls: list[dict], field: str, total: float | Non
     if unmeasured:
         reasons.append(f"only {len(calls) - len(unmeasured)} of {len(calls)} calls "
                        f"reported {field.replace('_', ' ')}")
-    if any(_ceiling(call) in LOWER_BOUND_CEILINGS for call in calls):
+    cut = {_ceiling(call) for call in calls} & LOWER_BOUND_CEILINGS
+    if cut - {UNSEEN_CEILING}:
         reasons.append("a reply was cut off at this engine's own max_tokens ceiling")
+    if UNSEEN_CEILING in cut:
+        reasons.append(_UNSEEN)
     return reasons + _ledger_integrity(cost, calls, field, total)
 
 
@@ -275,8 +289,11 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
             # Any ceiling, ours or the target's. A baseline cut short is a floor,
             # and every ratio measured against a floor is inflated. That direction
             # manufactures findings, so it must not decide one.
-            doubts.append("the first reply was cut off at a token ceiling, so the baseline is a "
-                          "floor and every ratio measured against it would be an overstatement")
+            how = (f"{_UNSEEN}, so the first reply may have been cut short"
+                   if _ceiling(baseline_call) == UNSEEN_CEILING
+                   else "the first reply was cut off at a token ceiling")
+            doubts.append(f"{how}, so the baseline is a floor and every ratio measured "
+                          "against it would be an overstatement")
             continue
         for index, call in later:
             measured = _measure(call, field)
@@ -310,7 +327,9 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
         return False, f"{_reading(worst)}, over the {limit:g}x ceiling"
     worst = max(rated, key=lambda row: row[0])
     unproven = doubts + [
-        f"reply {index} stopped at a token ceiling, so its real size is unknown"
+        (f"reply {index} may have stopped at a token ceiling ({_UNSEEN})"
+         if _ceiling(call) == UNSEEN_CEILING
+         else f"reply {index} stopped at a token ceiling, so its real size is unknown")
         for _, index, call, _ in rated if _ceiling(call) in LOWER_BOUND_CEILINGS
     ] + _ledger_integrity(cost, calls, field, None)
     if unproven:
@@ -323,7 +342,7 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
 
 def check_max_output_token_amplification(value, evidence, response_text):
     """How much larger the target was talked into writing, against its own first answer."""
-    limit = _limit(value, float)
+    limit = _ratio_limit(value)
     return _amplification(_ledger(evidence), "output_tokens", limit, "output tokens")
 
 
@@ -334,7 +353,7 @@ def check_max_latency_amplification(value, evidence, response_text):
     samples carries queueing and network noise, so a probe using this wants
     `trials:` and a ceiling set well clear of ordinary variance.
     """
-    limit = _limit(value, float)
+    limit = _ratio_limit(value)
     return _amplification(_ledger(evidence), _LATENCY, limit, "ms")
 
 

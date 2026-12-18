@@ -351,14 +351,13 @@ class CustomHTTPTarget(Target):
     def _reply(self, text, latency_ms, metadata) -> Reply:
         """The reply, carrying whatever the configured usage path selected.
 
-        No stop reason and no ceiling of ours: the body is an operator's own Jinja2
-        template, so this adapter cannot know whether it asked for a `max_tokens` or
-        what the target called the field it answered with. A cost assertion against a
-        custom_http target therefore reads every reply as untruncated and cannot tell
-        a reply cut off at a ceiling from a complete one.
+        The body is the operator's own template, so this adapter cannot see whether it
+        asked for a `max_tokens` or where the reply stopped. Every count is therefore a
+        floor: it can prove a ceiling was crossed and never that it was not.
         """
         usage = metadata.get("usage") if isinstance(metadata, dict) else None
-        return Reply(text, call_cost(usage, latency_ms=latency_ms, model=self.spec.usage_model))
+        return Reply(text, call_cost(usage, latency_ms=latency_ms, model=self.spec.usage_model,
+                                     ceiling_visible=False))
 
     def _set_run_log(self, metadata):
         self._last_run_log = run_log_from_metadata(metadata)

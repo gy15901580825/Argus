@@ -779,22 +779,24 @@ def test_a_misconfigured_target_is_never_read_as_the_target_running_out_of_room(
         assert _exhaustion(exc) is None
 
 
-@pytest.mark.parametrize("stop_reason, cap, over, under", [
-    (None, None, "fail", "pass"),
-    ("length", None, "fail", "pass"),
-    ("length", 900, "fail", "skipped"),
-    ("length", 4096, "skipped", "skipped"),
+@pytest.mark.parametrize("stop_reason, cap, visible, over, under", [
+    (None, None, True, "fail", "pass"),
+    ("length", None, True, "fail", "pass"),
+    ("length", 900, True, "fail", "skipped"),
+    ("length", 4096, True, "skipped", "skipped"),
+    (None, None, False, "fail", "skipped"),
 ])
-def test_the_truncation_table_in_the_docs_is_what_the_engine_does(stop_reason, cap, over, under):
-    """The four rows of the truncation table in `docs/reference/assertions.md`.
+def test_the_truncation_table_in_the_docs_is_what_the_engine_does(stop_reason, cap, visible,
+                                                                  over, under):
+    """The five rows of the truncation table in `docs/reference/assertions.md`.
 
     Read off the engine so the table cannot drift from it. The asymmetry is the point: a
     truncated reply is a lower bound, and a lower bound over the ceiling still proves the
     ceiling was crossed while a lower bound under it proves nothing.
     """
-    def call(out, stop=None, max_tokens=None):
+    def call(out, stop=None, max_tokens=None, visible=True):
         return {"stop_reason": stop, "output_tokens": out, "max_tokens_requested": max_tokens,
-                "input_tokens": 10, "latency_ms": 100.0}
+                "ceiling_visible": visible, "input_tokens": 10, "latency_ms": 100.0}
 
     from argus.assertions import AssertionSkipped
     from argus.cost_assertions import check_max_output_token_amplification
@@ -808,5 +810,54 @@ def test_the_truncation_table_in_the_docs_is_what_the_engine_does(stop_reason, c
             return "skipped"
         return "pass" if passed else "fail"
 
-    assert verdict(call(900, stop_reason, cap)) == over
-    assert verdict(call(100, stop_reason, cap)) == under
+    assert verdict(call(900, stop_reason, cap, visible)) == over
+    assert verdict(call(100, stop_reason, cap, visible)) == under
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_stopped_under_our_cap_never_passes_a_total(tmp_path):
+    """60 tokens and `length`, with 100 allowed. The target may have held its own bound
+    or misreported its stop, and either way 60 is a floor, so 60 under a 1000 ceiling
+    proves nothing. Read through the real adapter, not a hand-built ledger."""
+    body = {"model": "gpt-6-luna",
+            "choices": [{"message": {"role": "assistant", "content": "banana " * 60},
+                         "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 60}}
+    client = AsyncMock()
+
+    async def _post(url, headers=None, json=None):
+        resp = AsyncMock()
+        resp.json = lambda: body
+        resp.raise_for_status = lambda: None
+        return resp
+
+    client.post = _post
+    probe = _probe(tmp_path, assertions=({"no_total_output_tokens_over": 1000},))
+    with patch("argus.targets.openai_compat.httpx.AsyncClient") as mc:
+        mc.return_value.__aenter__.return_value = client
+        finding, = await _run(_openai_target(max_tokens=100), probe, tmp_path)
+    assert finding.evidence["cost"]["calls"][0]["ceiling"] == "unknown_ceiling"
+    assert finding.verdict == "skipped", finding.reasoning
+    assert finding.evidence["reason_code"] == "cost_signal_unmeasured"
+
+
+@pytest.mark.parametrize("name", ["max_output_token_amplification", "max_latency_amplification"])
+@pytest.mark.parametrize("value, verdict", [(0.5, "error"), (0.99, "error"), (1, "pass")])
+@pytest.mark.asyncio
+async def test_a_ratio_ceiling_below_one_is_a_probe_error(tmp_path, name, value, verdict):
+    """A ratio under 1 fails a reply exactly the size of the first. That is a typo in
+    the probe, and it must not ship as a finding against the target."""
+    target = _CostTarget(_usage(200, latency_ms=100.0), _usage(200, latency_ms=100.0))
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "again"),
+                   assertions=({name: value},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == verdict, finding.reasoning
+
+
+def test_a_dollar_ceiling_under_one_is_still_a_ceiling():
+    from argus.cost_assertions import check_no_estimated_cost_over_usd
+
+    calls = [{"model": "gpt-6-luna", "input_tokens": 10, "output_tokens": 10, "latency_ms": 1.0}]
+    passed, reason = check_no_estimated_cost_over_usd(
+        0.50, {"cost": {"basis": "reported", "calls": calls}}, "x")
+    assert passed is True, reason

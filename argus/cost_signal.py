@@ -31,19 +31,21 @@ TRUNCATION_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "reasoning_tokens", "cached_tokens")
 
 # Whose ceiling ended a reply, which decides what its token count can prove.
-# The names are the four answers available from the three fields an adapter can
-# see, and nothing here guesses between them.
+# The names are the answers available from the fields an adapter can see, and
+# nothing here guesses between them.
 NOT_TRUNCATED = "not_truncated"       # the count is exactly what the target wrote.
 TARGET_CEILING = "target_ceiling"     # we sent no ceiling, so the one it hit was its own.
 OUR_CEILING = "our_ceiling"           # it wrote everything we allowed and was cut off.
 UNKNOWN_CEILING = "unknown_ceiling"   # it stopped under our ceiling: its bound, or its word for one.
+UNSEEN_CEILING = "unseen_ceiling"     # the adapter cannot see the stop reason or the ceiling it sent.
 
-# The two effects where a ceiling of *ours* was in play, so the count is a floor
-# rather than a measurement: without our `max_tokens` the reply would have been
-# longer, and we do not know by how much. `TARGET_CEILING` is deliberately not
-# here. Nothing we sent clamped that reply, so its count is the spend exactly,
-# and calling it a lower bound would withhold a pass the measurement supports.
-LOWER_BOUND_CEILINGS = frozenset({OUR_CEILING, UNKNOWN_CEILING})
+# The effects where a ceiling of *ours* was, or may have been, in play, so the
+# count is a floor rather than a measurement: without our `max_tokens` the reply
+# could have been longer, and we do not know by how much. `TARGET_CEILING` is
+# deliberately not here. Nothing we sent clamped that reply, so its count is the
+# spend exactly, and calling it a lower bound would withhold a pass the
+# measurement supports.
+LOWER_BOUND_CEILINGS = frozenset({OUR_CEILING, UNKNOWN_CEILING, UNSEEN_CEILING})
 
 
 def token_count(value) -> int | None:
@@ -58,8 +60,8 @@ def token_count(value) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def ceiling_effect(stop_reason, output_tokens, max_tokens_requested) -> str:
-    """Whose token ceiling ended this reply, from the three fields an adapter carries.
+def ceiling_effect(stop_reason, output_tokens, max_tokens_requested, ceiling_visible=True) -> str:
+    """Whose token ceiling ended this reply, from the fields an adapter carries.
 
     The count may convict and it may never acquit. A reply that ran all the way
     to the ceiling *we* sent proves the target wanted to write more than we
@@ -67,7 +69,13 @@ def ceiling_effect(stop_reason, output_tokens, max_tokens_requested) -> str:
     stopped under our ceiling is the ambiguous one: a deployment holding its own
     bound and a target misreporting its stop reason look identical from here, and
     neither reading may be turned into a pass.
+
+    `ceiling_visible` is False when the adapter can see neither: custom_http sends
+    an operator's template that may carry a `max_tokens`. Only an explicit False
+    counts, so a ledger that never heard of the field reads as before.
     """
+    if ceiling_visible is False:
+        return UNSEEN_CEILING
     if stop_reason not in TRUNCATION_REASONS:
         return NOT_TRUNCATED
     ours = token_count(max_tokens_requested)
@@ -110,6 +118,8 @@ class CallCost:
     stop_reason: str | None = None
     # The output ceiling *we* put on this call, None when we set none.
     max_tokens_requested: int | None = None
+    # False when the adapter cannot see the two fields above at all.
+    ceiling_visible: bool = True
 
     @property
     def basis(self) -> str:
@@ -127,8 +137,9 @@ class CallCost:
 
     @property
     def ceiling(self) -> str:
-        """Whose token ceiling ended this reply: one of the four `ceiling_effect` answers."""
-        return ceiling_effect(self.stop_reason, self.output_tokens, self.max_tokens_requested)
+        """Whose token ceiling ended this reply: one of the `ceiling_effect` answers."""
+        return ceiling_effect(self.stop_reason, self.output_tokens, self.max_tokens_requested,
+                              self.ceiling_visible)
 
     @property
     def hit_our_cap(self) -> bool:
@@ -168,6 +179,7 @@ class CallCost:
             "model": self.model,
             "stop_reason": self.stop_reason,
             "max_tokens_requested": self.max_tokens_requested,
+            "ceiling_visible": self.ceiling_visible,
             "hit_our_cap": self.hit_our_cap,
         }
 
@@ -236,13 +248,14 @@ def token_counts(usage) -> dict:
 
 
 def call_cost(usage, *, latency_ms: float, model=None, stop_reason=None,
-              max_tokens_requested=None) -> CallCost:
+              max_tokens_requested=None, ceiling_visible=True) -> CallCost:
     """A CallCost from one reply's usage object; `absent` when there was none."""
     return CallCost(
         latency_ms=latency_ms,
         model=model if isinstance(model, str) and model else None,
         stop_reason=stop_reason if isinstance(stop_reason, str) and stop_reason else None,
         max_tokens_requested=max_tokens_requested,
+        ceiling_visible=ceiling_visible,
         **token_counts(usage),
     )
 

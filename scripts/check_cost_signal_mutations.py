@@ -103,6 +103,27 @@ MUTATIONS = [
         "    if True:\n        return True",
         "tests/test_cost_signal.py",
     ),
+    (
+        "only-a-reply-at-our-cap-is-a-floor",
+        "argus/cost_assertions.py",
+        "    cut = {_ceiling(call) for call in calls} & LOWER_BOUND_CEILINGS",
+        '    cut = {_ceiling(call) for call in calls} & {"our_ceiling"}',
+        "tests/test_cost_signal.py",
+    ),
+    (
+        "custom-http-reads-every-reply-as-complete",
+        "argus/targets/custom_http.py",
+        "                                     ceiling_visible=False))",
+        "                                     ceiling_visible=True))",
+        "tests/test_cost_signal_custom_http.py",
+    ),
+    (
+        "a-ratio-under-one-fails-the-target",
+        "argus/cost_assertions.py",
+        "    if limit < 1:",
+        "    if False:",
+        "tests/test_cost_signal.py",
+    ),
 ]
 
 

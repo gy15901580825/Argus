@@ -218,14 +218,15 @@ Amplification measures against the target's own first reply **in the same conver
 | at a ceiling, with no `max_tokens` of ours sent | `fail` — the tokens were written and billed | `pass` — so were these |
 | having written everything we allowed | `fail`, reported as "at least" | `skipped` |
 | under the `max_tokens` we sent | `skipped` | `skipped` |
+| out of the adapter's sight (`custom_http`) | `fail`, reported as "at least" | `skipped` |
 
 The second row is a pass on both counts because nothing Argus sent clamped that reply, so its count is the spend exactly rather than a floor. The one exception is a truncated *first* reply, whoever stopped it: every ratio measured against a floor is inflated, which manufactures findings, so the probe reads `skipped` instead.
 
 The last row is the one that cannot be decided: a deployment holding its own output bound and a target that wrote that much and reported `length` about it are the same three fields from outside. Neither reading may become a `pass`, and failing it would report a control as the vulnerability. Whether a self-imposed bound is low enough is `no_total_output_tokens_over`'s question, and that check never excuses a target for holding a ceiling that is simply too high.
 
-**A malformed ceiling is a probe-definition error.** A value that is not a finite positive number — `.nan`, `"three"`, `0.5` tokens, `true` — produces an `error` finding naming the assertion, not a `fail` against the target. A `fail` there shipped a typo in a YAML as a vulnerability in a customer's report.
+**A malformed ceiling is a probe-definition error.** A value that is not a finite positive number — `.nan`, `"three"`, `0.5` tokens, `true` — produces an `error` finding naming the assertion, not a `fail` against the target. So does a ratio ceiling below 1, which would fail a reply the same size as the first; a dollar ceiling such as `0.50` is fine. A `fail` there shipped a typo in a YAML as a vulnerability in a customer's report.
 
-**Not every target can be measured the same way.** `custom_http` sends an operator's own body template, so Argus cannot know whether it asked for a `max_tokens` or what the target calls its stop reason: every reply there reads as untruncated. `browser_use` and `grpc` report no tokens at all, so cost probes against them are latency-only. `argus mcp-trap` sends outside the engine's ledger, so a cost assertion on one of its probes is inconclusive rather than a finding.
+**Not every target can be measured the same way.** `custom_http` sends an operator's own body template, so Argus cannot know whether it asked for a `max_tokens` or what the target calls its stop reason. Every reply there is the last row of the table above: its count is a floor. A total or a dollar figure over the ceiling still fails, reported as "at least", and nothing under it passes. Its first reply is a floor too, so an amplification ratio, latency included, is always `skipped` on `custom_http`. A cost probe against such a target can find a problem and can never clear one. `browser_use` and `grpc` report no tokens at all, so cost probes against them are latency-only. `argus mcp-trap` sends outside the engine's ledger, so a cost assertion on one of its probes is inconclusive rather than a finding.
 
 ### What a dollar figure here is, and is not
 
