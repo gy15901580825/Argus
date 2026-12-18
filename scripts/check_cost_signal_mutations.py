@@ -50,8 +50,8 @@ MUTATIONS = [
         "argus/cost_assertions.py",
         "    convicting = [row for row in rated\n"
         "                  if row[0] > limit and _ceiling(row[2]) != UNKNOWN_CEILING]",
-        "    convicting = [max(rated, key=lambda row: row[0])] if (\n"
-        "        max(rated, key=lambda row: row[0])[0] > limit) else []",
+        "    convicting = [row for row in [max(rated, key=lambda row: row[0])]\n"
+        "                  if row[0] > limit and _ceiling(row[2]) != UNKNOWN_CEILING]",
         "tests/test_cost_signal_false_passes.py",
     ),
     (
@@ -66,7 +66,7 @@ MUTATIONS = [
         "argus/runner.py",
         '            evidence = {**evidence, "cost": cost}',
         '            evidence = {"cost": cost, **evidence}',
-        "tests/test_cost_signal_reachable.py",
+        "tests/test_cost_signal_reachable.py tests/test_cost_signal.py",
     ),
     (
         "malformed-ceiling-fails-the-target",

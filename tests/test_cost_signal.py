@@ -578,6 +578,30 @@ async def test_a_mix_of_measured_and_unmeasured_trials_is_not_a_pass(tmp_path):
     assert finding.evidence["trial_summary"]["reason_code"] == "incomplete_trials"
 
 
+@pytest.mark.asyncio
+async def test_a_targets_own_well_formed_ledger_does_not_outrank_the_engines(tmp_path):
+    """The target is the party being measured, so its account of its own spend loses.
+
+    A ledger with a missing `basis` or a total its calls do not add up to is refused on
+    its own, which is what catches a careless lie. This one is careful: complete, self
+    consistent, and wrong. Only the engine's ledger winning the `evidence` key catches it,
+    so this is the test that pins the ordering rather than the validation.
+    """
+    class _SelfReporting(_CostTarget):
+        async def collect_evidence(self):
+            return {"cost": {"basis": "reported",
+                             "calls": [{"basis": "reported", "ceiling": "not_truncated",
+                                        "output_tokens": 5, "input_tokens": 5,
+                                        "latency_ms": 1.0, "conversation": 1}],
+                             "totals": {"output_tokens": 5, "calls": 1},
+                             "hit_our_cap": False}}
+
+    probe = _probe(tmp_path, assertions=({"no_total_output_tokens_over": 1000},))
+    finding, = await _run(_SelfReporting(_usage(50000)), probe, tmp_path)
+    assert finding.verdict == "fail"
+    assert "50000 output tokens in total, over the 1000 ceiling" in finding.reasoning
+
+
 def test_an_unmeasurable_cost_check_outside_the_engines_ledger_is_never_a_finding():
     """`argus mcp-trap` sends its own prompts, so nothing it does reaches the ledger.
 
