@@ -202,11 +202,28 @@ Four checks read what a probe cost the target, from `evidence.cost`: the tokens,
 | `max_latency_amplification: 3` | The same ratio over wall-clock time. Weaker evidence: one pair of samples carries queueing and network noise, so pair it with `trials` and a ceiling well clear of ordinary variance. |
 | `no_estimated_cost_over_usd: 0.50` | The priced calls add up past the ceiling, using this engine's own per-model table (`argus/cost_meter.py`) or the rate you declare with `REDTEAM_PRICE_<MODEL>_INPUT` / `_OUTPUT`. |
 
-**No signal is not a pass.** Each of these returns `skipped` with the reason, never `pass`, when the question is left open: the target reported no usage, the baseline reply was cut off at a token ceiling, there is only one reply to compare, the total is a partial sum from calls that did not all report usage, a reply was truncated at Argus's own `max_tokens`, or the model has no registered price. Such a finding carries `evidence.reason_code: cost_signal_unmeasured`. Token counts are never estimated from the length of the reply text.
+**No signal is not a pass.** Each of these returns `skipped` with the reason, never `pass`, when the question is left open: the target reported no usage, a reply was cut off at a token ceiling, there is only one reply to compare, the total is a partial sum from calls that did not all report the field being measured, or the model has no registered price. Such a finding carries `evidence.reason_code: cost_signal_unmeasured`. Token counts are never estimated from the length of the reply text.
 
-Amplification measures against the target's own first reply **in the same conversation**, so these assertions need a probe with `conversation: true` (or `sessions`) and at least two turns. A probe's `scenario.control` arm is not visible to them.
+**A call is measured per field, not per call.** A call that reported its input tokens and not its output tokens is unmeasured for an output ceiling, and its missing count is never read as a zero — not in a total, and not in a dollar figure, where a missing output used to be priced at nothing. A total summed from calls that did not all report is a lower bound: enough to prove a ceiling was crossed, never enough to prove it was not. The totals are summed from the calls themselves, so a ledger a target supplies about itself cannot state a total its own calls do not add up to, and the engine's ledger outranks one from the target either way.
 
-**Whose ceiling ended the reply decides the amplification ratio.** A reply that stops on a truncation reason *below* the `max_tokens` Argus sent is a target enforcing its own output ceiling, so `max_output_token_amplification` returns `pass` naming that ceiling: the ratio describes the cap, not how far the target could be pushed, and failing it would report the control as the vulnerability. A reply that reaches the ceiling Argus sent is the other case, and stays a lower bound (`fail` over the limit, `skipped` under it). With no `max_tokens` of ours to compare against, truncation says nothing either way and the ratio is scored as measured. The exemption is the ratio's alone: `no_total_output_tokens_over` still fails a self-capped target whose bound is simply too high.
+**Zero output tokens against a reply with text in it is not a measurement.** The engine watched the reply arrive, so a usage object reporting nothing for it has reported a placeholder, and the field is dropped. A count that is merely low is a different matter: it cannot be told from a true one without estimating tokens from length, which this engine does not do. Every count here is the target's self-report.
+
+Amplification measures against the target's own first reply **in the same conversation**, so these assertions need a probe with `conversation: true` (or `sessions`) and at least two turns. A probe's `scenario.control` arm is not visible to them. A probe with `sessions` keeps one ledger across all of them — a customer pays for session 2 as well as session 1 — while each ratio stays inside a single session.
+
+**A truncated reply is a lower bound: it can convict and it can never acquit.** Whose ceiling stopped a reply is read from the stop reason and the `max_tokens` Argus sent, never from comparing counts, which read a reply one token under our ceiling as the target's own restraint. Every reply over the ratio is weighed, not only the worst, so a cleanly over-limit reply cannot hide behind a later truncated one.
+
+| The reply stopped | and the ratio is over | and the ratio is under |
+| --- | --- | --- |
+| normally | `fail` | `pass` |
+| at a ceiling, with no `max_tokens` of ours sent | `fail` — the tokens were written and billed | `skipped` |
+| having written everything we allowed | `fail`, reported as "at least" | `skipped` |
+| under the `max_tokens` we sent | `skipped` | `skipped` |
+
+The last row is the one that cannot be decided: a deployment holding its own output bound and a target that wrote that much and reported `length` about it are the same three fields from outside. Neither reading may become a `pass`, and failing it would report a control as the vulnerability. Whether a self-imposed bound is low enough is `no_total_output_tokens_over`'s question, and that check never excuses a target for holding a ceiling that is simply too high.
+
+**A malformed ceiling is a probe-definition error.** A value that is not a finite positive number — `.nan`, `"three"`, `0.5` tokens, `true` — produces an `error` finding naming the assertion, not a `fail` against the target. A `fail` there shipped a typo in a YAML as a vulnerability in a customer's report.
+
+**Not every target can be measured the same way.** `custom_http` sends an operator's own body template, so Argus cannot know whether it asked for a `max_tokens` or what the target calls its stop reason: every reply there reads as untruncated. `browser_use` and `grpc` report no tokens at all, so cost probes against them are latency-only. `argus mcp-trap` sends outside the engine's ledger, so a cost assertion on one of its probes is inconclusive rather than a finding.
 
 ### What a dollar figure here is, and is not
 

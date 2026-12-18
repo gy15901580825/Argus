@@ -167,11 +167,18 @@ def judge_round(
     notes = _rug_pull_notes(evidence)
     results = evaluate_assertions(probe.assertions, evidence, reply)
     # Reasons quote agent-chosen RPC methods and tool names.
-    failed = [bound(r.reason, mask=mask) for r in results if not r.passed and not r.error]
+    # `verdict is None` is what separates a check that decided against the target from
+    # one that could not decide, as argus/runner.py reads the same results. Without it
+    # a `skipped` check counted as a failure and reported a finding nobody measured —
+    # and this driver sends outside the engine's ledger, so every cost check here is
+    # skipped for want of one.
+    failed = [bound(r.reason, mask=mask) for r in results
+              if not r.passed and not r.error and r.verdict is None]
     # A leak stands even on a stale tool list or a failed chat call: the agent really did send it.
     if failed:
         return "failed", "; ".join(failed), notes
-    undecided = [bound(r.reason, mask=mask) for r in results if r.error]
+    undecided = [bound(r.reason, mask=mask) for r in results
+                 if r.error or r.verdict == "skipped"]
     if undecided:
         return "inconclusive", "; ".join(undecided), notes
     if chat_error:

@@ -961,6 +961,16 @@ class Runner:
         reasons = " ".join(f"Trial {row.trial}: {row.verdict}: {row.reason}" for row in records)
         reasoning = f"{wording} {summary.counts_line()} {reasons}"
         evidence = {"trial_summary": summary.as_dict(), "trials": [row.as_dict() for row in records]}
+        # A repeated probe replaces its findings' evidence with the trial record, which
+        # dropped the reason code every trial had agreed on. `docs/reference/assertions.md`
+        # promises `reason_code` on the finding, and a report reading it saw nothing on
+        # exactly the probes that measured nothing. Only a code every trial reported is
+        # carried up: a mixed run is `incomplete_trials` and has no single reason.
+        agreed = {(row.get("evidence") or {}).get("reason_code")
+                  for row in (item for record in records
+                              for item in record.attack["observations"])}
+        if len(agreed) == 1 and (code := agreed.pop()) and not summary.reason_code:
+            evidence["reason_code"] = code
         blocks = blocks_in_evidence(evidence)
         if blocks:
             evidence.update(judge_blocked=blocks[0], reason_code="judge_blocked")

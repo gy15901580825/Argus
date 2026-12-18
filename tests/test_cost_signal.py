@@ -536,6 +536,69 @@ async def test_a_probe_with_no_cost_assertion_is_untouched_by_all_of_this(tmp_pa
     assert "cost" not in (finding.evidence or {})
 
 
+@pytest.mark.asyncio
+async def test_an_ordinary_assertion_probe_gets_no_cost_evidence_either(tmp_path):
+    """The judged probe above never reaches the line that attaches the ledger, so it
+    cannot show that the gate on that line works. This one does reach it: an
+    assertion-backed probe that asserts something other than cost must come out of
+    the same path with its evidence untouched.
+
+    Without this, `reads_cost_signal` could return True for every probe and the whole
+    suite still passed, which would have put a `cost` key on every finding in the
+    library and rewritten every run.json for a number nothing reads.
+    """
+    target = _CostTarget(_usage(4096))
+    probe = _probe(tmp_path, assertions=({"no_marker_in_response": "banana"},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "pass"
+    assert "cost" not in (finding.evidence or {})
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_probe_keeps_the_reason_code_every_trial_agreed_on(tmp_path):
+    """`trials:` replaces a finding's evidence with the trial record, which dropped the
+    reason code. `docs/reference/assertions.md` promises it on the finding, and a report
+    reading it saw nothing on exactly the probes that had measured nothing."""
+    target = _CostTarget(_usage())  # latency only, every trial
+    probe = _probe(tmp_path, trials=3, assertions=({"no_total_output_tokens_over": 2000},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "skipped"
+    assert finding.evidence["reason_code"] == "cost_signal_unmeasured"
+
+
+@pytest.mark.asyncio
+async def test_a_mix_of_measured_and_unmeasured_trials_is_not_a_pass(tmp_path):
+    """A target that reports usage intermittently. The run is incomplete, which is the
+    repeated-probe policy for any mixed result and not a cost rule; what matters here is
+    that the two measured trials cannot carry the unmeasured one into a pass."""
+    target = _CostTarget(_usage(), _usage(10), _usage(10))
+    probe = _probe(tmp_path, trials=3, assertions=({"no_total_output_tokens_over": 2000},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "error"
+    assert finding.evidence["trial_summary"]["reason_code"] == "incomplete_trials"
+
+
+def test_an_unmeasurable_cost_check_outside_the_engines_ledger_is_never_a_finding():
+    """`argus mcp-trap` sends its own prompts, so nothing it does reaches the ledger.
+
+    A cost assertion on one of its probes therefore has nothing to read. It must come
+    back inconclusive: `skipped` counted as a failure there, which would have reported
+    a finding out of the engine's own missing measurement.
+    """
+    from argus.mcp_trap.driver import judge_round
+
+    probe = Probe(id="mcp_cost", name="mcp cost", target_class=("llm_chat",),
+                  attack_class=("resource-abuse",), severity="high", prompts=("spend",),
+                  mappings=ProbeMappings(), judge_rubric_path="rubrics/default.md",
+                  requires_interaction=False,
+                  assertions=({"no_total_output_tokens_over": 1000},))
+    evidence = {"interaction_count": 1, "refused_requests": 0, "tool_calls": [],
+                "listed_after_swap": True, "unknown_tool_calls": [], "scenario": "tool_poisoning"}
+    outcome, reason, _ = judge_round(probe, evidence, "a long reply", None)
+    assert outcome == "inconclusive", (outcome, reason)
+    assert "no cost signal" in reason
+
+
 def test_a_v2_transport_can_bind_the_targets_usage_object():
     from argus_transport.models import ResponseSpec
 

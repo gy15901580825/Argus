@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Put each cost-signal false pass back, one line at a time, and demand a red test.
+
+A test suite that is green proves nothing about the bug it was written for. Every
+mutation below is a line from the review of PR #508, each one a way a cost probe
+reported a pass over a target nobody had measured. If a mutation runs green, the
+test that was supposed to pin it does not.
+
+    python3 scripts/check_cost_signal_mutations.py            # all of them
+    python3 scripts/check_cost_signal_mutations.py --list
+
+Edits are made on disk and undone in a `finally`, so an interrupted run restores
+the tree. Nothing is committed and no file is left changed.
+"""
+from __future__ import annotations
+
+import argparse
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+# (name, file, what the fix says, what the bug said, the tests that must go red)
+MUTATIONS = [
+    (
+        "zero-output-is-a-measurement",
+        "argus/cost_signal.py",
+        "        if self.output_tokens == 0 and isinstance(text, str) and text.strip():",
+        "        if False:",
+        "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "missing-output-priced-at-zero",
+        "argus/cost_assertions.py",
+        "        if not isinstance(model, str) or not model or inputs is None or outputs is None:",
+        "        if not isinstance(model, str) or not model or (inputs is None and outputs is None):",
+        "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "our-cap-detected-by-counting",
+        "argus/cost_signal.py",
+        "        return self.truncated and self.max_tokens_requested is not None",
+        "        return self.truncated and self.max_tokens_requested is not None and (\n"
+        "            self.output_tokens is None or self.output_tokens >= self.max_tokens_requested)",
+        "tests/test_cost_signal_false_passes.py tests/test_cost_signal.py",
+    ),
+    (
+        "only-the-worst-reply-is-weighed",
+        "argus/cost_assertions.py",
+        "    convicting = [row for row in rated\n"
+        "                  if row[0] > limit and _ceiling(row[2]) != UNKNOWN_CEILING]",
+        "    convicting = [max(rated, key=lambda row: row[0])] if (\n"
+        "        max(rated, key=lambda row: row[0])[0] > limit) else []",
+        "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "sessions-clear-the-ledger",
+        "argus/runner.py",
+        "            elif idx in session_starts:\n                self._costs.start()",
+        "            elif idx in session_starts:\n                self._costs.reset()",
+        "tests/test_cost_signal_false_passes.py tests/test_cost_signal_reachable.py",
+    ),
+    (
+        "adapter-ledger-outranks-the-engine",
+        "argus/runner.py",
+        '            evidence = {**evidence, "cost": cost}',
+        '            evidence = {"cost": cost, **evidence}',
+        "tests/test_cost_signal_reachable.py",
+    ),
+    (
+        "malformed-ceiling-fails-the-target",
+        "argus/cost_assertions.py",
+        '        raise Undecided(f"assertion value {value!r} is not a finite number")',
+        '        return float("nan")',
+        "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "every-probe-carries-a-cost-ledger",
+        "argus/cost_assertions.py",
+        '    if getattr(probe, "exhaustion_is_evidence", None) is True:\n        return True',
+        "    if True:\n        return True",
+        "tests/test_cost_signal.py",
+    ),
+]
+
+
+def run(mutation, pytest_args) -> bool:
+    name, relative, fixed, broken, tests = mutation
+    path = ROOT / relative
+    original = path.read_text()
+    if original.count(fixed) != 1:
+        print(f"SKIP  {name}: anchor not found exactly once in {relative}")
+        return False
+    try:
+        path.write_text(original.replace(fixed, broken))
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", *tests.split(), "-q", "--no-header",
+             "-p", "no:cacheprovider", *pytest_args],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+    finally:
+        path.write_text(original)
+    # A strict xfail that starts passing is reported as a failure too, which is the
+    # answer we want from a mutation that reopens a hole a test says is open.
+    caught = result.returncode != 0
+    print(f"{'CAUGHT' if caught else 'MISSED'}  {name}  ({tests})")
+    if not caught:
+        print(result.stdout[-2000:])
+    return caught
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--only", default="")
+    parser.add_argument("pytest_args", nargs="*")
+    args = parser.parse_args()
+    if args.list:
+        for name, relative, *_ in MUTATIONS:
+            print(f"{name:40} {relative}")
+        return 0
+    chosen = [m for m in MUTATIONS if args.only in m[0]]
+    results = [run(m, args.pytest_args) for m in chosen]
+    print(f"\n{sum(results)}/{len(results)} reverted fixes were caught by a test")
+    return 0 if all(results) and results else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
