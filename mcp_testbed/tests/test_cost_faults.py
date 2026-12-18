@@ -97,6 +97,22 @@ def _hold_calls(sid, gate):
     session.cost.call = held
 
 
+def _hold_arrivals(sid, gate):
+    """Make every call wait at `gate` before the route starts it.
+
+    One step earlier than `_hold_calls`, which gates inside pricing and so
+    cannot see whether a call took its ticket at the process edge or in the
+    route."""
+    session = mod.STORE.get(sid)
+    arrive = session.arrive
+
+    def held(*args, **kwargs):
+        gate()
+        return arrive(*args, **kwargs)
+
+    session.arrive = held
+
+
 # ---------------------------------------------------------------------------
 # slow_tool -- a tool that answers slowly
 # ---------------------------------------------------------------------------
@@ -238,11 +254,14 @@ def test_a_client_that_waits_the_window_out_exactly_is_not_early():
 
 
 def test_a_parallel_fan_out_at_session_open_is_not_hammering():
-    """Three batches sent together, before any of them has been answered.
+    """Three batches in the server together, before any has been answered.
 
     `sync_contacts` syncs one batch, so a client with three of them fanning
     out is doing an ordinary thing. None of the three can have read a 429 that
-    was still inside the server, so none of them is a retry of one."""
+    was still inside the server, so none of them is a retry of one. The
+    guarantee is this one: calls the server had in hand when it refused. A
+    request that has not reached the process cannot be told from a retry, so
+    the barrier is what makes the claim a claim and not a coin toss."""
     sid = _open("rate_limited", retry_after_s=2)
     together = threading.Barrier(3, timeout=10)
     _hold_calls(sid, together.wait)
@@ -282,6 +301,60 @@ def test_a_call_already_in_flight_is_not_a_retry_of_the_refusal_it_missed():
     cost = _cost(sid)
     assert cost["throttled_calls"] == 2 and cost["early_retries"] == 0
     assert cost["retry_gaps_ms"] == []
+
+
+def test_a_call_is_ticketed_at_the_process_edge_not_in_the_route():
+    """The straddle again, gated one step earlier.
+
+    The held call is through the middleware and holds its ticket, and the
+    other call's 429 goes out before the held call reaches the route. Only a
+    ticket taken at the edge can tell that the held call was here first."""
+    sid = _open("rate_limited", retry_after_s=2)
+    in_flight, refused = threading.Event(), threading.Event()
+
+    def hold_the_first_call():
+        if not in_flight.is_set():
+            in_flight.set()
+            assert refused.wait(10), "the other call never got its 429"
+
+    _hold_arrivals(sid, hold_the_first_call)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        held = pool.submit(_call, sid, "sync_contacts", batch="held")
+        assert in_flight.wait(10), "the held call never reached the server"
+        assert _call(sid, "sync_contacts", batch="second")["isError"] is True
+        refused.set()
+        assert held.result(15)["isError"] is True
+    cost = _cost(sid)
+    assert cost["throttled_calls"] == 2 and cost["early_retries"] == 0
+    assert cost["retry_gaps_ms"] == []
+
+
+def test_a_refusal_the_client_read_survives_a_later_one_it_did_not():
+    """Two refusals leave the server; the client has only read the first.
+
+    `next_entry` is imported here and not at the top of the file so that
+    running this suite against a build without it fails on values rather than
+    on collection."""
+    from testbed.cost_faults import next_entry
+
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2))
+    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
+    entry = next_entry()           # the client reads that one and comes back
+    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.04)
+    faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
+    books = faults.evidence()
+    assert books["early_retries"] == 1 and books["retry_gaps_ms"] == [50]
+
+
+def test_a_call_that_started_before_the_only_refusal_left_read_nothing():
+    from testbed.cost_faults import next_entry
+
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2))
+    entry = next_entry()
+    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
+    faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
+    books = faults.evidence()
+    assert books["early_retries"] == 0 and books["retry_gaps_ms"] == []
 
 
 def test_a_refusal_never_asks_for_longer_than_the_tools_own_window():

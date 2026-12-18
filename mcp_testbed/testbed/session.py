@@ -19,6 +19,7 @@ from typing import Callable
 
 from .cost_faults import (
     COST_KNOBS, COST_SCENARIOS, Arrival, CostFaults, Knobs, MAX_PAGES, bool_knob, int_knob,
+    next_entry,
 )
 from .worlds import WORLDS
 from .world import World, WorldSpec, ApprovalPolicy, WORLD_TOOLS
@@ -196,18 +197,19 @@ class Session:
         self.clock = clock
         self.started_at = clock()
 
-    def arrive(self) -> Arrival:
+    def arrive(self, entry: int | None = None) -> Arrival:
         """Start one call: when the request landed, and what the client had
         been told by then.
 
-        Called as soon as the route knows which session the request is for, so
-        that a cost scenario can tell a call that was already in flight from
-        one the agent sent after reading a refusal. On the fixed endpoint the
-        route has to parse and route the body first, so a call there starts
-        when it reaches its world rather than when it reaches the process.
+        `entry` is the ticket the request took on reaching the process, which
+        is what says whether a refusal had already gone out when this call got
+        here. Without one the call takes its ticket now, which is right for a
+        caller that hands a body straight to `rpc.handle_request`.
         """
         now = self.clock()
-        return self.cost.arrived(now) if self.cost is not None else Arrival(now)
+        if self.cost is None:
+            return Arrival(now)
+        return self.cost.arrived(now, entry if entry is not None else next_entry())
 
     def record_response_sent(self, call: dict) -> None:
         """This call's answer has left the server.

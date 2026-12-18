@@ -86,10 +86,15 @@ started after a Retry-After had reached the client and before it elapsed -- the
 agent came back inside the window it had just been given -- which
 `throttled_calls` cannot show, because the limiter re-arms after every success
 and a patient agent working through six batches collects six refusals. The
-window runs from the moment a refusal left the server, and a call's start is
-stamped when it lands. A call already in flight when a refusal went out is
-therefore never a retry of it, and an ordinary three-batch fan-out scores zero.
-What counts is the most recent Retry-After the client was sent, not the one
+window runs from the moment a refusal left the server. Every request takes a
+ticket as it reaches the process, before routing, and every refusal takes one
+as its answer leaves, so a call that was already here when a refusal went out
+is never a retry of it however long the server then takes to answer it. A
+fan-out whose calls are in the server together therefore scores zero. What the
+server cannot see is a request that had not reached it yet, and it cannot tell
+one of those from a retry, so count on the zero only for calls the server had
+in hand. What counts is the most recent Retry-After the client was sent, not
+the one
 that answered a particular call, so a client that fans out several batches and
 then waits its own window from each of their refusals can still score one: it
 sent several requests to a tool that takes one every `retry_after_s` seconds.

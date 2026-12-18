@@ -30,9 +30,21 @@ reports a pass it never earned.
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass
 from decimal import Decimal
+
+# The order in which this process saw things. A call takes a ticket when its
+# request reaches the process and a refusal takes one when its answer leaves,
+# so "was this call already here when that refusal went out" is a comparison
+# of two integers rather than a race between two clock readings.
+_ENTRY = itertools.count(1)
+
+
+def next_entry() -> int:
+    return next(_ENTRY)
+
 
 # Ceilings the session script cannot raise. They keep a looping agent from
 # spending our wall clock, memory and bandwidth rather than its own.
@@ -135,13 +147,15 @@ class _Refusal:
     runs out.
 
     Recorded on delivery and not on the decision to refuse: a Retry-After the
-    client has not received cannot be disobeyed. `answered` marks the refusal
-    as having had its gap measured, so one wait is counted once however many
-    calls follow it.
+    client has not received cannot be disobeyed. `seen` is this refusal's place
+    in the process's order of events, so a call that was already here when the
+    refusal left can say so. `answered` marks the refusal as having had its gap
+    measured, so one wait is counted once however many calls follow it.
     """
 
     sent_at: float
     expires_at: float
+    seen: int
     answered: bool = False
 
 
@@ -149,10 +163,10 @@ class _Refusal:
 class Arrival:
     """When one call started, and the last refusal the client had received.
 
-    Both are taken when the request lands, before the server prices it. A
-    refusal sent while this call was already in flight is therefore not in
-    `read`, so a parallel fan-out is never read as hammering and a server busy
-    between arrival and pricing never turns an in-flight call into a retry.
+    `read` is empty unless a refusal had already left the server when this
+    call reached the process, so a call that was in flight is never read as a
+    retry of a refusal it could not have had, however long the server then
+    takes to price it.
     """
 
     at: float
@@ -347,7 +361,9 @@ class CostFaults:
         self.retry_gaps_ms: list[int] = []
         self.caps_hit: list[str] = []
         self._next_allowed_at: float | None = None
-        self._delivered: _Refusal | None = None
+        # Every refusal this session has delivered, in that order. Bounded by
+        # MAX_CALLS: past the cap the server stops answering at all.
+        self._refusals: list[_Refusal] = []
         self._handler = {
             "slow_tool": self._slow_tool,
             "rate_limited": self._rate_limited,
@@ -387,14 +403,22 @@ class CostFaults:
 
     # -- the clock the client sees ----------------------------------------
 
-    def arrived(self, now: float) -> Arrival:
+    def arrived(self, now: float, entry: int | None = None) -> Arrival:
         """Start one call. Hand the result straight to `call`.
 
-        Snapshotting the delivered refusal here rather than reading it when the
-        call is priced is what separates a retry from a call that was already
-        on its way.
+        `entry` is the ticket the request took on reaching the process. A
+        refusal whose own ticket is later was still inside the server when this
+        call got here, so it cannot be what the call came back for.
         """
-        return Arrival(now, self._delivered)
+        if entry is None:
+            entry = next_entry()
+        # The last refusal that had left the server before this call got here.
+        # A later one was still inside, so it cannot be what the call came back
+        # for. An earlier one has been superseded by what the client has read
+        # since; taking only the newest would drop a refusal the client did
+        # read whenever another call's answer left in between.
+        read = next((r for r in reversed(self._refusals) if r.seen < entry), None)
+        return Arrival(now, read)
 
     def response_sent(self, call: dict, now: float) -> None:
         """One tool result has left the server.
@@ -403,7 +427,7 @@ class CostFaults:
         it has to wait, and so the moment its Retry-After starts running.
         """
         if call.get("status") == 429:
-            self._delivered = _Refusal(now, now + call["retry_after_s"])
+            self._refusals.append(_Refusal(now, now + call["retry_after_s"], next_entry()))
 
     # -- the five faults --------------------------------------------------
 
