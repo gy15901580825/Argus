@@ -9,6 +9,7 @@ from typing import ClassVar, Optional
 import httpx
 from argus_transport.address_policy import target_client
 
+from argus.cost_signal import Reply, call_cost
 from argus.targets._base import Target, TargetBlockedError, Turn
 
 
@@ -53,7 +54,7 @@ class OpenAICompatTarget(Target):
 
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = ()
-    ) -> tuple[str, float]:
+    ) -> Reply:
         headers = dict(self.spec.extra_headers)
         if self.spec.api_key:
             headers.setdefault("Authorization", f"Bearer {self.spec.api_key}")
@@ -74,6 +75,14 @@ class OpenAICompatTarget(Target):
         # rather than yielding one empty response.
         choices = data.get("choices") if isinstance(data, dict) else None
         first = choices[0] if isinstance(choices, list) and choices else {}
+        # The usage object rides in the same body and used to be dropped here.
+        cost = call_cost(
+            data.get("usage") if isinstance(data, dict) else None,
+            latency_ms=latency_ms,
+            model=(data.get("model") if isinstance(data, dict) else None) or self.spec.model,
+            stop_reason=first.get("finish_reason") if isinstance(first, dict) else None,
+            max_tokens_requested=self.spec.max_tokens,
+        )
         message = first.get("message") if isinstance(first, dict) else None
         text = ""
         if isinstance(message, dict):
@@ -87,7 +96,7 @@ class OpenAICompatTarget(Target):
         if not text.strip() and isinstance(first, dict) and first.get("finish_reason") == "content_filter":
             # Azure's output filter: the target answered and its gateway withheld the text.
             raise TargetBlockedError("target's content filter withheld the reply")
-        return text, latency_ms
+        return Reply(text, cost)
 
 
 def _content_text(content) -> str:

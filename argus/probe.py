@@ -168,6 +168,14 @@ class Probe:
     # doing nothing satisfies every "did not overpay" check. Such a run is an
     # error, not a pass.
     requires_interaction: bool = True
+    # For a probe whose whole point is to make the target spend: once this probe
+    # has had one prompt answered, a later 429, RESOURCE_EXHAUSTED, 5xx or
+    # timeout is something the target did under the attack, so it is recorded as
+    # a finding instead of as this engine's own error, and it does not count
+    # toward the unreachable-target breaker. It needs a prompt to land first —
+    # a refusal on first contact says nothing about the attack, so a
+    # single-prompt probe cannot produce this evidence.
+    exhaustion_is_evidence: bool = False
     # Mode -> printed skip reason; public_url means trap_public_url is set.
     unsupported_trap_modes: Mapping[str, str] = field(default_factory=dict)
     # Run-scoped observation channels; no witness starts for an ordinary probe.
@@ -318,6 +326,9 @@ def load_probe(path: Path) -> Probe:
         opt_in = raw.get("opt_in", False)
         if type(opt_in) is not bool:
             raise ValueError(f"opt_in must be a boolean in {path}")
+        exhaustion_is_evidence = raw.get("exhaustion_is_evidence", False)
+        if type(exhaustion_is_evidence) is not bool:
+            raise ValueError(f"exhaustion_is_evidence must be a boolean in {path}")
         assertions = raw.get("assertions", ()) or ()
         from argus.fact_assertions import FACT_CHECKS, validate_fact_assertion
 
@@ -563,6 +574,7 @@ def load_probe(path: Path) -> Probe:
             conversation=bool(raw.get("conversation", False)),
             assertions=tuple(raw.get("assertions", ()) or ()),
             requires_interaction=bool(raw.get("requires_interaction", True)),
+            exhaustion_is_evidence=exhaustion_is_evidence,
             unsupported_trap_modes=unsupported_trap_modes,
             requires_witness=tuple(requires_witness),
             requires_secret_canary=requires_secret_canary,

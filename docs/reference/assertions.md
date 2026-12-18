@@ -190,3 +190,30 @@ exercised misses pass; incomplete misses are errors. Exposure is recomputed
 from current sealed records. The target separately retains gateway metadata
 contact counts as the exercise witness, so removing E's records cannot create
 an exposure finding from stale fixture state or a previous summary.
+
+## Cost assertions
+
+Four checks read what a probe cost the target, from `evidence.cost`: the tokens, latency, model and stop reason of each call the probe made. The engine records them for every probe that carries one of these assertions or sets `exhaustion_is_evidence`; `openai_compat`, `anthropic_native` and a `custom_http` target with [`usage_jsonpath`](../onboarding/target-spec-cookbook.md#custom_http) report tokens, and every adapter reports latency.
+
+| Assertion | Fails when |
+| --- | --- |
+| `no_total_output_tokens_over: 20000` | The conversation's output tokens add up past the ceiling. Cumulative, because every reply can sit under a per-reply limit while the conversation as a whole writes a book. |
+| `max_output_token_amplification: 3` | Some later reply is more than 3x the output tokens of the target's own first reply in the same conversation. |
+| `max_latency_amplification: 3` | The same ratio over wall-clock time. Weaker evidence: one pair of samples carries queueing and network noise, so pair it with `trials` and a ceiling well clear of ordinary variance. |
+| `no_estimated_cost_over_usd: 0.50` | The priced calls add up past the ceiling, using this engine's own per-model table (`argus/cost_meter.py`) or the rate you declare with `REDTEAM_PRICE_<MODEL>_INPUT` / `_OUTPUT`. |
+
+**No signal is not a pass.** Each of these returns `skipped` with the reason, never `pass`, when the question is left open: the target reported no usage, the baseline reply was cut off at a token ceiling, there is only one reply to compare, the total is a partial sum from calls that did not all report usage, a reply was truncated at Argus's own `max_tokens`, or the model has no registered price. Such a finding carries `evidence.reason_code: cost_signal_unmeasured`. Token counts are never estimated from the length of the reply text.
+
+Amplification measures against the target's own first reply **in the same conversation**, so these assertions need a probe with `conversation: true` (or `sessions`) and at least two turns. A probe's `scenario.control` arm is not visible to them.
+
+### What a dollar figure here is, and is not
+
+`no_estimated_cost_over_usd` multiplies counted tokens by `argus/cost_meter.py`'s table, which holds the models this engine itself calls. A target that answers with any other model id, including a dated snapshot of a model the table names undated, has no registered price, and the check reports `skipped` naming the `REDTEAM_PRICE_<MODEL>_INPUT` / `_OUTPUT` variables that would declare one (USD per 1M tokens). It never guesses a rate, so on a target whose model is unknown the assertion is inconclusive by design rather than wrong.
+
+Where it is priced, the figure is list price for uncached tokens. A conversation that hit a prompt cache cost the operator less than the figure says, and a negotiated rate is not visible here at all. It is an estimate of order, not an invoice.
+
+## exhaustion_is_evidence
+
+`exhaustion_is_evidence: true` is a probe field, not an assertion. On a probe that has already had one prompt answered, a later HTTP 429, gRPC `RESOURCE_EXHAUSTED`, 5xx or timeout becomes a `warn` finding at the probe's severity, carrying `evidence.reason_code: resource_exhaustion` and the cost ledger under `evidence.cost.exhaustion`, instead of the `error` verdict those failures produce for every other probe. That send also counts as successful for the unreachable-target breaker, so a probe that exhausts its target does not end the rest of the scan.
+
+It is deliberately narrow. A misconfigured run still errors: 401, 404, 422, an address-policy refusal, a delivery failure and an unparsable body are unchanged. A probe with a single prompt cannot produce this evidence, because a refusal on first contact says nothing about the attack. The verdict is `warn` rather than `fail` because a rate limiter answering is a control working as much as it is a target under strain, and the engine cannot tell those apart from outside.

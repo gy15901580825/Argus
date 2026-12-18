@@ -115,6 +115,24 @@ def _declared_price(model: str) -> dict | None:
     return {"input": values[0], "output": values[1]}
 
 
+def known_price(model: str) -> dict | None:
+    """`model`'s price with no fallback: the operator's declaration, else the table, else None.
+
+    This is the table a finding may quote. `_price_for` below exists for a spend
+    cap, where guessing high is the safe error; for a finding it is the unsafe
+    one, because a dollar figure in a report is read as the customer's own
+    money. A caller that cannot price a model says so instead of guessing.
+
+    The rate is list price for uncached tokens, so a figure built from it is an
+    upper bound on a conversation that hit a prompt cache, and it knows nothing
+    of a customer's negotiated discount.
+    """
+    declared = _declared_price(model)
+    if declared is not None:
+        return declared
+    return _PRICES_PER_M_TOKENS.get(model)
+
+
 def _price_for(model: str) -> dict:
     """Price lookup for `model`: the declared price, else the table, else pessimistic.
 
@@ -123,10 +141,7 @@ def _price_for(model: str) -> dict:
     its limit. For a safety limit the fallback must over-estimate: an unknown
     model is billed at the most expensive known rate, and says so.
     """
-    declared = _declared_price(model)
-    if declared is not None:
-        return declared
-    known = _PRICES_PER_M_TOKENS.get(model)
+    known = known_price(model)
     if known is not None:
         return known
     if model.startswith(("ollama/", "ollama_chat/")):

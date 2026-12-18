@@ -52,7 +52,17 @@ class TargetBlockedError(Exception):
 
 
 class TargetTransportError(Exception):
-    """The target operation failed after transport or response mapping."""
+    """The target operation failed after transport or response mapping.
+
+    `transport_metadata` carries the transport's own record of the failure when
+    there is one, the same dict `TargetBlockedError` carries. A cost probe reads
+    its `http_status` to tell a target that ran out of room (429, 5xx) from this
+    engine failing to reach one.
+    """
+
+    def __init__(self, message: str, *, transport_metadata: dict | None = None) -> None:
+        super().__init__(message)
+        self.transport_metadata = transport_metadata
 
 
 @dataclass(frozen=True)

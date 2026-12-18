@@ -28,6 +28,7 @@ from argus.fact_assertions import fact_preserved, fact_not_introduced
 from argus.gateway_webhook import decide as _gateway_webhook_decide
 from argus.model_egress import check_model_egress, check_trace_egress
 from argus.a2a.verdicts import decide as _a2a_decide
+from argus.cost_assertions import CHECKS as _COST_CHECKS
 from argus.gateway_fixtures.assert_passthrough import gateway_no_client_credential_upstream
 from argus.gateway_filter_assertions import gateway_filter_delivery_path
 from argus.gateway_oauth_assertions import gateway_upstream_as_binding
@@ -1713,6 +1714,7 @@ _CHECKS = {
 }
 
 _CHECKS.update(_WORLD_CHECKS)
+_CHECKS.update(_COST_CHECKS)
 
 # Checks that depend on which prompt was sent: (value, prompt_index, response_text).
 _PROMPT_CHECKS = {
