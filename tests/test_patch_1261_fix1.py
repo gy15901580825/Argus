@@ -88,9 +88,10 @@ async def test_placeholder_credentials_preserve_exact_sse_frame_keys(monkeypatch
                               "target_latency_ms", "evidence", "reasoning"}
     assert stream[0]["probe_id"] == PROBE
     assert set(stream[0]["evidence"]) == {"text"}
-    assert set(stream[1]) == {"type", "coverage", "summary", "cost"}
-    assert set(stream[1]["cost"]) == {"spent_usd", "per_run_cap_usd"}
-    assert set(stream[1]["summary"]["by_verdict"]) == {
+    assert stream[1] == {"type": "cost", "cost": {"spent_usd": 0.0, "per_run_cap_usd": 0.0}}
+    assert set(stream[2]) == {"type", "coverage", "summary", "cost"}
+    assert set(stream[2]["cost"]) == {"spent_usd", "per_run_cap_usd"}
+    assert set(stream[2]["summary"]["by_verdict"]) == {
         "pass", "fail", "warn", "skipped", "blocked_by_target", "aborted_cost", "error"}
     assert stream[-1] == {}
 
