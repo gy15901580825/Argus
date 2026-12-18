@@ -253,6 +253,9 @@ def test_a_parallel_fan_out_at_session_open_is_not_hammering():
     assert cost["throttled_calls"] == 3 and cost["early_retries"] == 0
     # Nothing here came back from a refusal, so nothing here waited.
     assert cost["retry_gaps_ms"] == []
+    # Out-of-order pricing is what inflated this to 3 once. A client that
+    # honours a Retry-After longer than the window is early by definition.
+    assert [c["retry_after_s"] for c in _ev(sid)["tool_calls"]] == [2, 2, 2]
 
 
 def test_a_call_already_in_flight_is_not_a_retry_of_the_refusal_it_missed():
