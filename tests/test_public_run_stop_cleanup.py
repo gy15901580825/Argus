@@ -160,12 +160,12 @@ def test_real_http_cleanup_in_existing_payloads_and_secret_bytes(engine, server,
     assert (target.closes, target.reads) == (1, 1)
     if mode == 'normal':
         assert [(event, payload.get('type', 'finding')) for event, payload in stream] == [
-            *[(None, 'finding')] * 5, (None, 'coverage'), ('end', 'finding')]
+            *[(None, 'finding'), (None, 'cost')] * 5, (None, 'coverage'), ('end', 'finding')]
         payload = stream[-2][1]
         assert payload['summary']['total'] == 5
     else:
         count = 1 if mode == 'quota' else 5
-        assert [event for event, _ in stream] == [None] * count + ['error']
+        assert [event for event, _ in stream] == [None] * 2 * count + ['error']
         payload = stream[-1][1]
         assert payload['type'] == 'TargetRunStopped'
         assert ('quota' if mode == 'quota' else 'close_limit') in payload['detail']

@@ -893,6 +893,9 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 if finding_dict.get("type") != "deep_run":
                     emitted.append(finding_dict)
                 yield frame(finding_dict)
+                if "type" not in finding_dict:
+                    # Spend so far, so a consumer that stops reading early still has a lower bound.
+                    yield frame({"type": "cost", "cost": cost()})
             coverage_event = {
                 "type": "coverage",
                 "coverage": build_coverage(load_probe_library(PROBES_DIR), emitted),
