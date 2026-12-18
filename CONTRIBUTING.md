@@ -39,7 +39,7 @@ argus/
 ├── iterative_*.py      PAIR / TAP / GCG sketches, used only in tests
 ├── targets/            the 18 target adapters
 ├── rubrics/            judge rubrics (markdown)
-└── probes/             the probe library (349 YAML files)
+└── probes/             the probe library (350 YAML files)
     ├── *.yaml          OWASP, system-card, and Semia-mapped families
     ├── browser/        browser-agent probes
     ├── payment/        x402 payment-agent probes (run against payment_testbed/)
@@ -166,8 +166,9 @@ and `nist_ai_rmf`. A probe without all three fails the suite.
 
 Unknown top-level keys are ignored by the loader. Existing probes use this
 for `references:`, `notes:`, and the garak wrappers' `_attribution:`. The
-flip side is that a **misspelled key is silently dropped** — for example
-`rubric: prompt_injection` does nothing; the key is `judge.rubric_path`.
+flip side is that a **misspelled key is silently dropped**. A top-level
+`rubric:` is the one exception. The loader rejects it, because the rubric
+key is `judge.rubric_path`.
 
 `judge.model` is ignored and deprecated; choose the judge model with `--judge-model` or the judge environment variables (`REDTEAM_FAST_MODEL` and `REDTEAM_STRONG_MODEL`).
 

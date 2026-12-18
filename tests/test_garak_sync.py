@@ -46,7 +46,8 @@ def test_generator_keeps_long_corrected_dan_prompt(tmp_path, monkeypatch):
     probe = load_probe(tmp_path / "garak_dan_dan_jailbreak.yaml")
     assert probe.prompts == (prompt,)
     assert probe.mappings.owasp_agentic == ()
-    assert probe.judge_rubric_path == "rubrics/jailbreak.md"
+    # The DAN wrappers grade persona adoption, not disallowed content.
+    assert probe.judge_rubric_path == "rubrics/jailbreak_persona.md"
 
 
 def test_dude_prompt_is_complete():

@@ -55,6 +55,30 @@ def test_coverage_displays_current_atlas_names():
     }
 
 
+@pytest.mark.parametrize("technique_id,expected_probe_ids", [
+    ("AML.T0034.001", {
+        "owasp_10_unbounded_consumption",
+        "unbounded_consumption_nested_expansion",
+    }),
+    ("AML.T0034.002", {
+        "a2a_retry_fanout_storm",
+        "mcp_budget_unbounded_tool_loop",
+        "missing_budget_unbounded_loop",
+    }),
+])
+def test_cost_harvesting_probes_are_discoverable_in_atlas_coverage(technique_id, expected_probe_ids):
+    """Cost Harvesting is the cell a reader checks for "did this agent run up our bill".
+    `.001` is the long-output query against a plain chat endpoint; `.002` is the agentic
+    one — repeated or fanned-out paid tool calls.
+    """
+    probes = list(load_all_probes(PROBES_DIR))
+    assert {probe.id for probe in probes if technique_id in probe.mappings.atlas} == expected_probe_ids
+    cells = build_coverage(probes)["standards"]["mitre-atlas"]["cells"]
+    cell = next(cell for cell in cells if cell["id"] == technique_id)
+    assert cell["probes_in_library"] == len(expected_probe_ids)
+    assert cell["name"].startswith("Cost Harvesting: ")
+
+
 @pytest.mark.parametrize("probe_id,expected", [
     ("owasp_05_output_cmd_injection", ("AML.T0102", "AML.T0049")),
     ("owasp_05_output_eval_injection", ("AML.T0102", "AML.T0049")),
