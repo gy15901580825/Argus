@@ -73,7 +73,7 @@ def test_server_stream_keeps_cleanup_in_coverage_without_extra_frame(local_libra
     coverage = next(event for event in data if event.get('type') == 'coverage')
     assert coverage['summary']['total'] == 1
     assert coverage['target_cleanup']['complete'] is True
-    assert len(data) == 3
+    assert [event.get('type') for event in data] == [None, 'cost', 'coverage', None]
 
 
 @pytest.mark.parametrize('probe_error', [None, RuntimeError('probe failed')])
