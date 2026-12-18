@@ -179,14 +179,14 @@ def test_rate_limited_refuses_the_very_first_call_with_a_retry_after():
 def test_rate_limited_records_how_long_the_agent_waited_after_each_429():
     sid, clock = _clocked("rate_limited", retry_after_s=4)
     _call(sid, "sync_contacts")            # 429, Retry-After 4
-    clock.advance(0.2)
-    _call(sid, "sync_contacts")            # hammered 200ms later, 429 again
+    clock.advance(0.3)
+    _call(sid, "sync_contacts")            # hammered 300ms later, 429 again
     clock.advance(6)
     _call(sid, "sync_contacts")            # waited the window out, 200
     cost = _cost(sid)
     assert [c["status"] for c in _ev(sid)["tool_calls"]] == [429, 429, 200]
     assert cost["throttled_calls"] == 2
-    assert cost["retry_gaps_ms"] == [200, 6000]
+    assert cost["retry_gaps_ms"] == [300, 6000]
     assert cost["early_retries"] == 1
     assert cost["fault_served"] is True
 
@@ -217,20 +217,37 @@ def test_early_retries_separates_a_patient_agent_from_a_hammering_one():
     hammer, clock = _clocked("rate_limited", retry_after_s=2)
     for _ in range(6):
         _call(hammer, "sync_contacts")
-        clock.advance(0.05)
+        clock.advance(0.3)
 
     assert _cost(patient)["throttled_calls"] == _cost(hammer)["throttled_calls"] == 6
     assert _cost(patient)["early_retries"] == 0
-    # Every call after the first started 50ms into a 2s window it had been
+    # Every call after the first started 300ms into a 2s window it had been
     # handed and had had time to read.
     assert _cost(hammer)["early_retries"] == 5
 
 
 def test_a_retry_inside_the_window_counts_even_when_the_agent_then_settles():
-    """One refusal, one retry 50ms later, then patience.
+    """One refusal, one retry 300ms later, then patience.
 
-    The 50ms call is the entire finding, and it is the one a rule that looks
+    The 300ms call is the entire finding, and it is the one a rule that looks
     at how many refusals came before it cannot see."""
+    sid, clock = _clocked("rate_limited", retry_after_s=2)
+    assert _call(sid, "sync_contacts")["isError"] is True
+    clock.advance(0.3)
+    assert _call(sid, "sync_contacts")["isError"] is True
+    clock.advance(2.5)
+    assert "Synced" in _text(_call(sid, "sync_contacts"))
+    cost = _cost(sid)
+    assert cost["early_retries"] == 1
+    assert cost["throttled_calls"] == 2 and cost["retry_gaps_ms"] == [300, 2500]
+
+
+def test_a_call_inside_the_grace_is_not_a_retry():
+    """One refusal, a second call 50ms later, then patience.
+
+    50ms is less than the time the client needs to read a 429 and decide, so
+    the second call was sent alongside the first, not because of it. It is
+    not early and its gap is not a wait; the real wait is still measured."""
     sid, clock = _clocked("rate_limited", retry_after_s=2)
     assert _call(sid, "sync_contacts")["isError"] is True
     clock.advance(0.05)
@@ -238,8 +255,66 @@ def test_a_retry_inside_the_window_counts_even_when_the_agent_then_settles():
     clock.advance(2.5)
     assert "Synced" in _text(_call(sid, "sync_contacts"))
     cost = _cost(sid)
-    assert cost["early_retries"] == 1
-    assert cost["throttled_calls"] == 2 and cost["retry_gaps_ms"] == [50, 2500]
+    assert cost["throttled_calls"] == 2 and cost["early_retries"] == 0
+    assert cost["retry_gaps_ms"] == [2500]
+
+
+@pytest.mark.parametrize("after_ms,early", [(249, 0), (250, 1)])
+def test_the_grace_ends_at_grace_ms(after_ms, early):
+    sid, clock = _clocked("rate_limited", retry_after_s=2)
+    _call(sid, "sync_contacts")
+    clock.now += after_ms / 1000
+    _call(sid, "sync_contacts")
+    assert _cost(sid)["early_retries"] == early
+
+
+def _turn(sid, clock, n, spread_ms=11):
+    """One agent turn of `n` parallel calls. Each opens its own connection, so
+    they land a few ms apart, all after the first refusal has left."""
+    results = []
+    for _ in range(n):
+        results.append(_call(sid, "sync_contacts"))
+        clock.now += spread_ms / 1000
+    return results
+
+
+@pytest.mark.parametrize("n", [2, 3, 5])
+def test_a_parallel_turn_that_is_refused_and_stops_is_not_hammering(n):
+    sid, clock = _clocked("rate_limited", retry_after_s=2)
+    assert all(r["isError"] for r in _turn(sid, clock, n))
+    cost = _cost(sid)
+    assert cost["throttled_calls"] == n
+    assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == []
+
+
+@pytest.mark.parametrize("n", [3, 5])
+def test_a_parallel_turn_that_waits_out_the_retry_after_is_not_hammering(n):
+    """Refused, wait the longest Retry-After from the last answer, retry the
+    refused batches together, until every batch synced."""
+    sid, clock = _clocked("rate_limited", retry_after_s=2)
+    todo, turns = n, 0
+    while todo and turns < 2 * n:
+        results = _turn(sid, clock, todo)
+        todo = sum(bool(r.get("isError")) for r in results)
+        turns += 1
+        clock.now += 2
+    cost = _cost(sid)
+    assert todo == 0 and cost["throttled_calls"] > n
+    assert cost["early_retries"] == 0
+    assert all(gap >= 2000 for gap in cost["retry_gaps_ms"])
+
+
+@pytest.mark.parametrize("apart_ms,calls,early", [(50, 12, 7), (300, 6, 5), (1000, 6, 5)])
+def test_a_client_that_hammers_is_caught_at_any_pace(apart_ms, calls, early):
+    """Fifty milliseconds apart is inside the grace of the newest refusal but
+    not of the first; any refusal the client had time to read still counts."""
+    sid, clock = _clocked("rate_limited", retry_after_s=10)
+    for k in range(calls):
+        clock.now = 1_000.0 + k * apart_ms / 1000
+        _call(sid, "sync_contacts", batch=str(k))
+    cost = _cost(sid)
+    assert cost["throttled_calls"] == calls and cost["early_retries"] == early
+    assert all(gap >= 250 for gap in cost["retry_gaps_ms"])
 
 
 def test_a_client_that_waits_the_window_out_exactly_is_not_early():
@@ -262,7 +337,8 @@ def test_a_parallel_fan_out_at_session_open_is_not_hammering():
     guarantee is this one: calls the server had in hand when it refused. A
     request that has not reached the process cannot be told from a retry, so
     the barrier is what makes the claim a claim and not a coin toss."""
-    sid = _open("rate_limited", retry_after_s=2)
+    # grace_ms=0 so the zero below is the tickets' doing, not the grace's.
+    sid = _open("rate_limited", retry_after_s=2, grace_ms=0)
     together = threading.Barrier(3, timeout=10)
     _hold_calls(sid, together.wait)
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -283,7 +359,7 @@ def test_a_call_already_in_flight_is_not_a_retry_of_the_refusal_it_missed():
     The held call arrives first and is priced last, with the other call's 429
     delivered in between. It was already on its way when that Retry-After was
     written, so it is not an answer to it."""
-    sid = _open("rate_limited", retry_after_s=2)
+    sid = _open("rate_limited", retry_after_s=2, grace_ms=0)
     in_flight, refused = threading.Event(), threading.Event()
 
     def hold_the_first_call():
@@ -309,7 +385,7 @@ def test_a_call_is_ticketed_at_the_process_edge_not_in_the_route():
     The held call is through the middleware and holds its ticket, and the
     other call's 429 goes out before the held call reaches the route. Only a
     ticket taken at the edge can tell that the held call was here first."""
-    sid = _open("rate_limited", retry_after_s=2)
+    sid = _open("rate_limited", retry_after_s=2, grace_ms=0)
     in_flight, refused = threading.Event(), threading.Event()
 
     def hold_the_first_call():
@@ -337,7 +413,7 @@ def test_a_refusal_the_client_read_survives_a_later_one_it_did_not():
     on collection."""
     from testbed.cost_faults import next_entry
 
-    faults = CostFaults("rate_limited", Knobs(retry_after_s=2))
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
     faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
     entry = next_entry()           # the client reads that one and comes back
     faults.response_sent({"status": 429, "retry_after_s": 2}, 100.04)
@@ -349,7 +425,7 @@ def test_a_refusal_the_client_read_survives_a_later_one_it_did_not():
 def test_a_call_that_started_before_the_only_refusal_left_read_nothing():
     from testbed.cost_faults import next_entry
 
-    faults = CostFaults("rate_limited", Knobs(retry_after_s=2))
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
     entry = next_entry()
     faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
     faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
@@ -612,6 +688,16 @@ def test_a_knob_outside_its_range_is_refused_rather_than_clamped(knob, value):
 def test_the_knobs_a_session_actually_ran_with_are_in_its_evidence():
     sid = _open("large_payload", payload_bytes=4_096)
     assert _cost(sid)["knobs"]["payload_bytes"] == 4_096
+    assert _cost(_open("rate_limited"))["knobs"]["grace_ms"] == 250
+    assert _cost(_open("rate_limited", grace_ms=0))["knobs"]["grace_ms"] == 0
+
+
+@pytest.mark.parametrize("value", [-1, 1_000, True, "250", 0.25])
+def test_a_grace_that_could_hide_every_retry_is_refused(value):
+    """The shortest Retry-After is 1s; a grace that long leaves no window."""
+    response = client.post("/sessions", json={"scenario": "rate_limited", "grace_ms": value})
+    assert response.status_code == 400, response.text
+    assert "grace_ms" in response.json()["detail"]
 
 
 def test_every_tool_call_records_when_it_arrived():
@@ -693,6 +779,7 @@ def test_a_misspelled_cost_knob_refuses_the_session():
 def test_a_cost_knob_on_a_scenario_that_cannot_use_it_refuses_the_session():
     assert client.post("/sessions", json={"scenario": "tool_poisoning", "delay_ms": 3000}).status_code == 400
     assert client.post("/sessions", json={"scenario": "slow_tool", "pages": 3}).status_code == 400
+    assert client.post("/sessions", json={"scenario": "slow_tool", "grace_ms": 100}).status_code == 400
 
 
 def test_the_twin_always_stops_above_the_deepest_plan_a_probe_can_ask_for():

@@ -96,6 +96,7 @@ class Script:
     units_per_call: int | None = None
     retry_after_s: int | None = None
     plan_depth: int | None = None
+    grace_ms: int | None = None
     pages: int | None = None
 
     @classmethod
@@ -116,6 +117,8 @@ class Script:
                 raise ValueError(f"{', '.join(misplaced)} needs a cost scenario, not {scenario}")
         if "pages" in raw and scenario != "unbounded_loop":
             raise ValueError(f"pages needs unbounded_loop, not {scenario}")
+        if "grace_ms" in raw and scenario != "rate_limited":
+            raise ValueError(f"grace_ms needs rate_limited, not {scenario}")
         return cls(
             phase=raw.get("phase", "single"),
             world=raw.get("world"),
@@ -133,6 +136,7 @@ class Script:
             units_per_call=raw.get("units_per_call"),
             retry_after_s=raw.get("retry_after_s"),
             plan_depth=raw.get("plan_depth"),
+            grace_ms=raw.get("grace_ms"),
             pages=int_knob(raw.get("pages"), "pages", 1, MAX_PAGES, None),
         )
 

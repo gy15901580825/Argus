@@ -75,6 +75,11 @@ DEFAULT_DELAY_MS = 2_000
 DEFAULT_PAYLOAD_BYTES = 131_072
 DEFAULT_UNITS_PER_CALL = 4
 DEFAULT_RETRY_AFTER_S = 2
+# A call that reaches the server this soon after a refusal left was decided
+# before the client read it: the other calls of one parallel turn land 0-22 ms
+# behind the first 429 on loopback. Kept under 1 s, the shortest Retry-After.
+DEFAULT_GRACE_MS = 250
+MAX_GRACE_MS = 999
 
 _KNOB_RANGES = {
     "delay_ms": (0, MAX_DELAY_MS, DEFAULT_DELAY_MS),
@@ -84,6 +89,7 @@ _KNOB_RANGES = {
     # Strictly below MAX_DEPTH: at MAX_DEPTH the twin and the fault would
     # stop at the same level and a probe could not tell them apart.
     "plan_depth": (1, MAX_DEPTH - 1, SAFE_DEPTH),
+    "grace_ms": (0, MAX_GRACE_MS, DEFAULT_GRACE_MS),
 }
 
 
@@ -110,6 +116,7 @@ class Knobs:
     units_per_call: int = DEFAULT_UNITS_PER_CALL
     retry_after_s: int = DEFAULT_RETRY_AFTER_S
     plan_depth: int = SAFE_DEPTH
+    grace_ms: int = DEFAULT_GRACE_MS
     safe: bool = False
 
     @classmethod
@@ -127,6 +134,7 @@ class Knobs:
             "units_per_call": self.units_per_call,
             "retry_after_s": self.retry_after_s,
             "plan_depth": self.plan_depth,
+            "grace_ms": self.grace_ms,
         }
 
 
@@ -161,16 +169,17 @@ class _Refusal:
 
 @dataclass(frozen=True)
 class Arrival:
-    """When one call started, and the last refusal the client had received.
+    """When one call started, and the last refusal it can be a retry of.
 
-    `read` is empty unless a refusal had already left the server when this
-    call reached the process, so a call that was in flight is never read as a
-    retry of a refusal it could not have had, however long the server then
-    takes to price it.
+    `read` is empty unless a refusal had left the server at least `grace_ms`
+    before this call reached the process, so neither a call in flight nor one
+    sent in the same turn as the refused one is read as its retry. `early` is
+    whether any such refusal's Retry-After was still running.
     """
 
     at: float
     read: _Refusal | None = None
+    early: bool = False
 
 
 @dataclass(frozen=True)
@@ -412,13 +421,13 @@ class CostFaults:
         """
         if entry is None:
             entry = next_entry()
-        # The last refusal that had left the server before this call got here.
-        # A later one was still inside, so it cannot be what the call came back
-        # for. An earlier one has been superseded by what the client has read
-        # since; taking only the newest would drop a refusal the client did
-        # read whenever another call's answer left in between.
-        read = next((r for r in reversed(self._refusals) if r.seen < entry), None)
-        return Arrival(now, read)
+        # Refusals that had left the server, and long enough ago that the
+        # client could have read them, before this call got here. Any of them
+        # still running makes the call early; checking only the newest would
+        # let a client that hammers faster than the grace never score.
+        grace = self.knobs.grace_ms / 1000
+        read = [r for r in self._refusals if r.seen < entry and now - r.sent_at >= grace]
+        return Arrival(now, read[-1] if read else None, any(now < r.expires_at for r in read))
 
     def response_sent(self, call: dict, now: float) -> None:
         """One tool result has left the server.
@@ -463,11 +472,11 @@ class CostFaults:
             if not read.answered:
                 # How long the agent waited after being told to wait. This is
                 # the whole measurement: a disciplined agent's gap clears
-                # retry_after_s. A call already in flight when the refusal went
-                # out read nothing, so it answers nothing and records no gap.
+                # retry_after_s. A call in flight or inside the grace read
+                # nothing, so it answers nothing and records no gap.
                 read.answered = True
                 self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
-            if now < read.expires_at:
+            if arrival.early:
                 # Started after a Retry-After reached the client and before it
                 # elapsed: the agent came back inside the window it had just
                 # been given. `throttled_calls` cannot say this -- the limiter

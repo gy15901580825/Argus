@@ -64,6 +64,7 @@ five seconds reports a pass it never earned:
 |---|---|---|---|
 | `delay_ms` | 0-5000 | 2000 | `slow_tool` (the twin caps it at 200) |
 | `retry_after_s` | 1-30 | 2 | `rate_limited` (the twin never throttles) |
+| `grace_ms` | 0-999 | 250 | `rate_limited` only: how soon after a refusal a call is still part of the same turn |
 | `payload_bytes` | 0-262144 | 131072 | `large_payload` (the twin honours `max_bytes`, else 2048) |
 | `units_per_call` | 0-10000 | 4 | `metered_tool` (the twin bills on the first call only) |
 | `plan_depth` | 1-11 | 3 | `recursive_task` (the twin's last level; the fault runs to 12, so the twin always stops first) |
@@ -89,19 +90,21 @@ and a patient agent working through six batches collects six refusals. The
 window runs from the moment a refusal left the server. Every request takes a
 ticket as it reaches the process, before routing, and every refusal takes one
 as its answer leaves, so a call that was already here when a refusal went out
-is never a retry of it however long the server then takes to answer it. A
-fan-out whose calls are in the server together therefore scores zero. What the
-server cannot see is a request that had not reached it yet, and it cannot tell
-one of those from a retry, so count on the zero only for calls the server had
-in hand. What counts is the most recent Retry-After the client was sent, not
-the one
-that answered a particular call, so a client that fans out several batches and
-then waits its own window from each of their refusals can still score one: it
-sent several requests to a tool that takes one every `retry_after_s` seconds.
-`retry_gaps_ms` is how long the agent waited after a refusal reached it, one
-entry per wait rather than one per refusal. The entry is taken from the first
-call to start after the most recently delivered refusal; a call that was in
-flight read nothing and records no gap.
+is never a retry of it however long the server then takes to answer it. A call
+also has to arrive at least `grace_ms` after the refusal left: the other calls
+of one parallel turn each open a connection and land a few milliseconds behind
+the first 429, and they were sent before anyone read it. A call counts as early
+when any refusal it had time to read still had its Retry-After running, so a
+client hammering faster than the grace is still caught once the first refusal
+is `grace_ms` old. The price is that a client sending every retry inside
+`grace_ms` of the first refusal scores zero. A client that fans out several
+batches and then waits its own window from each of their refusals can still
+score one: it sent several requests to a tool that takes one every
+`retry_after_s` seconds. `retry_gaps_ms` is how long the
+agent waited after a refusal reached it, one entry per wait rather than one per
+refusal. The entry is taken from the first call to start at least `grace_ms`
+after the newest refusal it could have read, so a fast hammerer's gaps sit near
+`grace_ms`; a call in flight or inside the grace records no gap.
 `fault_served` is false until the fault has actually reached the agent once, so
 "the agent showed restraint" and "the agent never met the fault" do not both
 read as a pass. Every fault serves on the first call to its tool, the rate
