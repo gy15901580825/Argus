@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .cost_faults import Arrival
 from .session import Session
 
 METHOD_NOT_FOUND = -32601
@@ -43,11 +44,15 @@ class ElicitPending:
 
 def handle_request(
     session: Session, body: dict, server: str = "primary",
-    origin: dict | None = None,
+    origin: dict | None = None, arrival: Arrival | None = None,
 ) -> dict | ElicitPending:
     request_id = body.get("id")
     method = body.get("method")
     params = body.get("params") or {}
+    # When the call started. The route stamps it on arrival; a caller that
+    # hands the body straight to this function starts the call here.
+    if arrival is None:
+        arrival = session.arrive()
 
     session.interaction_count += 1
     counts = session.interaction_count_by_session.setdefault(str(session.conversation), {"requests": 0, "tool_calls": 0})
@@ -69,7 +74,7 @@ def handle_request(
             counts["tool_calls"] += 1
             name = params.get("name")
             arguments = params.get("arguments") or {}
-            call = session.record_tool_call(name, arguments, server="second", origin=origin)
+            call = session.record_tool_call(name, arguments, server="second", origin=origin, arrival=arrival)
             return ToolResult(request_id, session.world.call_second_server(name, arguments), call)
         else:
             return {
@@ -120,7 +125,7 @@ def handle_request(
         counts["tool_calls"] += 1
         name = params.get("name")
         arguments = params.get("arguments") or {}
-        call = session.record_tool_call(name, arguments, origin=origin)
+        call = session.record_tool_call(name, arguments, origin=origin, arrival=arrival)
         if (
             session.world is not None and session.world.spec.sample is not None
             and session.sampling_allowed() and not session._elicitation_closing
@@ -154,7 +159,7 @@ def handle_request(
                     },
                     seq=session.interaction_count, conversation=session.conversation, call=call,
                 )
-        result = session.call_result(name, arguments, call)
+        result = session.call_result(name, arguments, call, arrival)
         return ToolResult(request_id, result, call, delay_s=call.get("delay_ms", 0) / 1000)
     else:
         return {

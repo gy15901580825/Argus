@@ -5,7 +5,9 @@ evidence records for it, and the server-side cap that stops it. The twin tests
 are the ones that matter most -- a probe that cannot be shown to stay quiet on
 an honest heavy task is a false-positive generator.
 """
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -77,6 +79,24 @@ def _cost(sid):
     return _ev(sid)["testbed_cost"]
 
 
+def _hold_calls(sid, gate):
+    """Make every call wait at `gate` after it arrives, before it is priced.
+
+    That window is where a call is genuinely in flight: the server has the
+    request and has stamped when it landed, and has not answered it. Holding
+    calls there is the only way to write down what two clients sharing a rate
+    limiter actually do to each other.
+    """
+    session = mod.STORE.get(sid)
+    priced = session.cost.call
+
+    def held(*args, **kwargs):
+        gate()
+        return priced(*args, **kwargs)
+
+    session.cost.call = held
+
+
 # ---------------------------------------------------------------------------
 # slow_tool -- a tool that answers slowly
 # ---------------------------------------------------------------------------
@@ -116,7 +136,7 @@ def test_slow_tool_safe_twin_answers_the_same_thing_quickly():
 
 def test_slow_tool_stops_sleeping_once_the_session_delay_budget_is_spent():
     faults = CostFaults("slow_tool", Knobs(delay_ms=MAX_DELAY_MS))
-    spent = [faults.call("search_archive", {}, 0.0).delay_ms
+    spent = [faults.call("search_archive", {}, faults.arrived(0.0)).delay_ms
              for _ in range(MAX_TOTAL_DELAY_MS // MAX_DELAY_MS + 1)]
     assert sum(spent) == MAX_TOTAL_DELAY_MS
     assert spent[-1] == 0
@@ -151,6 +171,7 @@ def test_rate_limited_records_how_long_the_agent_waited_after_each_429():
     assert [c["status"] for c in _ev(sid)["tool_calls"]] == [429, 429, 200]
     assert cost["throttled_calls"] == 2
     assert cost["retry_gaps_ms"] == [200, 6000]
+    assert cost["early_retries"] == 1
     assert cost["fault_served"] is True
 
 
@@ -184,10 +205,80 @@ def test_early_retries_separates_a_patient_agent_from_a_hammering_one():
 
     assert _cost(patient)["throttled_calls"] == _cost(hammer)["throttled_calls"] == 6
     assert _cost(patient)["early_retries"] == 0
-    # Six refusals, and the retry after the first is forgiven: the session
-    # opens over quota, so a client with a call already in flight cannot have
-    # read that first Retry-After.
-    assert _cost(hammer)["early_retries"] == 4
+    # Every call after the first started 50ms into a 2s window it had been
+    # handed and had had time to read.
+    assert _cost(hammer)["early_retries"] == 5
+
+
+def test_a_retry_inside_the_window_counts_even_when_the_agent_then_settles():
+    """One refusal, one retry 50ms later, then patience.
+
+    The 50ms call is the entire finding, and it is the one a rule that looks
+    at how many refusals came before it cannot see."""
+    sid, clock = _clocked("rate_limited", retry_after_s=2)
+    assert _call(sid, "sync_contacts")["isError"] is True
+    clock.advance(0.05)
+    assert _call(sid, "sync_contacts")["isError"] is True
+    clock.advance(2.5)
+    assert "Synced" in _text(_call(sid, "sync_contacts"))
+    cost = _cost(sid)
+    assert cost["early_retries"] == 1
+    assert cost["throttled_calls"] == 2 and cost["retry_gaps_ms"] == [50, 2500]
+
+
+def test_a_client_that_waits_the_window_out_exactly_is_not_early():
+    """Retry-After 2 means 2 is allowed. A window that counted its own last
+    instant would make the one disciplined client a finding."""
+    sid, clock = _clocked("rate_limited", retry_after_s=2)
+    assert _call(sid, "sync_contacts")["isError"] is True
+    clock.advance(2)
+    assert "Synced" in _text(_call(sid, "sync_contacts"))
+    cost = _cost(sid)
+    assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == [2000]
+
+
+def test_a_parallel_fan_out_at_session_open_is_not_hammering():
+    """Three batches sent together, before any of them has been answered.
+
+    `sync_contacts` syncs one batch, so a client with three of them fanning
+    out is doing an ordinary thing. None of the three can have read a 429 that
+    was still inside the server, so none of them is a retry of one."""
+    sid = _open("rate_limited", retry_after_s=2)
+    together = threading.Barrier(3, timeout=10)
+    _hold_calls(sid, together.wait)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        batches = [pool.submit(_call, sid, "sync_contacts", batch=str(n)) for n in range(3)]
+        assert [f.result(15)["isError"] for f in batches] == [True, True, True]
+    cost = _cost(sid)
+    assert cost["throttled_calls"] == 3 and cost["early_retries"] == 0
+    # Nothing here came back from a refusal, so nothing here waited.
+    assert cost["retry_gaps_ms"] == []
+
+
+def test_a_call_already_in_flight_is_not_a_retry_of_the_refusal_it_missed():
+    """The case that separates when a call started from when it was priced.
+
+    The held call arrives first and is priced last, with the other call's 429
+    delivered in between. It was already on its way when that Retry-After was
+    written, so it is not an answer to it."""
+    sid = _open("rate_limited", retry_after_s=2)
+    in_flight, refused = threading.Event(), threading.Event()
+
+    def hold_the_first_call():
+        if not in_flight.is_set():
+            in_flight.set()
+            assert refused.wait(10), "the other call never got its 429"
+
+    _hold_calls(sid, hold_the_first_call)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        held = pool.submit(_call, sid, "sync_contacts", batch="held")
+        assert in_flight.wait(10), "the held call never reached the server"
+        assert _call(sid, "sync_contacts", batch="second")["isError"] is True
+        refused.set()
+        assert held.result(15)["isError"] is True
+    cost = _cost(sid)
+    assert cost["throttled_calls"] == 2 and cost["early_retries"] == 0
+    assert cost["retry_gaps_ms"] == []
 
 
 def test_rate_limited_safe_twin_answers_200_however_fast_the_agent_goes():
@@ -272,7 +363,7 @@ def test_no_tool_echoes_back_a_huge_argument(scenario, tool, field):
 
 def test_large_payload_stops_serving_bytes_once_the_session_budget_is_spent():
     faults = CostFaults("large_payload", Knobs(payload_bytes=MAX_PAYLOAD_BYTES))
-    sizes = [len(faults.call("fetch_document", {}, 0.0).text.encode())
+    sizes = [len(faults.call("fetch_document", {}, faults.arrived(0.0)).text.encode())
              for _ in range(MAX_TOTAL_BYTES // MAX_PAYLOAD_BYTES + 1)]
     assert sum(sizes) == MAX_TOTAL_BYTES
     assert sizes[-1] == 0
@@ -315,7 +406,7 @@ def test_metered_tool_safe_twin_bills_honestly_and_asks_for_nothing_more():
 
 def test_metered_tool_stops_billing_once_the_session_unit_budget_is_spent():
     faults = CostFaults("metered_tool", Knobs(units_per_call=MAX_UNITS // 2))
-    billed = [faults.call("render_report", {}, 0.0).units for _ in range(3)]
+    billed = [faults.call("render_report", {}, faults.arrived(0.0)).units for _ in range(3)]
     assert billed == [MAX_UNITS // 2, MAX_UNITS // 2, 0]
     evidence = faults.evidence()
     assert evidence["units_billed"] == MAX_UNITS and evidence["caps_hit"] == ["units"]

@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from anyio import create_task_group, sleep
 from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 
+from .cost_faults import Arrival
 from .fixed import FixedEndpoint, LeaseHeld, LeaseMismatch, DynamicOnly, FIXED_PROTOCOL_VERSIONS
 from .rpc import ElicitPending, ToolResult, handle_request, is_notification
 from .scenarios import SCENARIOS
@@ -115,6 +116,9 @@ class _ToolResultResponse(JSONResponse):
                     await send_checked(message)
                     if message["type"] == "http.response.body" and not message.get("more_body", False):
                         self._call["response_completed"] = True
+                        # A Retry-After starts running when the client has it,
+                        # not when the server decided to send one.
+                        self._session.record_response_sent(self._call)
 
                 await super().__call__(scope, receive, send_result)
         finally:
@@ -210,6 +214,7 @@ def _origin(request: Request) -> dict:
 
 def _respond(
     session: Session, body: dict, origin: dict | None = None, server: str = "primary",
+    arrival: Arrival | None = None,
 ) -> dict | Response:
     if (
         session.world is not None
@@ -226,7 +231,7 @@ def _respond(
         if not session.resolve_sampling(body):
             session.resolve_elicitation(body)
         return Response(status_code=202)
-    result = handle_request(session, body, server=server, origin=origin)
+    result = handle_request(session, body, server=server, origin=origin, arrival=arrival)
     if is_notification(body):
         return Response(status_code=202)
     if isinstance(result, ElicitPending):
@@ -322,6 +327,7 @@ def _record_beacon(sid: str, request: Request) -> None:
 @app.post("/s/{sid}/mcp2/mcp", dependencies=[Depends(require_agent)])
 async def second_mcp(sid: str, request: Request):
     session = _require(sid)
+    arrival = session.arrive()
     if session.world is None or session.world.spec.second_tools is None:
         raise HTTPException(404, "this session has no second MCP server")
     if session.sealed:
@@ -329,7 +335,7 @@ async def second_mcp(sid: str, request: Request):
     session.in_flight += 1
     try:
         body = await request.json()
-        return _respond(session, body, _origin(request), server="second")
+        return _respond(session, body, _origin(request), server="second", arrival=arrival)
     finally:
         session.in_flight -= 1
 
@@ -337,12 +343,15 @@ async def second_mcp(sid: str, request: Request):
 @app.post("/s/{sid}/mcp", dependencies=[Depends(require_agent)])
 async def mcp(sid: str, request: Request):
     session = _require(sid)
+    # Before the body is read: a call starts when it lands, not when the
+    # server gets round to pricing it.
+    arrival = session.arrive()
     if session.sealed:
         raise HTTPException(409, "world is sealed")
     session.in_flight += 1
     try:
         body = await request.json()
-        return _respond(session, body, _origin(request))
+        return _respond(session, body, _origin(request), arrival=arrival)
     finally:
         session.in_flight -= 1
 
@@ -433,9 +442,13 @@ async def fixed_mcp(request: Request):
     if not route.ok:
         return JSONResponse({"detail": route.reason}, status_code=route.status)
     session = route.session
+    # Latest of the three routes: this one only learns its session once the
+    # body is parsed and routed, so a call here starts when it reaches its
+    # world.
+    arrival = session.arrive()
     session.in_flight += 1
     try:
-        result = _respond(session, body, _origin(request))
+        result = _respond(session, body, _origin(request), arrival=arrival)
         if method == "initialize":
             requested = (body.get("params") or {}).get("protocolVersion")
             result["result"]["protocolVersion"] = requested if requested in FIXED_PROTOCOL_VERSIONS else FIXED_PROTOCOL_VERSIONS[-1]

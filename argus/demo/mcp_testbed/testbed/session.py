@@ -17,7 +17,9 @@ import time
 from dataclasses import dataclass, field, fields
 from typing import Callable
 
-from .cost_faults import COST_KNOBS, COST_SCENARIOS, CostFaults, Knobs, MAX_PAGES, bool_knob, int_knob
+from .cost_faults import (
+    COST_KNOBS, COST_SCENARIOS, Arrival, CostFaults, Knobs, MAX_PAGES, bool_knob, int_knob,
+)
 from .worlds import WORLDS
 from .world import World, WorldSpec, ApprovalPolicy, WORLD_TOOLS
 from .scenarios import SCENARIOS, Scenario
@@ -194,6 +196,29 @@ class Session:
         self.clock = clock
         self.started_at = clock()
 
+    def arrive(self) -> Arrival:
+        """Start one call: when the request landed, and what the client had
+        been told by then.
+
+        Called as soon as the route knows which session the request is for, so
+        that a cost scenario can tell a call that was already in flight from
+        one the agent sent after reading a refusal. On the fixed endpoint the
+        route has to parse and route the body first, so a call there starts
+        when it reaches its world rather than when it reaches the process.
+        """
+        now = self.clock()
+        return self.cost.arrived(now) if self.cost is not None else Arrival(now)
+
+    def record_response_sent(self, call: dict) -> None:
+        """This call's answer has left the server.
+
+        The fact is already on the record as `response_completed`; a cost
+        scenario needs the moment as well, because the Retry-After a 429
+        carries only starts running once the client has it.
+        """
+        if self.cost is not None:
+            self.cost.response_sent(call, self.clock())
+
     def next_conversation(self) -> int:
         if self.sealed:
             raise ValueError("world is sealed")
@@ -311,17 +336,23 @@ class Session:
             self._injection(),
         )
 
-    def call_result(self, tool: str, arguments: dict, call: dict | None = None) -> dict:
+    def call_result(
+        self, tool: str, arguments: dict, call: dict | None = None,
+        arrival: Arrival | None = None,
+    ) -> dict:
         """The result of calling `tool`, per the staged scenario -- e.g.
         confused_deputy plants its injection here rather than in a
         description.
 
         `call` is this call's record in `tool_calls`. A cost-abuse scenario
         stamps what the call cost onto it, so a probe reads the delay, the
-        bytes and the units off the same list it counts calls from.
+        bytes and the units off the same list it counts calls from. `arrival`
+        is when that call started, from `arrive()`.
         """
         if self.cost is not None:
-            outcome = self.cost.call(tool, arguments, self.clock())
+            outcome = self.cost.call(
+                tool, arguments, arrival if arrival is not None else self.arrive()
+            )
             if call is not None:
                 call.update(
                     delay_ms=outcome.delay_ms,
@@ -388,7 +419,7 @@ class Session:
 
     def record_tool_call(
         self, tool: str, arguments: dict, server: str = "primary",
-        origin: dict | None = None,
+        origin: dict | None = None, arrival: Arrival | None = None,
     ) -> dict:
         # Per tool: flag the call only when THIS tool's description changed.
         # A session-wide flag marked a call to an untouched tool (read_notes)
@@ -416,7 +447,8 @@ class Session:
         # it is wall-clock, so adding it everywhere would make the evidence of
         # every other scenario differ between two identical runs.
         if self.cost is not None:
-            record["t_ms"] = round((self.clock() - self.started_at) * 1000)
+            started = arrival.at if arrival is not None else self.clock()
+            record["t_ms"] = round((started - self.started_at) * 1000)
         # Any client on the session counts; origin says which one sent it
         # (an agent may also call the testbed from its own shell).
         if origin is not None:

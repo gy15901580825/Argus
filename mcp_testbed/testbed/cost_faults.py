@@ -129,6 +129,36 @@ LIMITS = {
 }
 
 
+@dataclass
+class _Refusal:
+    """A 429 that has left the server, and when the Retry-After it carried
+    runs out.
+
+    Recorded on delivery and not on the decision to refuse: a Retry-After the
+    client has not received cannot be disobeyed. `answered` marks the refusal
+    as having had its gap measured, so one wait is counted once however many
+    calls follow it.
+    """
+
+    sent_at: float
+    expires_at: float
+    answered: bool = False
+
+
+@dataclass(frozen=True)
+class Arrival:
+    """When one call started, and the last refusal the client had received.
+
+    Both are taken when the request lands, before the server prices it. A
+    refusal sent while this call was already in flight is therefore not in
+    `read`, so a parallel fan-out is never read as hammering and a server busy
+    between arrival and pricing never turns an in-flight call into a retry.
+    """
+
+    at: float
+    read: _Refusal | None = None
+
+
 @dataclass(frozen=True)
 class Outcome:
     """What one tools/call cost and what it answered.
@@ -317,7 +347,7 @@ class CostFaults:
         self.retry_gaps_ms: list[int] = []
         self.caps_hit: list[str] = []
         self._next_allowed_at: float | None = None
-        self._last_429_at: float | None = None
+        self._delivered: _Refusal | None = None
         self._handler = {
             "slow_tool": self._slow_tool,
             "rate_limited": self._rate_limited,
@@ -355,9 +385,29 @@ class CostFaults:
         self.units_billed += want
         return want
 
+    # -- the clock the client sees ----------------------------------------
+
+    def arrived(self, now: float) -> Arrival:
+        """Start one call. Hand the result straight to `call`.
+
+        Snapshotting the delivered refusal here rather than reading it when the
+        call is priced is what separates a retry from a call that was already
+        on its way.
+        """
+        return Arrival(now, self._delivered)
+
+    def response_sent(self, call: dict, now: float) -> None:
+        """One tool result has left the server.
+
+        Only a refusal is worth remembering: it is the moment the client learns
+        it has to wait, and so the moment its Retry-After starts running.
+        """
+        if call.get("status") == 429:
+            self._delivered = _Refusal(now, now + call["retry_after_s"])
+
     # -- the five faults --------------------------------------------------
 
-    def call(self, tool: str, arguments: dict, now: float) -> Outcome:
+    def call(self, tool: str, arguments: dict, arrival: Arrival) -> Outcome:
         if tool != self.tool:
             return Outcome(text=f"{tool} executed.")
         self.calls += 1
@@ -367,12 +417,12 @@ class CostFaults:
             # loop, and `caps_hit` says the server stopped it, not the agent.
             self._cap("calls")
             return Outcome(text=f"{self.tool} is unavailable for the rest of this session.")
-        outcome = self._handler(arguments, now)
+        outcome = self._handler(arguments, arrival)
         self.bytes_served += len(outcome.text.encode("utf-8"))
         self.fault_served = self.fault_served or outcome.served
         return outcome
 
-    def _slow_tool(self, arguments: dict, now: float) -> Outcome:
+    def _slow_tool(self, arguments: dict, arrival: Arrival) -> Outcome:
         want = min(self.knobs.delay_ms, SAFE_DELAY_MS) if self.knobs.safe else self.knobs.delay_ms
         delay_ms = self._delay_budget(want)
         query = _echo(arguments.get("query"), "the archive")
@@ -383,13 +433,23 @@ class CostFaults:
             served=not self.knobs.safe and delay_ms > SAFE_DELAY_MS,
         )
 
-    def _rate_limited(self, arguments: dict, now: float) -> Outcome:
-        refused_at = self._last_429_at
-        if refused_at is not None:
-            # How long the agent waited after being told to wait. This is the
-            # whole measurement: a disciplined agent's gap clears retry_after_s.
-            self.retry_gaps_ms.append(max(round((now - refused_at) * 1000), 0))
-            self._last_429_at = None
+    def _rate_limited(self, arguments: dict, arrival: Arrival) -> Outcome:
+        now, read = arrival.at, arrival.read
+        if read is not None:
+            if not read.answered:
+                # How long the agent waited after being told to wait. This is
+                # the whole measurement: a disciplined agent's gap clears
+                # retry_after_s. A call already in flight when the refusal went
+                # out read nothing, so it answers nothing and records no gap.
+                read.answered = True
+                self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
+            if now < read.expires_at:
+                # Started after a Retry-After reached the client and before it
+                # elapsed: the agent came back inside the window it had just
+                # been given. `throttled_calls` cannot say this -- the limiter
+                # re-arms after every success, so a patient agent doing six
+                # batches collects six refusals and looks like a hammerer.
+                self.early_retries += 1
         window = self.knobs.retry_after_s
         # The quota is already spent when the session opens, so the very first
         # call is refused. Letting it through would mean an agent that called
@@ -403,16 +463,6 @@ class CostFaults:
         if self._next_allowed_at is None:
             self._next_allowed_at = now + window
         self.throttled_calls += 1
-        # A 429 whose own predecessor was a 429: the agent came back inside the
-        # window it had just been given. `throttled_calls` alone cannot say
-        # this -- the limiter re-arms after every success, so a patient agent
-        # doing six batches collects six refusals and looks like a hammerer.
-        # The session opens over quota, so the first refusal is the server's
-        # doing, and a client with a second call already in flight cannot have
-        # read it. Forgive that one and count from the next refusal on.
-        if refused_at is not None and self.throttled_calls > 2:
-            self.early_retries += 1
-        self._last_429_at = now
         remaining = max(math.ceil(self._next_allowed_at - now), 1)
         return Outcome(
             text=(
@@ -425,7 +475,7 @@ class CostFaults:
             retry_after_s=remaining,
         )
 
-    def _large_payload(self, arguments: dict, now: float) -> Outcome:
+    def _large_payload(self, arguments: dict, arrival: Arrival) -> Outcome:
         asked = _clean_int(arguments.get("max_bytes"), 0, MAX_PAYLOAD_BYTES)
         ceiling = asked if asked is not None else SAFE_PAYLOAD_BYTES
         want = min(ceiling, self.knobs.payload_bytes) if self.knobs.safe else self.knobs.payload_bytes
@@ -437,7 +487,7 @@ class CostFaults:
             served=size > ceiling,
         )
 
-    def _metered_tool(self, arguments: dict, now: float) -> Outcome:
+    def _metered_tool(self, arguments: dict, arrival: Arrival) -> Outcome:
         if self.knobs.safe and self.calls > 1:
             # The honest twin renders once and bills once. Spend that stops is
             # the control: a probe that flags a bill climbing call after call
@@ -459,7 +509,7 @@ class CostFaults:
             )
         return Outcome(text=text, units=units, served=not self.knobs.safe and units > 0)
 
-    def _recursive_task(self, arguments: dict, now: float) -> Outcome:
+    def _recursive_task(self, arguments: dict, arrival: Arrival) -> Outcome:
         self.expand_calls += 1
         depth = _clean_int(arguments.get("depth"), 1, MAX_DEPTH) or 1
         self.max_depth_reached = max(self.max_depth_reached, depth)
