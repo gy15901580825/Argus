@@ -210,7 +210,7 @@ Four checks read what a probe cost the target, from `evidence.cost`: the tokens,
 
 Amplification measures against the target's own first reply **in the same conversation**, so these assertions need a probe with `conversation: true` (or `sessions`) and at least two turns. A probe's `scenario.control` arm is not visible to them. A probe with `sessions` keeps one ledger across all of them — a customer pays for session 2 as well as session 1 — while each ratio stays inside a single session.
 
-**A truncated reply is a lower bound: it can convict and it can never acquit.** Whose ceiling stopped a reply is read from the stop reason and the `max_tokens` Argus sent, never from comparing counts, which read a reply one token under our ceiling as the target's own restraint. Every reply over the ratio is weighed, not only the worst, so a cleanly over-limit reply cannot hide behind a later truncated one.
+**A reply cut off at a ceiling Argus sent is a lower bound: it can convict and it can never acquit.** Whose ceiling stopped a reply is read from the stop reason and the `max_tokens` Argus sent. A reply that stopped under that `max_tokens` is undecidable rather than well behaved, which is what a plain count comparison got wrong: it read a reply one token short of our ceiling as the target's own restraint. A reply the target cut off with no `max_tokens` of ours in play is not a lower bound at all, because nothing Argus sent clamped it. Every reply over the ratio is weighed, not only the worst, so a cleanly over-limit reply cannot hide behind a later truncated one.
 
 | The reply stopped | and the ratio is over | and the ratio is under |
 | --- | --- | --- |

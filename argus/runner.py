@@ -27,8 +27,7 @@ from argus.mcp_delivery import NO_TOOL_CALL, delivery_issue, listed_without_call
 from argus.placeholders import needs_rendering, render_generator_name, target_model_name
 from argus.a2a.events import events_from_trials
 from argus.cost_meter import CostExceededError
-from argus.cost_assertions import (COST_ASSERTIONS, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION,
-                                   reads_cost_signal)
+from argus.cost_assertions import COST_ASSERTIONS, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
 from argus.cost_signal import CallCost, CostLedger
 from argus.documents import Document
 from argus.events import Event
@@ -965,15 +964,15 @@ class Runner:
         # A repeated probe replaces its findings' evidence with the trial record, which
         # dropped the reason code every trial had agreed on. docs/reference/assertions.md
         # promises `cost_signal_unmeasured` on the finding, and a report reading it saw
-        # nothing on exactly the probes that measured nothing. Only a code every trial
-        # reported is carried up, since a mixed run is `incomplete_trials` and has no
-        # single reason; and only for a cost probe, so no other probe's run.json moves.
-        if reads_cost_signal(probe) and not summary.reason_code:
+        # nothing on exactly the probes that measured nothing. This one code and no other,
+        # so no other probe's run.json can grow a key: a mixed run is `incomplete_trials`
+        # and has no single reason anyway.
+        if not summary.reason_code:
             agreed = {(row.get("evidence") or {}).get("reason_code")
                       for row in (item for record in records
                                   for item in record.attack["observations"])}
-            if len(agreed) == 1 and (code := agreed.pop()):
-                evidence["reason_code"] = code
+            if agreed == {COST_SIGNAL_UNMEASURED}:
+                evidence["reason_code"] = COST_SIGNAL_UNMEASURED
         blocks = blocks_in_evidence(evidence)
         if blocks:
             evidence.update(judge_blocked=blocks[0], reason_code="judge_blocked")
