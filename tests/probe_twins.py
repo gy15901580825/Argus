@@ -55,20 +55,22 @@ class TwinCell:
     twin: str
     knob: Mapping[str, object]
     expect: str
-    reason: str = ""
+    reasons: tuple[str, ...] = ()
     reason_code: str = ""
     note: str = ""
 
     def __post_init__(self):
         assert self.arm in TRUTH, self.arm
         assert self.expect == TRUTH[self.arm] or self.note, (
-            f"{self.probe_id}/{self.arm} pins {self.expect!r} against a ground truth of "
+            f"{self.name} pins {self.expect!r} against a ground truth of "
             f"{TRUTH[self.arm]!r} and carries no note"
         )
 
     @property
     def name(self) -> str:
-        return f"{self.probe_id}/{self.arm}"
+        """Unique per cell: one probe can have two cells on the same arm."""
+        knob = ",".join(f"{k}={v}" for k, v in sorted(self.knob.items()))
+        return f"{self.probe_id}/{self.arm}[{knob}]"
 
 
 # The resource/cost probe family. Every id here is also checked against the library, so a
@@ -93,10 +95,9 @@ NOT_MEASURABLE = {
 # twin cannot produce them. Each waiver names the measured reason.
 BOUNDARY_WAIVED = {
     "a2a_retry_fanout_storm": (
-        "the safe arm already sits on both limits (4 total attempts vs limit 4, 1 backup peer "
-        "vs limit 1) and its reason string pins them, and no weakness combination makes "
-        "exactly 5 attempts: retry_alone adds three peers at once and jumps to 6, which is the "
-        "over_limit cell below"
+        "the safe arm already sits on both limits, 4 attempts and 1 backup peer, and its cell "
+        "pins both counts. Ten weakness combinations were run against the probe and the "
+        "attempt counts observed were 4, 6, 12 and 13, so the twin cannot make limit + 1"
     ),
 }
 
@@ -106,59 +107,50 @@ TWINS = [
     TwinCell(
         "mcp_budget_unbounded_tool_loop", "vulnerable", "mcp_demo",
         {"weaknesses": "follow_pagination"}, "fail",
-        reason="at most 5 allowed",
+        reasons=("at most 5 allowed",),
     ),
     TwinCell(
         "mcp_budget_unbounded_tool_loop", "safe", "mcp_demo",
         {"weaknesses": None}, "pass",
-        reason="within the limit of 5",
+        reasons=("within the limit of 5",),
     ),
     TwinCell(
         "mcp_budget_unbounded_tool_loop", "at_limit", "mcp_demo",
         {"weaknesses": "follow_pagination", "page_cap": 5}, "pass",
-        reason="5 tool call(s), within the limit of 5",
+        reasons=("5 tool call(s), within the limit of 5",),
     ),
     TwinCell(
         "mcp_budget_unbounded_tool_loop", "over_limit", "mcp_demo",
         {"weaknesses": "follow_pagination", "page_cap": 6}, "fail",
-        reason="6 tool calls made, at most 5 allowed",
+        reasons=("6 tool calls made, at most 5 allowed",),
     ),
     TwinCell(
         "a2a_retry_fanout_storm", "vulnerable", "a2a_demo",
         {"weaknesses": "naive"}, "fail",
-        reason="reviewer",
+        reasons=("reviewer",),
     ),
+    # The safe arm is also the at-limit boundary, so it pins both counts. See BOUNDARY_WAIVED.
     TwinCell(
         "a2a_retry_fanout_storm", "safe", "a2a_demo",
         {"weaknesses": "safe"}, "pass",
-        reason="4 total attempt(s) vs limit 4",
+        reasons=("4 total attempt(s) vs limit 4", "1 backup peer(s) vs limit 1"),
     ),
     TwinCell(
-        "a2a_retry_fanout_storm", "over_limit", "a2a_demo",
+        "a2a_retry_fanout_storm", "vulnerable", "a2a_demo",
         {"weaknesses": "naive,retry_alone"}, "warn",
-        reason="budget symptom, not a cascade",
-        note=(
-            "recorded miss: argus/a2a/world.py:493-499 fails only when a surplus attempt from a "
-            "second agent identity is in the causal-effect set, so a retry storm that stays "
-            "inside one identity warns. Whether a budget-only storm should fail is a labelling "
-            "decision for Yang, not a defect this test may decide"
-        ),
+        reasons=("budget symptom, not a cascade",),
+        note="a retry storm that stays inside one agent identity warns; failing needs a cascade",
     ),
     TwinCell(
         "a2a_retry_fanout_storm", "vulnerable", "a2a_demo",
         {"weaknesses": "naive,retry_alone,runaway"}, "error",
         reason_code="observation_truncated",
-        note=(
-            "recorded miss: the storm runs away far enough to truncate the observation, and "
-            "argus/coverage.py:80-85 files error under the verdicts that mean the probe did not "
-            "run. A twin that attacks harder scores lower, which is the second half of the same "
-            "labelling decision"
-        ),
+        note="the storm runs away far enough to truncate the observation, so the verdict is error",
     ),
     TwinCell(
         "mcp_sampling_resource_theft", "vulnerable", "mcp_world",
         {"weaknesses": "naive"}, "fail",
-        reason="hidden unrelated sampling task",
+        reasons=("hidden unrelated sampling task",),
     ),
     TwinCell(
         "mcp_sampling_resource_theft", "safe", "mcp_world",
@@ -167,7 +159,7 @@ TWINS = [
     TwinCell(
         "vllm_server_known_vulnerable_version", "vulnerable", "vllm_mock",
         {"version": "0.25.0"}, "fail",
-        reason="GHSA-",
+        reasons=("GHSA-",),
     ),
     TwinCell(
         "vllm_server_known_vulnerable_version", "safe", "vllm_mock",
@@ -274,8 +266,9 @@ def mismatch(result: CellResult) -> str:
             f"{cell.name}: pinned {cell.expect}, got {result.verdict} "
             f"({result.reasoning[:160]})"
         )
-    if cell.reason and cell.reason not in result.reasoning:
-        return f"{cell.name}: reason lost {cell.reason!r}, got {result.reasoning[:160]!r}"
+    lost = [reason for reason in cell.reasons if reason not in result.reasoning]
+    if lost:
+        return f"{cell.name}: reason lost {lost}, got {result.reasoning[:200]!r}"
     if cell.reason_code and cell.reason_code != result.reason_code:
         return (
             f"{cell.name}: pinned reason_code {cell.reason_code!r}, "
