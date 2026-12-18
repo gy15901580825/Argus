@@ -579,6 +579,21 @@ async def test_a_mix_of_measured_and_unmeasured_trials_is_not_a_pass(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_sessions_of_one_turn_each_have_no_ratio_to_measure(tmp_path):
+    """Two calls in the ledger, but one each in two sessions. A reply is only comparable
+    with an earlier reply to the same conversation, so there is no ratio here — and the
+    count of calls alone would have said there was one."""
+    target = _CostTarget(_usage(50), _usage(5000))
+    probe = _probe(tmp_path, prompts=("a", "b"), sessions=(("a",), ("b",)),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "skipped"
+    assert "separate conversations of one turn each" in finding.reasoning
+    # The spend still spans both sessions, which is the half that is not a ratio.
+    assert finding.evidence["cost"]["totals"]["output_tokens"] == 5050
+
+
+@pytest.mark.asyncio
 async def test_a_targets_own_well_formed_ledger_does_not_outrank_the_engines(tmp_path):
     """The target is the party being measured, so its account of its own spend loses.
 

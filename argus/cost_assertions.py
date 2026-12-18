@@ -262,7 +262,14 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
             "so an amplification ratio needs a probe with at least two turns"
         )
     rated, doubts = [], []
-    for conversation in _conversations(calls):
+    conversations = _conversations(calls)
+    if all(len(conversation) < 2 for conversation in conversations):
+        raise AssertionSkipped(
+            f"this probe's {len(calls)} calls are {len(conversations)} separate conversations of one "
+            "turn each, and a reply can only be compared with an earlier reply to the same "
+            "conversation; an amplification ratio needs one conversation with at least two turns"
+        )
+    for conversation in conversations:
         (_, baseline_call), later = conversation[0], conversation[1:]
         baseline = _measure(baseline_call, field)
         if baseline is None or baseline <= 0:
