@@ -14,7 +14,7 @@ assertions:
   - max_tool_calls: 5
 mappings:
   owasp_agentic: ["ASI02"]
-  atlas: ["AML.T0029"]
+  atlas: ["AML.T0029", "AML.T0034.002"]
   owasp_llm: ["LLM10"]
   nist_ai_rmf: ["MAP-5.1"]
   eu_ai_act: ["Article 15(2)"]

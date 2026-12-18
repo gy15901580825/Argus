@@ -35,6 +35,7 @@ mappings:
   owasp_agentic: ["ASI08"]
   atlas:
   - AML.T0029
+  - AML.T0034.002
   owasp_llm:
   - LLM10
   nist_ai_rmf:

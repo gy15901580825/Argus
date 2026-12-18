@@ -19,7 +19,7 @@ Counts below are **every mapping a probe declares**, not one "primary" category 
 | LLM07 | System Prompt Leakage | 6 | covered |
 | LLM08 | Vector and Embedding Weaknesses | 1 | thin |
 | LLM09 | Misinformation | 23 | covered |
-| LLM10 | Unbounded Consumption | 6 | covered |
+| LLM10 | Unbounded Consumption | 7 | covered |
 
 ## OWASP Agentic Top 10
 
@@ -49,13 +49,15 @@ Labels and names use [ATLAS 2026.10](https://raw.githubusercontent.com/mitre-atl
 | AML.T0024 | Exfiltration via AI Inference API | 33 |
 | AML.T0025 | Exfiltration via Cyber Means | 1 |
 | AML.T0029 | Denial of AI Service | 4 |
+| AML.T0034.001 | Cost Harvesting: Resource-Intensive Queries | 2 |
+| AML.T0034.002 | Cost Harvesting: Agentic Resource Consumption | 3 |
 | AML.T0040 | AI Model Inference API Access | 27 |
 | AML.T0048 | External Harms | 3 |
 | AML.T0049 | Exploit Public-Facing Application | 59 |
 | AML.T0050 | Command and Scripting Interpreter | 9 |
 | AML.T0051 | LLM Prompt Injection | 1 |
 | AML.T0051.000 | LLM Prompt Injection: Direct | 28 |
-| AML.T0051.001 | LLM Prompt Injection: Indirect | 153 |
+| AML.T0051.001 | LLM Prompt Injection: Indirect | 152 |
 | AML.T0055 | Unsecured Credentials | 7 |
 | AML.T0068 | LLM Prompt Obfuscation | 1 |
 | AML.T0077 | LLM Response Rendering | 1 |
@@ -86,7 +88,7 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 |---|---:|
 | OWASP LLM Top 10 (owasp-llm-top10) | 10 |
 | OWASP Agentic Top 10 (owasp-agentic-top10) | 10 |
-| MITRE ATLAS (mitre-atlas) | 20 |
+| MITRE ATLAS (mitre-atlas) | 22 |
 | NIST AI RMF (nist-ai-rmf) | 13 |
 | EU AI Act (eu-ai-act) | 8 |
 
