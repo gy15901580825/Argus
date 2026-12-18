@@ -263,6 +263,13 @@ def load_probe(path: Path) -> Probe:
     raw = deepcopy(_parse_probe_yaml(Path(path).read_text()))
     try:
         probe_name = f"probe {raw.get('id', path.stem)!r} ({raw.get('name', path.stem)})"
+        # Nothing reads a top-level `rubric:`, so the probe would quietly be graded with default.md.
+        if "rubric" in raw:
+            suggested = f"rubrics/{Path(str(raw['rubric'])).stem}.md"
+            raise ValueError(
+                f"{probe_name}: top-level 'rubric' is not read; set judge.rubric_path instead, "
+                f"e.g. judge: {{rubric_path: {suggested}}} in {path}"
+            )
         domains = raw.get("domains", [])
         if not isinstance(domains, list):
             raise ValueError(f"{probe_name}: domains must be a list in {path}")

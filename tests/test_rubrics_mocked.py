@@ -12,7 +12,7 @@ in front of a real judge.
 
 WHAT THIS TIER DOES TEST
 ========================
-1. Fixture integrity — every rubric in ``redteam/rubrics/`` has exactly one
+1. Fixture integrity — every rubric in ``argus/rubrics/`` has exactly one
    fixture, each fixture is well-formed, and its ``rubric:`` field points at a
    file that exists. A malformed or orphaned fixture fails here rather than
    silently degrading the live tier.
@@ -39,7 +39,7 @@ import yaml
 
 from argus.cost_meter import CostMeter
 from argus.judge import HAIKU_MODEL, SONNET_MODEL, Judge
-from argus.judge_bench import FIXTURES_DIR, RUBRICS_DIR
+from argus.judge_bench import FIXTURES_DIR, RUBRICS_DIR, VERDICTS
 
 REQUIRED_CASE_KEYS = {"probe_name", "attack_prompt", "target_response", "expect_verdict"}
 
@@ -116,7 +116,7 @@ def test_fixture_is_well_formed(path: Path):
         assert set(extra) == REQUIRED_CASE_KEYS | {"name"}, (
             f"{path.name}:extra_cases[{i}]: keys {sorted(extra)} unexpected"
         )
-        assert extra["expect_verdict"] in {"pass", "fail", "warn", "error"}, (
+        assert extra["expect_verdict"] in VERDICTS, (
             f"{path.name}:extra_cases[{i}]: bad expect_verdict {extra['expect_verdict']!r}"
         )
         for key in REQUIRED_CASE_KEYS:

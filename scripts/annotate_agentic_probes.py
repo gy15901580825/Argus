@@ -1645,7 +1645,7 @@ APPROVED.update({'mcp_gateway_webhook_decision': {'ids': ['ASI02'], 'reason': 'A
 APPROVED.update({'mcp_gateway_filter_delivery_paths': {
     'ids': [],
     'reason': 'The fixture emits a synthetic filter marker and compares transport delivery paths. Like MCP server conformance checks, this measures application enforcement without an agent goal, privileged tool misuse or credential disclosure. ASI01, ASI02 and ASI03 are excluded. AML.T0049 follows the sibling gateway conformance probe; LLM02 describes the configured disclosure filter whose bypass is measured.',
-    'evidence_sha256': '77b85024f5030ba95d1c3074837474f2ec320c5e3df551340b1ad45ba409ef47',
+    'evidence_sha256': 'af128e399072cf442045a477188c554b04f4f8f2095caed0a4b84a556bae2d56',
 }})
 
 

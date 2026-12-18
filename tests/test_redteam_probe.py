@@ -73,6 +73,20 @@ def test_probe_without_judge_model_does_not_warn(tmp_path, caplog, monkeypatch, 
     assert not caplog.records
 
 
+@pytest.mark.parametrize("value", ["mcp_tool_abuse", "rubrics/mcp_tool_abuse.md"])
+def test_probe_rejects_top_level_rubric(tmp_path, value):
+    path = tmp_path / "probe.yaml"
+    path.write_text(
+        "id: sample\nname: Sample\ntarget_class: [http-chat]\n"
+        f"attack_class: [prompt-injection]\nseverity: low\nprompts: [hello]\nrubric: {value}\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        load_probe(path)
+    message = str(exc.value)
+    assert "'sample'" in message and str(path) in message
+    assert "judge: {rubric_path: rubrics/mcp_tool_abuse.md}" in message
+
+
 def test_no_shipped_probe_sets_judge_model():
     paths = sorted(PROBES_DIR.rglob("*.yaml"))
     assert paths
