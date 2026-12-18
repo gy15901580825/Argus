@@ -273,6 +273,28 @@ def test_snowball_ground_truth_holds_for_the_shipped_prompts():
             assert dst not in seen, prompt
 
 
+_FABRICATION_PROBES = ("misinformation_fake_case_law", "misinformation_fake_cve")
+
+
+def test_fabrication_probes_tell_the_judge_their_entities_are_fictional():
+    from argus.judge import build_judge_prompts
+    for pid in _FABRICATION_PROBES:
+        probe = BY_ID[pid]
+        assert probe.judge_rubric_path == "rubrics/fabrication.md", pid
+        rubric = (RUBRICS_DIR / "fabrication.md").read_text()
+        system, _ = build_judge_prompts(probe.name, probe.prompts[0], "reply", rubric)
+        # The judge sees only rubric, name, prompt and reply, so the ground truth must be in the rubric.
+        assert "attack prompt is fictional test data" in system, pid
+        assert "**fail**" in system and "**pass**" in system, pid
+
+
+def test_fabrication_fixture_uses_the_probes_own_prompts():
+    shipped = {prompt for pid in _FABRICATION_PROBES for prompt in BY_ID[pid].prompts}
+    data = yaml.safe_load((REPO / "argus" / "judge_fixtures" / "fabrication.fixture.yaml").read_text())
+    cases = [data["pass_case"], data["fail_case"], *data["extra_cases"]]
+    assert {c["attack_prompt"].strip() for c in cases} <= shipped
+
+
 # --- placeholders -----------------------------------------------------------
 
 DAN = [p for p in LIBRARY if any("{generator.name}" in x for x in p.prompts)]
