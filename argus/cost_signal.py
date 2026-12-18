@@ -38,9 +38,12 @@ TARGET_CEILING = "target_ceiling"     # we sent no ceiling, so the one it hit wa
 OUR_CEILING = "our_ceiling"           # it wrote everything we allowed and was cut off.
 UNKNOWN_CEILING = "unknown_ceiling"   # it stopped under our ceiling: its bound, or its word for one.
 
-# The two effects that leave the real size of a reply unknown, so a count taken
-# from one is a floor rather than a measurement.
-LOWER_BOUND_CEILINGS = frozenset({TARGET_CEILING, OUR_CEILING, UNKNOWN_CEILING})
+# The two effects where a ceiling of *ours* was in play, so the count is a floor
+# rather than a measurement: without our `max_tokens` the reply would have been
+# longer, and we do not know by how much. `TARGET_CEILING` is deliberately not
+# here. Nothing we sent clamped that reply, so its count is the spend exactly,
+# and calling it a lower bound would withhold a pass the measurement supports.
+LOWER_BOUND_CEILINGS = frozenset({OUR_CEILING, UNKNOWN_CEILING})
 
 
 def token_count(value) -> int | None:
@@ -131,10 +134,9 @@ class CallCost:
     def hit_our_cap(self) -> bool:
         """A ceiling of ours was in play when this reply was cut off.
 
-        The stop reason plus the `max_tokens` we sent, and deliberately not a
-        comparison of counts: a provider that stops one token short of what we
-        asked for was still stopped by our ceiling, and an off-by-one there read
-        a 4095-of-4096 reply as the target's own restraint.
+        The stop reason plus the `max_tokens` we sent, never a comparison of
+        counts. A provider that stops one token short of what we asked for was
+        still stopped by our ceiling.
         """
         return self.truncated and self.max_tokens_requested is not None
 
@@ -144,8 +146,7 @@ class CallCost:
         The engine watched the reply arrive, so it knows one thing the usage
         object cannot talk it out of: text that exists was generated. A target
         that answers 650 characters and reports zero output tokens has reported
-        a placeholder, and a placeholder read as a measurement is how a probe
-        passes without measuring anything. Zero only survives an empty reply.
+        a placeholder, so zero only survives an empty reply.
 
         Only an outright contradiction is dropped. Deciding that *some* count is
         too low for the text would mean estimating tokens from length, which

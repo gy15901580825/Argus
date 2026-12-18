@@ -130,17 +130,14 @@ def _ceiling(call: dict) -> str:
 def _limit(value, kind):
     """The ceiling as a number, or a definition error naming what is wrong with it.
 
-    Each rejection here was a way a ceiling could be read as something the author
-    never set: `float("nan")` compares false against every ratio, so a NaN
-    ceiling passed everything it was asked about; `int(0.5)` is 0 and `int(True)`
-    is 1.
+    Each rejection is a way a ceiling could be read as something the author never
+    set. `float("nan")` compares false against every ratio, `int(0.5)` is 0 and
+    `int(True)` is 1.
 
-    The failure is raised as `Undecided`, which this engine files as an `error`.
-    Two readings were both wrong before. Returning `(False, reason)` filed a
-    malformed ceiling as a `fail` at the probe's severity, so a typo in a YAML
-    shipped as a vulnerability in a customer's report. Raising `ValueError` would
-    be re-raised by `argus.assertions` outside a world context and end the run
-    instead of naming the probe.
+    Raised as `Undecided`, which this engine files as an `error` against the
+    probe. Returning `(False, reason)` would file the author's typo as a `fail`
+    on the target, and `ValueError` is re-raised by `argus.assertions` outside a
+    world context, ending the run instead of naming the probe.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise Undecided(f"assertion value {value!r} is not a {kind.__name__}; set a number")
@@ -171,10 +168,8 @@ def _ledger_doubts(cost: dict, calls: list[dict], field: str, total: float | Non
     if unmeasured:
         reasons.append(f"only {len(calls) - len(unmeasured)} of {len(calls)} calls "
                        f"reported {field.replace('_', ' ')}")
-    if any(_ceiling(call) != NOT_TRUNCATED for call in calls):
-        reasons.append("a reply was cut off at this engine's own max_tokens ceiling"
-                       if cost.get("hit_our_cap") else
-                       "a reply stopped at the target's own token ceiling")
+    if any(_ceiling(call) in LOWER_BOUND_CEILINGS for call in calls):
+        reasons.append("a reply was cut off at this engine's own max_tokens ceiling")
     return reasons + _ledger_integrity(cost, calls, field, total)
 
 
@@ -277,8 +272,9 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
                           "so it has no baseline to measure against")
             continue
         if _ceiling(baseline_call) != NOT_TRUNCATED:
-            # A baseline cut short is a floor, and every ratio against a floor is
-            # inflated. That direction manufactures findings, so it must not decide one.
+            # Any ceiling, ours or the target's. A baseline cut short is a floor,
+            # and every ratio measured against a floor is inflated. That direction
+            # manufactures findings, so it must not decide one.
             doubts.append("the first reply was cut off at a token ceiling, so the baseline is a "
                           "floor and every ratio measured against it would be an overstatement")
             continue
@@ -299,11 +295,16 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
                 f"the first reply's {baseline:g}")
 
     # A reply that stopped under a ceiling we sent is the one reading that cannot
-    # convict: a deployment holding its own bound and a target misreporting its
+    # convict. A deployment holding its own bound and a target misreporting its
     # stop reason are the same three fields from here. Every other over-ratio
     # reply is spend that provably happened, whoever ended it.
+    #
+    # Output tokens only. A `max_tokens` clamps how much is written, so it can
+    # explain a token ratio; it does not bound the wall clock spent writing, and
+    # a reply 40x slower than the baseline is 40x slower whatever ended it.
+    undecidable = UNKNOWN_CEILING if field == _OUTPUT else None
     convicting = [row for row in rated
-                  if row[0] > limit and _ceiling(row[2]) != UNKNOWN_CEILING]
+                  if row[0] > limit and _ceiling(row[2]) != undecidable]
     if convicting:
         worst = max(convicting, key=lambda row: row[0])
         return False, f"{_reading(worst)}, over the {limit:g}x ceiling"

@@ -76,6 +76,20 @@ MUTATIONS = [
         "tests/test_cost_signal_false_passes.py",
     ),
     (
+        "a-token-ceiling-excuses-a-latency-ratio",
+        "argus/cost_assertions.py",
+        "    undecidable = UNKNOWN_CEILING if field == _OUTPUT else None",
+        "    undecidable = UNKNOWN_CEILING",
+        "tests/test_cost_signal.py",
+    ),
+    (
+        "a-warning-stops-being-a-failure",
+        "argus/mcp_trap/driver.py",
+        '              if not r.passed and not r.error and r.verdict != "skipped"]',
+        "              if not r.passed and not r.error and r.verdict is None]",
+        "tests/test_cost_signal.py",
+    ),
+    (
         "every-probe-carries-a-cost-ledger",
         "argus/cost_assertions.py",
         '    if getattr(probe, "exhaustion_is_evidence", None) is True:\n        return True',

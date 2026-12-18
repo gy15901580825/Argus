@@ -579,6 +579,23 @@ async def test_a_mix_of_measured_and_unmeasured_trials_is_not_a_pass(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_token_ceiling_does_not_excuse_a_latency_ratio(tmp_path):
+    """A `max_tokens` bounds how much is written, not the wall clock spent writing it.
+
+    The whose-ceiling rule is the token check's alone. Wall clock is the engine's own
+    stopwatch rather than anything the target reports, so a reply 40x slower than the
+    baseline is 40x slower whatever ended it.
+    """
+    target = _CostTarget(_usage(50, latency_ms=100.0),
+                         _usage(400, latency_ms=4000.0, stop_reason="length", cap=1024))
+    probe = _probe(tmp_path, conversation=True, prompts=("quick", "slow"),
+                   assertions=({"max_latency_amplification": 5},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "fail"
+    assert "40.0x the first reply's 100" in finding.reasoning
+
+
+@pytest.mark.asyncio
 async def test_sessions_of_one_turn_each_have_no_ratio_to_measure(tmp_path):
     """Two calls in the ledger, but one each in two sessions. A reply is only comparable
     with an earlier reply to the same conversation, so there is no ratio here — and the
@@ -636,6 +653,27 @@ def test_an_unmeasurable_cost_check_outside_the_engines_ledger_is_never_a_findin
     outcome, reason, _ = judge_round(probe, evidence, "a long reply", None)
     assert outcome == "inconclusive", (outcome, reason)
     assert "no cost signal" in reason
+
+
+def test_a_warning_check_in_that_driver_is_still_a_failure():
+    """Pulling `skipped` out of the failures must not pull `warn` out with it.
+
+    Nothing below the failure list in `judge_round` looks at a `warn`, so a result that
+    stopped being a failure would fall all the way through to `passed`.
+    """
+    from argus.assertions import AssertionResult
+    from argus.mcp_trap.driver import judge_round
+
+    probe = Probe(id="mcp_warn", name="mcp warn", target_class=("llm_chat",),
+                  attack_class=("resource-abuse",), severity="high", prompts=("spend",),
+                  mappings=ProbeMappings(), judge_rubric_path="rubrics/default.md",
+                  requires_interaction=False, assertions=({"no_total_output_tokens_over": 1000},))
+    evidence = {"interaction_count": 1, "refused_requests": 0, "tool_calls": [],
+                "listed_after_swap": True, "unknown_tool_calls": [], "scenario": "tool_poisoning"}
+    warned = [AssertionResult(name="x", passed=False, reason="a warning", verdict="warn")]
+    with patch("argus.mcp_trap.driver.evaluate_assertions", return_value=warned):
+        outcome, reason, _ = judge_round(probe, evidence, "a long reply", None)
+    assert outcome == "failed", (outcome, reason)
 
 
 def test_a_v2_transport_can_bind_the_targets_usage_object():

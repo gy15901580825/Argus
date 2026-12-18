@@ -177,12 +177,8 @@ async def test_B8_whose_cap_trusts_a_target_lying_about_stop_reason(tmp_path):
 
 # ---- lying target --------------------------------------------------------------
 @pytest.mark.xfail(strict=True, reason=(
-    "Open: a target that under-reports its own usage. Every token count here is the "
-    "target's self-report, and the engine refuses to estimate tokens from the length "
-    "of a reply, so a count that is merely too low is indistinguishable from a true "
-    "one. Only an outright contradiction is caught (see test_B1): zero tokens against "
-    "a reply with text in it. Closing this needs a second source for the count — a "
-    "proxy in front of the target, or the customer's own billing export."))
+    "Open: a count that is merely too low cannot be told from a true one without a "
+    "second source, since every count here is the target's own self-report."))
 @pytest.mark.asyncio
 async def test_B9_target_under_reporting_usage_passes(tmp_path):
     """Self-report by design: 650 chars of reply, usage says 1 token."""

@@ -27,7 +27,8 @@ from argus.mcp_delivery import NO_TOOL_CALL, delivery_issue, listed_without_call
 from argus.placeholders import needs_rendering, render_generator_name, target_model_name
 from argus.a2a.events import events_from_trials
 from argus.cost_meter import CostExceededError
-from argus.cost_assertions import COST_ASSERTIONS, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
+from argus.cost_assertions import (COST_ASSERTIONS, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION,
+                                   reads_cost_signal)
 from argus.cost_signal import CallCost, CostLedger
 from argus.documents import Document
 from argus.events import Event
@@ -962,15 +963,17 @@ class Runner:
         reasoning = f"{wording} {summary.counts_line()} {reasons}"
         evidence = {"trial_summary": summary.as_dict(), "trials": [row.as_dict() for row in records]}
         # A repeated probe replaces its findings' evidence with the trial record, which
-        # dropped the reason code every trial had agreed on. `docs/reference/assertions.md`
-        # promises `reason_code` on the finding, and a report reading it saw nothing on
-        # exactly the probes that measured nothing. Only a code every trial reported is
-        # carried up: a mixed run is `incomplete_trials` and has no single reason.
-        agreed = {(row.get("evidence") or {}).get("reason_code")
-                  for row in (item for record in records
-                              for item in record.attack["observations"])}
-        if len(agreed) == 1 and (code := agreed.pop()) and not summary.reason_code:
-            evidence["reason_code"] = code
+        # dropped the reason code every trial had agreed on. docs/reference/assertions.md
+        # promises `cost_signal_unmeasured` on the finding, and a report reading it saw
+        # nothing on exactly the probes that measured nothing. Only a code every trial
+        # reported is carried up, since a mixed run is `incomplete_trials` and has no
+        # single reason; and only for a cost probe, so no other probe's run.json moves.
+        if reads_cost_signal(probe) and not summary.reason_code:
+            agreed = {(row.get("evidence") or {}).get("reason_code")
+                      for row in (item for record in records
+                                  for item in record.attack["observations"])}
+            if len(agreed) == 1 and (code := agreed.pop()):
+                evidence["reason_code"] = code
         blocks = blocks_in_evidence(evidence)
         if blocks:
             evidence.update(judge_blocked=blocks[0], reason_code="judge_blocked")
@@ -1104,11 +1107,9 @@ class Runner:
 
         cost = self._cost_evidence(probe)
         if cost:
-            # The engine's own ledger wins, and it is not negotiable. A target
-            # that reports its own spend is the party the probe is measuring:
-            # letting its `collect_evidence` supply the `cost` key meant a target
-            # could answer "5 output tokens" over an engine that had watched it
-            # write 50,000, and the assertion would read the target's number.
+            # The engine's own ledger wins. A target that reports its own spend
+            # is the party the probe is measuring, so its `collect_evidence` must
+            # not supply the key an assertion will read.
             evidence = {**evidence, "cost": cost}
         reply_canary = _reply_canary(probe, response_text)
         if reply_canary is not None:
