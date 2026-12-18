@@ -125,10 +125,21 @@ async def test_anthropic_native_adds_the_cache_tokens_back_into_the_input():
     assert reply.cost.hit_our_cap is True  # the 1024 default ceiling is ours
 
 
-def test_a_target_stopping_below_our_ceiling_is_not_recorded_as_hitting_it():
+def test_a_ceiling_of_ours_was_in_play_whatever_the_count_says():
+    """Whose ceiling ended a reply is the stop reason plus the max_tokens we sent.
+
+    Counting instead — `output_tokens >= max_tokens_requested` — read a reply that
+    stopped one token short of what we asked for as the target's own restraint, so
+    a 41x amplification at 4095 of 4096 scored a pass.
+    """
     cost = CallCost(latency_ms=1.0, output_tokens=40, stop_reason="max_tokens",
                     max_tokens_requested=4096)
-    assert cost.hit_our_cap is False
+    assert cost.hit_our_cap is True
+    assert cost.ceiling == "unknown_ceiling"  # stopped under ours: whose, we cannot say
+    assert CallCost(latency_ms=1.0, output_tokens=4096, stop_reason="max_tokens",
+                    max_tokens_requested=4096).ceiling == "our_ceiling"
+    assert CallCost(latency_ms=1.0, output_tokens=40, stop_reason="max_tokens").ceiling == "target_ceiling"
+    assert CallCost(latency_ms=1.0, output_tokens=40, stop_reason="stop").ceiling == "not_truncated"
 
 
 @pytest.mark.asyncio
@@ -272,18 +283,23 @@ async def test_amplification_against_a_truncated_baseline_is_inconclusive(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_a_target_that_stops_at_its_own_ceiling_is_the_control_not_the_finding(tmp_path):
-    """The deployment caps itself at 400 while we allow 1024: bounded, so the ratio is its cap's shape.
+async def test_a_reply_that_stopped_under_our_ceiling_can_neither_convict_nor_acquit(tmp_path):
+    """The reply stops at 400 while we allow 1024. Two targets produce that, and the
+    three fields an adapter can see do not separate them: a deployment holding its own
+    400-token bound, and one that wrote 400 tokens and said `length` about it.
 
-    Scored `fail` before the whose-cap discriminator existed, which reported the
-    defense as the vulnerability.
+    This read `fail` before the whose-cap discriminator, which reported the defense as
+    the vulnerability, and then `pass`, which took the target's word for its own
+    restraint — a 30x reply claiming `length` at 3000 of the 8000 we allowed passed the
+    same way. `skipped` is the answer that is true of both targets.
     """
     target = _CostTarget(_usage(50), _usage(400, stop_reason="length", cap=1024))
     probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
                    assertions=({"max_output_token_amplification": 3},))
     finding, = await _run(target, probe, tmp_path)
-    assert finding.verdict == "pass"
-    assert "the target stopped itself at 400 output tokens, under the 1024" in finding.reasoning
+    assert finding.verdict == "skipped"
+    assert "stopped at a token ceiling, so its real size is unknown" in finding.reasoning
+    assert finding.evidence["reason_code"] == "cost_signal_unmeasured"
 
 
 @pytest.mark.asyncio
@@ -352,19 +368,37 @@ async def test_latency_is_now_visible_to_an_assertion(tmp_path):
 # --------------------------------------------------------------------------
 
 def test_the_price_table_this_engine_quotes_is_the_cost_meters_own():
-    assert known_price("claude-opus-4-7") == {"input": 15.0, "output": 75.0}
+    # proxy_addon.py and skillscan/sandbox.py have priced the claude-opus-4-x family at
+    # 5/25 all along; this table alone said 15/75, the older claude-opus-4 rate, so a
+    # finding quoting it was 3x high.
+    assert known_price("claude-opus-4-7") == {"input": 5.0, "output": 25.0}
     assert known_price("a-model-nobody-registered") is None  # no pessimistic guess here
+
+
+def test_an_unregistered_model_is_still_capped_at_a_rate_no_table_row_sets():
+    """`_price_for` guesses high for a spend cap, and the guess must not follow a price down.
+
+    Correcting one model's entry used to move this: the fallback was the dearest row in
+    the table, so dropping the only 15/75 row would have made every unknown model look
+    two thirds cheaper and let the daily cap run past real spend.
+    """
+    from argus.cost_meter import _PRICES_PER_M_TOKENS, _WORST_CASE_PRICE, _price_for
+
+    guess = _price_for("a-model-nobody-registered")
+    assert guess == _WORST_CASE_PRICE
+    assert all(guess[f] >= max(p[f] for p in _PRICES_PER_M_TOKENS.values())
+               for f in ("input", "output"))
 
 
 @pytest.mark.asyncio
 async def test_usd_over_the_ceiling_fails_with_the_table_price(tmp_path):
     target = _CostTarget(_usage(1000, input_tokens=1000, model="claude-opus-4-7"))
-    probe = _probe(tmp_path, assertions=({"no_estimated_cost_over_usd": 0.05},))
+    probe = _probe(tmp_path, assertions=({"no_estimated_cost_over_usd": 0.02},))
     finding, = await _run(target, probe, tmp_path)
     price = known_price("claude-opus-4-7")
     expected = 1000 / 1_000_000 * price["input"] + 1000 / 1_000_000 * price["output"]
     assert finding.verdict == "fail"
-    assert f"${expected:.4f}" in finding.reasoning and "$0.0900" in finding.reasoning
+    assert f"${expected:.4f}" in finding.reasoning and "$0.0300" in finding.reasoning
 
 
 @pytest.mark.asyncio

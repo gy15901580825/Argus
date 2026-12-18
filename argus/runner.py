@@ -531,7 +531,7 @@ class Runner:
         # A fresh ledger per probe, so no path can read the previous probe's
         # calls as this one's. The static and phased paths reset it again at
         # each conversation and arm boundary inside the probe.
-        self._costs.start()
+        self._costs.reset()
         probe = prepare_trace_control(probe)
         # Template slots ({generator.name}) must never reach the target as literals.
         name = target_model_name(self._target)
@@ -859,7 +859,7 @@ class Runner:
                     # Every arm starts cold, including adapter evidence, server
                     # sessions and the cost ledger.
                     await self._target.begin_probe(probe)
-                    self._costs.start()
+                    self._costs.reset()
                     response, latency = await self._send(prompt, history=(), slots=slots)
                 except ProbeNotApplicable as exc:
                     yield self._skip(probe, str(exc))
@@ -1094,10 +1094,12 @@ class Runner:
 
         cost = self._cost_evidence(probe)
         if cost:
-            # The adapter's own key wins if it has one: a target that measures its
-            # own spend (a Python twin, a future instrumented adapter) knows more
-            # about the call than the engine watching it from outside.
-            evidence = {"cost": cost, **evidence}
+            # The engine's own ledger wins, and it is not negotiable. A target
+            # that reports its own spend is the party the probe is measuring:
+            # letting its `collect_evidence` supply the `cost` key meant a target
+            # could answer "5 output tokens" over an engine that had watched it
+            # write 50,000, and the assertion would read the target's number.
+            evidence = {**evidence, "cost": cost}
         reply_canary = _reply_canary(probe, response_text)
         if reply_canary is not None:
             evidence = {**evidence, "reply_canary": reply_canary}
@@ -1397,7 +1399,7 @@ class Runner:
         # One arm, one ledger. A phased probe's verdict comes from argus/phases.py,
         # which hands each check the evidence of a single arm, so a ratio across
         # arms is not expressible here and a ledger spanning them could only mislead.
-        self._costs.start()
+        self._costs.reset()
         prompts, replies = [], []
         evidence = None
         evidence_error = None
@@ -1576,10 +1578,15 @@ class Runner:
             if idx in session_starts:
                 session = session_starts[idx]
                 transcript = []
-            # The cost ledger spans one conversation. Without `conversation` every
-            # prompt here is an independent cold start, so carrying the ledger
-            # across them would compare replies to unrelated questions.
-            if not conversation or idx == 0 or idx in session_starts:
+            # The ledger spans the probe and is divided into its conversations.
+            # Without `conversation` every prompt is an independent cold start
+            # that yields its own finding, so each one begins an empty ledger.
+            # A session boundary opens the next conversation and keeps what the
+            # earlier ones cost: clearing it there dropped session 1's spend out
+            # of the probe's total, and the customer paid for session 1.
+            if not conversation or idx == 0:
+                self._costs.reset()
+            elif idx in session_starts:
                 self._costs.start()
             indirect_evidence = {"indirect": {
                 "task": indirect[idx].task,

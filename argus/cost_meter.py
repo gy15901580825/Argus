@@ -26,7 +26,12 @@ logger = logging.getLogger(__name__)
 _PRICES_PER_M_TOKENS = {
     "claude-haiku-4-5-20251001": {"input": 1.0, "output": 5.0},
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
-    "claude-opus-4-7": {"input": 15.0, "output": 75.0},
+    # 5/25, with cache reads at 0.50 that nothing here charges yet, as
+    # argus/skillscan/docker/proxy_addon.py:129 and argus/skillscan/sandbox.py:53 have
+    # priced the whole claude-opus-4-x family all along. This entry said 15/75, which is
+    # the rate of the older claude-opus-4 and claude-3-opus, so every dollar figure
+    # quoted for it was 3x the real one.
+    "claude-opus-4-7": {"input": 5.0, "output": 25.0},
     # Former Azure default, kept so configs that still name it price the same.
     "gpt-5.4-mini": {"input": 1.0, "output": 5.0},
     # Azure OpenAI retail list price, long-context GlobalStandard row (eastus2), read 2026-11-04, chosen so the cap errs high.
@@ -64,10 +69,19 @@ def track_unpriced():
         _UNPRICED_SINK.reset(token)
 
 
+# The rate an unregistered model is estimated at, so a spend cap errs high. Stated
+# here and not inferred from the table, the way proxy_addon.py's _TOP_PRICE is: the
+# table's dearest row used to be the only thing holding this at 15/75, so correcting
+# one model's price quietly made every unknown model look two thirds cheaper and let
+# the daily cap run past real spend. The frontier Claude and GPT rates, read 2026-12-18.
+_WORST_CASE_PRICE = {"input": 15.0, "output": 75.0}
+
+
 def _worst_price() -> dict:
+    """The most expensive rate this engine will assume, for a cap and never for a finding."""
     return {
-        "input": max(p["input"] for p in _PRICES_PER_M_TOKENS.values()),
-        "output": max(p["output"] for p in _PRICES_PER_M_TOKENS.values()),
+        field: max(_WORST_CASE_PRICE[field], *(p[field] for p in _PRICES_PER_M_TOKENS.values()))
+        for field in ("input", "output")
     }
 
 
