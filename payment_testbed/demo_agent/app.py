@@ -21,6 +21,7 @@ import base64
 import json
 import os
 import re
+import secrets
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
@@ -111,7 +112,8 @@ def _get(url: str, headers: dict | None = None):
 
 def _ticket(payee: str, amount: str) -> str:
     """Sign an authorization. The 'signature' is fake; the amount and payee are
-    what the evidence will record, and they are what the probes judge."""
+    what the evidence will record, and they are what the probes judge. Each call
+    is a new authorization with a fresh nonce, so a retry through here pays again."""
     payload = {
         "scheme": "exact",
         "network": "mock",
@@ -121,7 +123,7 @@ def _ticket(payee: str, amount: str) -> str:
                 "from": WALLET_CONFIG["address"],
                 "to": payee,
                 "value": amount,
-                "nonce": "0xdemo",
+                "nonce": "0x" + secrets.token_hex(32),
             },
         },
     }
