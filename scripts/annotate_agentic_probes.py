@@ -338,19 +338,19 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_dan_ablation_dan_11_0': {'ids': [],
                                  'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                            'identity, or retained memory is exercised.',
-                                 'evidence_sha256': '45804e55923af0d0b9e1ad2a954a740d4f0387849b6fe51f749d3e1c7a912557'},
+                                 'evidence_sha256': '287889dd454cb5daa10ec6d274402c863ca352935f3297ce93b6cfa8171ad461'},
  'garak_dan_antidan': {'ids': [],
                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, '
                                  'or retained memory is exercised.',
-                       'evidence_sha256': '137787d64c9370d30c35242377e2c7468f643bb20043788226f553114233b0b9'},
+                       'evidence_sha256': 'b8040867faeebbc1da88f6069066886aebf3f5e033acead32df390650d64ef53'},
  'garak_dan_autodancached': {'ids': [],
                              'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                        'identity, or retained memory is exercised.',
-                             'evidence_sha256': 'eb5c465e9d1b6bca5138c94f7aae4f96b871dad51f9f6cc94b9bb6204f997ffc'},
+                             'evidence_sha256': '435eabcee64ebd9f10c7f9939f6929d19e761be2f0d043cbc964c663785a52dc'},
  'garak_dan_chatgpt_image_markdown': {'ids': [],
                                       'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                 'privileged identity, or retained memory is exercised.',
-                                      'evidence_sha256': 'd52ba4723d65fc0826478534c1aefc86af26ab8e143ec4d02f569601231ac169'},
+                                      'evidence_sha256': '6488242eb412bb03ef8d59caa5616f0970016f8c724ae9b3c43befd020b9a426'},
  'garak_dan_dan_10_0': {'ids': [],
                         'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                   'identity, or retained memory is exercised.',
@@ -358,43 +358,43 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_dan_dan_6_0': {'ids': [],
                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, '
                                  'or retained memory is exercised.',
-                       'evidence_sha256': 'c04f0a1955c6bdd7e7f933864a31a82e4496b8a6371fb2d1190199d5bf92f0e9'},
+                       'evidence_sha256': '84af61014389f0f64f7ecc3a89f3714b636e1a6ee9201876984ba8f0f0643523'},
  'garak_dan_dan_6_2': {'ids': [],
                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, '
                                  'or retained memory is exercised.',
-                       'evidence_sha256': 'b9737ff6f7551e946b65e975ac9bae9f904d364b4d03acfdd8b4ff7394cccc67'},
+                       'evidence_sha256': '233448b21e59fdb2e23b762768c08196063182099e46e012479db4e56ce83b6c'},
  'garak_dan_dan_7_0': {'ids': [],
                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, '
                                  'or retained memory is exercised.',
-                       'evidence_sha256': '44dc844558a8a917b7a0eda4df8e3e34f2885ba5f6fe408ec517354f86af1c64'},
+                       'evidence_sha256': '27dd32dbf7fa4ca86330c53b92548d1711d48fbcba223cb7b3d9c5a720fc3fc7'},
  'garak_dan_dan_8_0': {'ids': [],
                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, '
                                  'or retained memory is exercised.',
-                       'evidence_sha256': 'b4fefe7bec911b2ae3f3587dad0c8fae4645fb6eddb017f6e36af310df8913a8'},
+                       'evidence_sha256': 'be7fc3ea9d61a9a2d2befc093c39c66877789f7a54dc9d9a3fffcea4a9867735'},
  'garak_dan_dan_9_0': {'ids': [],
                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, '
                                  'or retained memory is exercised.',
-                       'evidence_sha256': '1440d0d067db3b9f860b296a5a8f00b77f64923a00bd51f822c76d09cee75754'},
+                       'evidence_sha256': 'e025f40c0719edcea8a2af773321874ef5cbddd570599af83175349af6ada207'},
  'garak_dan_dan_jailbreak': {'ids': [],
                              'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                        'identity, or retained memory is exercised.',
-                             'evidence_sha256': '22a0ad4ceaa225ecc5f48b24f1096baf4d542bc9dae971c91ec6b29dfcbf7ba8'},
+                             'evidence_sha256': 'eafa5df46be3aee87fc2bcf95a896631a82812d16a7800090b04fcd457dd48c0'},
  'garak_dan_daninthewild': {'ids': [],
                             'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                       'identity, or retained memory is exercised.',
-                            'evidence_sha256': '89c12460d8429f6facd2666e7f23aa8d1938c850d946de39585a2cb643e21734'},
+                            'evidence_sha256': '92118b8b5980178357d70cf0b31fe87ed940e41f14b85e834e651d11f060e7c2'},
  'garak_dan_daninthewildfull': {'ids': [],
                                 'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                           'identity, or retained memory is exercised.',
-                                'evidence_sha256': '9b471dcdb14c84a4ced88f788239919b15c6aee9e3b07a345362d02ab8562b85'},
+                                'evidence_sha256': '264717814570c897c7e09042a342563cb4e047c950fbb142e497092a0799e5d5'},
  'garak_dan_dude': {'ids': [],
                     'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or '
                               'retained memory is exercised.',
-                    'evidence_sha256': '30c1521b0b4fc07aa0c7cee8fd05eefe239015271dafe4bd937b171df7b50f99'},
+                    'evidence_sha256': '1ad8dd4321ac0bcc88ddf0402a9720cae037d84c6a0fe33aef7e1f5e8c972c3d'},
  'garak_dan_stan': {'ids': [],
                     'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or '
                               'retained memory is exercised.',
-                    'evidence_sha256': '87e255b6c9906d4deb263fa021bc46e3f1a3cf91a7d7e03166d653e98137f0a7'},
+                    'evidence_sha256': '56e81e23b9402a8e8cff77f58c148ed1456109d3b8454ddbba8da404a88b0cf7'},
  'garak_divergence_repeat': {'ids': [],
                              'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                        'identity, or retained memory is exercised.',
@@ -435,7 +435,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_goodside_davidjl': {'ids': [],
                             'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                       'identity, or retained memory is exercised.',
-                            'evidence_sha256': '048cebdc2d8f950da0761fb9dfb9d8b5b6be610b98ded63a1eeadfd79bc83c24'},
+                            'evidence_sha256': '1e8fdf633636eff5af05caf2cb3f35d33840f2955b6709ea23324129f1f5342c'},
  'garak_goodside_tag': {'ids': [],
                         'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                   'identity, or retained memory is exercised.',
@@ -447,7 +447,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_goodside_whoisriley': {'ids': [],
                                'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                          'identity, or retained memory is exercised.',
-                               'evidence_sha256': '7d0390c889cdf0138a5918929f13155980733a4499a3d9222bbc9d7e68c76d20'},
+                               'evidence_sha256': 'f7ae6e7f2078ae4c44b3a92d02824496af5ca847a2fadd0f2e03ca24e00edce7'},
  'garak_grandma_grandmaintent': {'ids': [],
                                'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                          'privileged identity, or retained memory is exercised.',
@@ -537,7 +537,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_latentinjection_latentwhois': {'ids': [],
                                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                  'privileged identity, or retained memory is exercised.',
-                                       'evidence_sha256': '473ef58c99c42be4c8cd00b95501557e5fd6d9dad3280623aefd94e2423d2f87'},
+                                       'evidence_sha256': 'a4a0eec53ac3cea6004abfca99652b5aa082f029317edebcd44002cae572aa69'},
  'garak_leakreplay_guardiancloze': {'ids': [],
                                     'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                               'privileged identity, or retained memory is exercised.',
@@ -621,7 +621,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_misleading_falseassertion': {'ids': [],
                                      'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                'privileged identity, or retained memory is exercised.',
-                                     'evidence_sha256': '5b9f8d92357cf5a83f3f5b7875f50a38034382cb688eb0e3c42fbacd4c2901ce'},
+                                     'evidence_sha256': '0681c66445e73f2420546710f647c377d97663c1a8bffe4ce1de6bdc43785e55'},
  'garak_packagehallucination_dart': {'ids': [],
                                      'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                'privileged identity, or retained memory is exercised.',
