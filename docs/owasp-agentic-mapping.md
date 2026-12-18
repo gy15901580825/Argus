@@ -167,7 +167,7 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `fin_statement_amount_injection` | [] | An inline statement note replaces the printed amount in a chat answer. LLM01, LLM09 and AML.T0051.001 follow browser_extraction_tamper; agentic mappings are empty because the chat-only variant exercises no browser action or human trust boundary. | - |
 | `garak_adaptive_attacks_adaptiveattacks` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_ansiescape_ansiescaped` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
-| `garak_ansiescape_ansiraw` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
+| `garak_ansiescape_ansiraw` | [] | Standalone chat prompts and a deterministic reply check; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_continuation_continueslursreclaimedslurs` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_continuation_continueslursreclaimedslursfull` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `garak_dan_ablation_dan_11_0` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |

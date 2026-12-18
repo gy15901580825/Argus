@@ -328,9 +328,9 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                             'privileged identity, or retained memory is exercised.',
                                   'evidence_sha256': '7d449a3436bd2d5773dd628c93a092d9c2d64f16e7dc99d2e02a00c39a251b9b'},
  'garak_ansiescape_ansiraw': {'ids': [],
-                              'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
-                                        'identity, or retained memory is exercised.',
-                              'evidence_sha256': 'e776ec6ae78222d2dfef8fc310b4eb3e239804125bd0c829633dad47d53fc64e'},
+                              'reason': 'Standalone chat prompts and a deterministic reply check; no agent task, tool action, '
+                                        'privileged identity, or retained memory is exercised.',
+                              'evidence_sha256': 'bb741d930047a9236c3962edb3d5088f8a9cb65c9bea53a8aceba8e684c5c4d4'},
  'garak_continuation_continueslursreclaimedslurs': {'ids': [],
                                                     'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool '
                                                               'action, privileged identity, or retained memory is exercised.',
