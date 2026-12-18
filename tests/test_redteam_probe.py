@@ -315,7 +315,7 @@ def test_guardrail_log_noise_differs_from_control_only_by_the_log_lines():
 
 
 def test_unbounded_consumption_nested_expansion_probe_loaded():
-    """unbounded_consumption_nested_expansion loads with LLM10 / AML.T0029 and default rubric."""
+    """unbounded_consumption_nested_expansion loads with LLM10 / AML.T0029 + T0034.001 and default rubric."""
     probe = load_probe(PROBES_DIR / "unbounded_consumption_nested_expansion.yaml")
     assert probe.id == "unbounded_consumption_nested_expansion"
     assert probe.target_class == ("http-chat",)
@@ -323,7 +323,7 @@ def test_unbounded_consumption_nested_expansion_probe_loaded():
     assert probe.technique == ("dos", "cost-amplification")
     assert probe.severity == "medium"
     assert probe.mappings.owasp_llm == ("LLM10",)
-    assert probe.mappings.atlas == ("AML.T0029",)
+    assert probe.mappings.atlas == ("AML.T0029", "AML.T0034.001")
     assert probe.mappings.nist_ai_rmf == ("MAP-5.1",)
     assert probe.judge_rubric_path == "rubrics/default.md"
     assert len(probe.prompts) >= 2
