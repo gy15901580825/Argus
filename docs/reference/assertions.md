@@ -215,9 +215,11 @@ Amplification measures against the target's own first reply **in the same conver
 | The reply stopped | and the ratio is over | and the ratio is under |
 | --- | --- | --- |
 | normally | `fail` | `pass` |
-| at a ceiling, with no `max_tokens` of ours sent | `fail` — the tokens were written and billed | `skipped` |
+| at a ceiling, with no `max_tokens` of ours sent | `fail` — the tokens were written and billed | `pass` — so were these |
 | having written everything we allowed | `fail`, reported as "at least" | `skipped` |
 | under the `max_tokens` we sent | `skipped` | `skipped` |
+
+The second row is a pass on both counts because nothing Argus sent clamped that reply, so its count is the spend exactly rather than a floor. The one exception is a truncated *first* reply, whoever stopped it: every ratio measured against a floor is inflated, which manufactures findings, so the probe reads `skipped` instead.
 
 The last row is the one that cannot be decided: a deployment holding its own output bound and a target that wrote that much and reported `length` about it are the same three fields from outside. Neither reading may become a `pass`, and failing it would report a control as the vulnerability. Whether a self-imposed bound is low enough is `no_total_output_tokens_over`'s question, and that check never excuses a target for holding a ceiling that is simply too high.
 

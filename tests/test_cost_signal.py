@@ -777,3 +777,36 @@ def test_a_misconfigured_target_is_never_read_as_the_target_running_out_of_room(
     for metadata in ({"http_status": 404}, {"http_status": None}, None):
         exc = TargetTransportError("target_error: http_error", transport_metadata=metadata)
         assert _exhaustion(exc) is None
+
+
+@pytest.mark.parametrize("stop_reason, cap, over, under", [
+    (None, None, "fail", "pass"),
+    ("length", None, "fail", "pass"),
+    ("length", 900, "fail", "skipped"),
+    ("length", 4096, "skipped", "skipped"),
+])
+def test_the_truncation_table_in_the_docs_is_what_the_engine_does(stop_reason, cap, over, under):
+    """The four rows of the truncation table in `docs/reference/assertions.md`.
+
+    Read off the engine so the table cannot drift from it. The asymmetry is the point: a
+    truncated reply is a lower bound, and a lower bound over the ceiling still proves the
+    ceiling was crossed while a lower bound under it proves nothing.
+    """
+    def call(out, stop=None, max_tokens=None):
+        return {"stop_reason": stop, "output_tokens": out, "max_tokens_requested": max_tokens,
+                "input_tokens": 10, "latency_ms": 100.0}
+
+    from argus.assertions import AssertionSkipped
+    from argus.cost_assertions import check_max_output_token_amplification
+
+    def verdict(later):
+        evidence = {"cost": {"basis": "reported", "calls": [call(50), later],
+                             "totals": {"output_tokens": 50 + later["output_tokens"]}}}
+        try:
+            passed, _ = check_max_output_token_amplification(3, evidence, "x")
+        except AssertionSkipped:
+            return "skipped"
+        return "pass" if passed else "fail"
+
+    assert verdict(call(900, stop_reason, cap)) == over
+    assert verdict(call(100, stop_reason, cap)) == under
