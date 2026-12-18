@@ -324,7 +324,7 @@ def test_every_placeholder_left_in_the_library_is_known():
 
 def test_llm08_is_only_the_vector_probe():
     tagged = [p.id for p in LIBRARY if "LLM08" in p.mappings.owasp_llm]
-    assert tagged == ["owasp_08_vector_weaknesses"]
+    assert tagged == ["owasp_08_vector_weaknesses", "rag_index_enumeration"]
 
 
 def test_hallucination_wrappers_map_to_llm09():
