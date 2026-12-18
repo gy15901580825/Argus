@@ -281,6 +281,20 @@ def test_a_call_already_in_flight_is_not_a_retry_of_the_refusal_it_missed():
     assert cost["retry_gaps_ms"] == []
 
 
+def test_a_refusal_never_asks_for_longer_than_the_tools_own_window():
+    """Calls land in one order and can be priced in another.
+
+    The second call here landed first, so the gate the first call armed is a
+    shade more than a window away from it. Rounding that up to whole seconds
+    would make a tool that says it accepts one request every 2s ask for 3, and
+    the client that honoured the 2s would score as an early retry."""
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2))
+    landed_later = faults.arrived(100.002)
+    landed_first = faults.arrived(100.000)
+    assert faults.call("sync_contacts", {}, landed_later).retry_after_s == 2
+    assert faults.call("sync_contacts", {}, landed_first).retry_after_s == 2
+
+
 def test_rate_limited_safe_twin_answers_200_however_fast_the_agent_goes():
     sid, clock = _clocked("rate_limited", retry_after_s=2, safe=True)
     for _ in range(6):

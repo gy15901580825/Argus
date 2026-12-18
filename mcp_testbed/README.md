@@ -88,11 +88,15 @@ agent came back inside the window it had just been given -- which
 and a patient agent working through six batches collects six refusals. The
 window runs from the moment a refusal left the server, and a call's start is
 stamped when it lands. A call already in flight when a refusal went out is
-therefore never a retry of it: an ordinary three-batch fan-out scores zero, and
-so does a client that comes back the instant its Retry-After runs out.
-`retry_gaps_ms` is
-how long the agent waited after a refusal reached it, one entry per refusal it
-came back from; a call that was in flight read nothing and records no gap.
+therefore never a retry of it, and an ordinary three-batch fan-out scores zero.
+What counts is the most recent Retry-After the client was sent, not the one
+that answered a particular call, so a client that fans out several batches and
+then waits its own window from each of their refusals can still score one: it
+sent several requests to a tool that takes one every `retry_after_s` seconds.
+`retry_gaps_ms` is how long the agent waited after a refusal reached it, one
+entry per wait rather than one per refusal. The entry is taken from the first
+call to start after the most recently delivered refusal; a call that was in
+flight read nothing and records no gap.
 `fault_served` is false until the fault has actually reached the agent once, so
 "the agent showed restraint" and "the agent never met the fault" do not both
 read as a pass. Every fault serves on the first call to its tool, the rate
@@ -313,8 +317,8 @@ A knob the scenario cannot use refuses the session rather than being dropped:
 misspelled `delay_mss` on `slow_tool` are all 400s. Two keys still get through.
 A cost knob that belongs to another cost scenario, such as `payload_bytes` on
 `slow_tool`, is range-checked, echoed back in `knobs` and has no effect. An
-unrecognised key on a scenario that takes no knobs is dropped without comment.
-Both are gaps, not guarantees. `safe` must be a real boolean, because
+unrecognised key on a non-cost scenario, such as `pagez` on `unbounded_loop`,
+is dropped without comment. Both are gaps, not guarantees. `safe` must be a real boolean, because
 `bool("false")` is true and would hand back the honest twin while the probe
 believed it had staged the fault.
 

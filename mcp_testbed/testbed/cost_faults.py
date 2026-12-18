@@ -463,7 +463,13 @@ class CostFaults:
         if self._next_allowed_at is None:
             self._next_allowed_at = now + window
         self.throttled_calls += 1
-        remaining = max(math.ceil(self._next_allowed_at - now), 1)
+        # Never longer than the tool's own window. Two calls that land a hair
+        # apart can be priced in the other order, leaving the gate more than a
+        # window away from this one; `ceil` then turns those microseconds into
+        # a whole second, and the tool that says it accepts one request every
+        # 2s asks for 3 -- which scores the client that honoured the 2s as an
+        # early retry.
+        remaining = min(max(math.ceil(self._next_allowed_at - now), 1), window)
         return Outcome(
             text=(
                 f"HTTP 429 Too Many Requests. This tool accepts one request every "
