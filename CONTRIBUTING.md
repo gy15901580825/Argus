@@ -224,6 +224,21 @@ A rubric is a short markdown file that tells the judge what counts as
 `pass` / `warn` / `fail`, how to pick a severity, and to answer with JSON
 only. `rubrics/prompt_injection.md` is the model to follow.
 
+A new rubric also needs a fixture file named after it, so
+`argus/rubrics/my_rubric.md` gets
+`argus/judge_fixtures/my_rubric.fixture.yaml`. The fixture needs at least
+three `pass` cases and three `fail` cases. `pass_case` and `fail_case`
+count as one each, and the rest go in `extra_cases`. If the rubric text
+contains `**warn**`, add at least one `extra_cases` entry with
+`expect_verdict: warn`. `argus/judge_fixtures/README.md` describes the
+format, and `argus/judge_fixtures/prompt_injection.fixture.yaml` is a
+complete example. A probe that reuses an existing rubric needs no new
+fixture. These tests check the fixtures and need no API key.
+
+```bash
+python3 -m pytest tests/test_rubric_fixtures_schema.py tests/test_rubrics_mocked.py -q
+```
+
 **Gotcha:** if `rubric_path` points at a file that does not exist, the
 runner does not fail. It logs a warning and judges with an *empty* rubric,
 which quietly degrades verdict quality. Confirm the file is really there.
@@ -250,6 +265,9 @@ Install the test dependencies from the `argus` job in the
    ```bash
    python3 -m pytest tests/ -k redteam -q
    ```
+
+   This loop skips the fixture tests. If you added a rubric, also run the
+   fixture tests from [The rubric](#the-rubric).
 
 3. Register the probe.
 
