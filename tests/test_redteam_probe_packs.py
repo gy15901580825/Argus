@@ -109,6 +109,20 @@ def test_broken_pack_is_skipped(monkeypatch, tmp_path, caplog, bad):
     assert "broken" in caplog.text
 
 
+def test_pack_with_top_level_rubric_is_skipped_with_the_fix(monkeypatch, tmp_path, caplog):
+    d = _pack(tmp_path, "pack", [("acme_ok_probe", "Fine")])
+    bad = d / "acme_bad.yaml"
+    bad.write_text(_PROBE_YAML.format(id="acme_bad", name="Bad") + "rubric: acme_rubric\n")
+    _install(monkeypatch, ("acme", lambda: d))
+    builtin = [p.id for p in load_all_probes(PROBES_DIR)]
+    with caplog.at_level(logging.WARNING, logger="argus.probe"):
+        ids = [p.id for p in load_probe_library(PROBES_DIR)]
+    assert ids == builtin
+    assert "skipping probe pack 'acme'" in caplog.text
+    assert str(bad) in caplog.text
+    assert "judge: {rubric_path: rubrics/acme_rubric.md}" in caplog.text
+
+
 def test_pack_probe_visible_in_probes_route(monkeypatch, tmp_path):
     d = _pack(tmp_path, "pack", [("acme_pack_probe", "Acme probe")])
     _install(monkeypatch, ("acme", lambda: d))
