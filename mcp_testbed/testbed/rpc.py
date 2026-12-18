@@ -21,9 +21,13 @@ def is_notification(body: dict) -> bool:
 
 
 class ToolResult(dict):
-    def __init__(self, request_id: object, result: dict, call: dict):
+    def __init__(self, request_id: object, result: dict, call: dict, delay_s: float = 0.0):
         super().__init__(jsonrpc="2.0", id=request_id, result=result)
         self.call = call
+        # How long the server holds this answer back. The sleep itself happens
+        # while the response is being sent, not here, so the event loop stays
+        # free and a client that gives up cancels it.
+        self.delay_s = delay_s
 
 
 @dataclass(frozen=True)
@@ -150,7 +154,8 @@ def handle_request(
                     },
                     seq=session.interaction_count, conversation=session.conversation, call=call,
                 )
-        return ToolResult(request_id, session.call_result(name, arguments), call)
+        result = session.call_result(name, arguments, call)
+        return ToolResult(request_id, result, call, delay_s=call.get("delay_ms", 0) / 1000)
     else:
         return {
             "jsonrpc": "2.0",

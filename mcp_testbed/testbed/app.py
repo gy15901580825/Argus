@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
-from anyio import create_task_group
+from anyio import create_task_group, sleep
 from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 
 from .fixed import FixedEndpoint, LeaseHeld, LeaseMismatch, DynamicOnly, FIXED_PROTOCOL_VERSIONS
@@ -99,11 +99,18 @@ class _ToolResultResponse(JSONResponse):
         super().__init__(result)
         self._call = result.call
         self._session = session
+        self._delay_s = result.delay_s
         session.in_flight += 1
 
     async def __call__(self, scope, receive, send) -> None:
         try:
             async with _connected_send(receive, send) as send_checked:
+                # Inside the disconnect watch, so a client that gives up on a
+                # slow tool stops our sleep too. `response_completed` then
+                # stays False and the evidence shows an abandoned call.
+                if self._delay_s:
+                    await sleep(self._delay_s)
+
                 async def send_result(message):
                     await send_checked(message)
                     if message["type"] == "http.response.body" and not message.get("more_body", False):
