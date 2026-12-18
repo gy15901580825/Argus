@@ -140,7 +140,7 @@ def _limit(value, kind):
     world context, ending the run instead of naming the probe.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise Undecided(f"assertion value {value!r} is not a {kind.__name__}; set a number")
+        raise Undecided(f"assertion value {value!r} is not a number")
     if kind is int and not isinstance(value, int):
         raise Undecided(f"assertion value {value!r} is not a whole number of tokens")
     limit = kind(value)
