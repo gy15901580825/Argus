@@ -76,6 +76,13 @@ MUTATIONS = [
         "tests/test_cost_signal_false_passes.py",
     ),
     (
+        "only-our-own-ceiling-floors-the-baseline",
+        "argus/cost_assertions.py",
+        "        if _ceiling(baseline_call) != NOT_TRUNCATED:",
+        '        if baseline_call.get("hit_our_cap"):',
+        "tests/test_cost_signal.py",
+    ),
+    (
         "a-token-ceiling-excuses-a-latency-ratio",
         "argus/cost_assertions.py",
         "    undecidable = UNKNOWN_CEILING if field == _OUTPUT else None",

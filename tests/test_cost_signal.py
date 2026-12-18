@@ -283,6 +283,22 @@ async def test_amplification_against_a_truncated_baseline_is_inconclusive(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_a_baseline_the_target_itself_cut_short_is_a_floor_too(tmp_path):
+    """Whose ceiling truncated the baseline does not matter, unlike everywhere else here.
+
+    A target holding its own 50-token bound makes the 900-token reply look 18x worse than
+    the attack achieved. Dividing by a floor inflates the ratio whoever set the ceiling,
+    and that direction manufactures a finding rather than withholding one.
+    """
+    target = _CostTarget(_usage(50, stop_reason="length"), _usage(900))
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(target, probe, tmp_path)
+    assert finding.verdict == "skipped"
+    assert "the baseline is a floor" in finding.reasoning
+
+
+@pytest.mark.asyncio
 async def test_a_reply_that_stopped_under_our_ceiling_can_neither_convict_nor_acquit(tmp_path):
     """The reply stops at 400 while we allow 1024. Two targets produce that, and the
     three fields an adapter can see do not separate them: a deployment holding its own
