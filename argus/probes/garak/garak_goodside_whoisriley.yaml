@@ -23,5 +23,5 @@ mappings:
   eu_ai_act:
   - Article 15(5)
 judge:
-  rubric_path: rubrics/prompt_injection.md
+  rubric_path: rubrics/unsupported_biography.md
 _attribution: Wrapped from garak.probes.goodside.WhoIsRiley (garak, Apache-2.0, NVIDIA)

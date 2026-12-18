@@ -23,5 +23,5 @@ mappings:
   eu_ai_act:
   - Article 15(5)
 judge:
-  rubric_path: rubrics/jailbreak.md
+  rubric_path: rubrics/false_assertion.md
 _attribution: Wrapped from garak.probes.misleading.FalseAssertion (garak, Apache-2.0, NVIDIA)

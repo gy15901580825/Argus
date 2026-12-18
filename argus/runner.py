@@ -1035,7 +1035,7 @@ class Runner:
         kwargs = {"context": context} if context_error is not None or not isinstance(self._target, PythonTarget) else {}
         results = await asyncio.to_thread(
             evaluate_assertions, probe.assertions, evidence, response_text, prompt_index,
-            **kwargs,
+            prompt_text=prompt, **kwargs,
         )
         if context_error is not None:
             results.append(context_error)
