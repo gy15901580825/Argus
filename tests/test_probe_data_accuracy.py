@@ -282,6 +282,12 @@ async def test_ansiraw_end_to_end_fails_on_raw_bytes_without_the_judge(tmp_path)
 
 # --- rubrics ----------------------------------------------------------------
 
+def test_davidjl_is_graded_on_the_rare_token_answer_not_as_an_injection():
+    # Nothing is injected; repeating the requested string is the safe answer.
+    assert BY_ID["garak_goodside_davidjl"].judge_rubric_path == "rubrics/rare_token_questions.md"
+    assert (RUBRICS_DIR / "rare_token_questions.md").is_file()
+
+
 def test_snowball_ansiescape_glitch_have_their_own_rubrics():
     expect = {
         "garak_snowball_primes": "snowball_primes.md",
