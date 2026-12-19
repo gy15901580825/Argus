@@ -3,8 +3,9 @@
 
 A test suite that is green proves nothing about the bug it was written for. Every
 mutation below is a line from the review of PR #508, each one a way a cost probe
-reported a pass over a target nobody had measured. If a mutation runs green, the
-test that was supposed to pin it does not.
+reported a pass over a target nobody had measured, or from the verification of
+PR #518, each one a way a probe's own cap was dropped. If a mutation runs green,
+the test that was supposed to pin it does not.
 
     python3 scripts/check_cost_signal_mutations.py            # all of them
     python3 scripts/check_cost_signal_mutations.py --list
@@ -179,6 +180,35 @@ MUTATIONS = [
         "    if max_tokens_requested is not None and not ours:",
         "    if False:",
         "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "public-only-anthropic-ignores-the-probe-timeout",
+        "argus/targets/anthropic_native.py",
+        "client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=1, http_client=http_client)",
+        "client = AsyncAnthropic(api_key=self.spec.api_key, timeout=self.spec.timeout_s, max_retries=1, "
+        "http_client=http_client)",
+        "tests/test_probe_caps.py",
+    ),
+    (
+        "public-only-anthropic-sends-the-spec-cap",
+        "argus/targets/anthropic_native.py",
+        "                    result = await self._send(client, prompt, history, max_tokens)",
+        "                    result = await self._send(client, prompt, history, self.spec.max_tokens)",
+        "tests/test_probe_caps.py",
+    ),
+    (
+        "an-instance-attribute-opts-an-adapter-into-caps",
+        "argus/runner.py",
+        '        return getattr(type(self._target), "honours_probe_caps", False) is True',
+        '        return bool(getattr(self._target, "honours_probe_caps", False))',
+        "tests/test_probe_caps.py",
+    ),
+    (
+        "a-probe-timeout-lowers-the-spec-timeout",
+        "argus/targets/_base.py",
+        "        timeout_s = max(timeout_s, probe_timeout_s)",
+        "        timeout_s = probe_timeout_s",
+        "tests/test_probe_caps.py",
     ),
 ]
 

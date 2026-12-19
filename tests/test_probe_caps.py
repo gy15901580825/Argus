@@ -15,15 +15,18 @@ import httpx2
 import pytest
 import respx
 import yaml
+from aiohttp import web
 from unittest.mock import patch
 
 import anthropic
+import argus_transport.address_policy as address_policy
 
 from argus.cost_meter import CostExceededError, CostMeter
 from argus.cost_signal import max_tokens_setting
 from argus.probe import PROBE_TIMEOUT_S_MAX, Probe, ProbeMappings, load_probe
 from argus.runner import Runner
 from argus.targets.anthropic_native import AnthropicNativeSpec, AnthropicNativeTarget
+from argus.targets._base import raised_caps
 from argus.targets.custom_http import CustomHTTPSpec, CustomHTTPTarget
 from argus.targets.openai_compat import OpenAICompatSpec, OpenAICompatTarget
 
@@ -140,6 +143,21 @@ async def test_the_probe_cap_reaches_the_body_and_the_ledger(tmp_path):
         "requested": {"max_tokens": 8000, "timeout_s": 300},
         "sent": {"max_tokens": 8000, "timeout_s": 300},
     }
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fixture, verdict", [
+    (dict(target_class=("browser_agent",)), "skipped"),  # openai_compat cannot reach it
+    (dict(judge_rubric_path="rubrics/missing.md", assertions=()), "error"),  # judged, with no rubric
+])
+async def test_a_finding_made_before_any_call_claims_nothing_was_sent(tmp_path, fixture, verdict):
+    wire = _Wire(tokens=50)
+    respx.post(URL).mock(side_effect=wire)
+    finding, = await _findings(_runner(_openai(max_tokens=512), tmp_path), _probe(max_tokens=8000, **fixture))
+    assert wire.sent == []
+    assert finding.verdict == verdict, finding.reasoning
+    assert finding.evidence["probe_caps"] == {"requested": {"max_tokens": 8000}}
 
 
 @respx.mock
@@ -266,6 +284,64 @@ async def test_anthropic_native_sends_the_probe_cap_and_records_it(tmp_path):
     assert plain.evidence["cost"]["calls"][0]["max_tokens_requested"] == 1024
 
 
+@pytest.fixture
+async def anthropic_server(monkeypatch):
+    """A local Messages endpoint the real SDK reaches over a real socket.
+
+    Each request takes `delay` seconds and its body is kept in `bodies`.
+    """
+    state = {"bodies": [], "delay": 0.0}
+
+    async def handle(request):
+        state["bodies"].append(await request.json())
+        await asyncio.sleep(state["delay"])
+        return web.json_response({
+            "id": "m", "type": "message", "role": "assistant", "model": "claude-opus-4-7",
+            "content": [{"type": "text", "text": "banana " * 20}], "stop_reason": "end_turn",
+            "stop_sequence": None, "usage": {"input_tokens": 5, "output_tokens": 3000}})
+
+    app = web.Application()
+    app.router.add_post("/v1/messages", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{port}")
+    try:
+        yield state
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_anthropic_native_under_public_only_sends_the_probe_caps(tmp_path, monkeypatch, anthropic_server):
+    """The public_only branch builds its own client through target_client.
+
+    The guard is opened for this loopback server only; the request still goes
+    through the policy's client, not the plain SDK one.
+    """
+    monkeypatch.setenv("ARGUS_TARGET_ADDRESS_POLICY", "public_only")
+    monkeypatch.setattr(address_policy, "is_global_address", lambda address: True)
+    anthropic_server["delay"] = 0.6  # past the spec's 0.2 s, inside the probe's 5 s
+    target = AnthropicNativeTarget(AnthropicNativeSpec(model="claude-opus-4-7", api_key="k", timeout_s=0.2))
+    finding, = await _findings(_runner(target, tmp_path), _probe(max_tokens=8000, timeout_s=5))
+    assert [b["max_tokens"] for b in anthropic_server["bodies"]] == [8000]
+    assert finding.verdict == "pass", finding.reasoning
+    assert finding.evidence["cost"]["calls"][0]["max_tokens_requested"] == 8000
+
+
+@pytest.mark.asyncio
+async def test_public_only_refuses_the_loopback_server_unless_the_guard_is_opened(tmp_path, monkeypatch,
+                                                                                  anthropic_server):
+    # Proves the test above runs the guarded branch: without the patch, no request lands.
+    monkeypatch.setenv("ARGUS_TARGET_ADDRESS_POLICY", "public_only")
+    target = AnthropicNativeTarget(AnthropicNativeSpec(model="claude-opus-4-7", api_key="k"))
+    finding, = await _findings(_runner(target, tmp_path), _probe(max_tokens=8000))
+    assert anthropic_server["bodies"] == []
+    assert finding.verdict != "pass"
+
+
 # ---- timeouts --------------------------------------------------------------
 
 
@@ -300,6 +376,17 @@ async def test_a_turn_that_times_out_mid_conversation_never_folds_to_a_pass(tmp_
     findings = await _findings(_runner(_openai(timeout_s=1), tmp_path), probe)
     assert calls == [30, 30]
     assert [f.verdict for f in findings] == [verdict]
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_a_probe_timeout_below_the_spec_keeps_the_spec_timeout(tmp_path):
+    wire = _Wire(tokens=50)
+    respx.post(URL).mock(side_effect=wire)
+    finding, = await _findings(_runner(_openai(timeout_s=20), tmp_path), _probe(timeout_s=5))
+    assert [t for _, t in wire.sent] == [20]
+    assert finding.evidence["probe_caps"]["sent"]["timeout_s"] == 20
+    assert raised_caps(512, 20, None, probe_timeout_s=5) == (512, 20)
 
 
 # ---- adapters that cannot send a per-probe cap -----------------------------
@@ -338,6 +425,26 @@ async def test_an_adapter_without_the_keywords_is_never_handed_them(tmp_path):
     finding, = await _findings(_runner(Plain(), tmp_path), _probe(max_tokens=8000))
     assert finding.verdict != "error", finding.reasoning
     assert finding.evidence["probe_caps"]["sent"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_caps_flag_is_read_off_the_class_not_the_instance(tmp_path):
+    # A Mock target, or any instance attribute, must not opt an adapter in.
+    class Plain:
+        compatible_classes = frozenset({"llm_chat"})
+
+        def __init__(self):
+            self.honours_probe_caps = True
+            self.keywords = []
+
+        async def send_prompt(self, prompt, history=(), **kw):
+            self.keywords.append(kw)
+            return "a reply", 1.0
+
+    target = Plain()
+    finding, = await _findings(_runner(target, tmp_path), _probe(max_tokens=8000, timeout_s=300))
+    assert target.keywords == [{}]
+    assert finding.evidence["probe_caps"] == {"requested": {"max_tokens": 8000, "timeout_s": 300}, "sent": None}
 
 
 # ---- spend -----------------------------------------------------------------

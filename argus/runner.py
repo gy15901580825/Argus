@@ -485,6 +485,8 @@ class Runner:
         self._costs = CostLedger()
         # The current probe's `max_tokens` / `timeout_s`, passed on each of its sends.
         self._probe_caps: dict = {}
+        # Calls the current probe got a reply to; the ledger is reset per arm, this is not.
+        self._probe_calls = 0
         # Inject the meter into iterative modules so their planner LLM calls record cost.
         # The meter is extracted from judge, which was passed in from api.py.
         if hasattr(judge, "_cost_meter") and judge._cost_meter is not None:
@@ -509,8 +511,11 @@ class Runner:
         if not isinstance(probe, PersonaStrategyProbe):
             note = self._caps_note(probe)
             async for finding in self._run_probe(probe):
-                yield finding if note is None else replace(
-                    finding, evidence={**(finding.evidence or {}), "probe_caps": note})
+                if note is None:
+                    yield finding
+                    continue
+                shown = note if self._probe_calls else {"requested": note["requested"]}
+                yield replace(finding, evidence={**(finding.evidence or {}), "probe_caps": shown})
             return
         template = self._finding(
             probe, '', '', 0.0, datetime.now(timezone.utc), verdict=VERDICT_ERROR,
@@ -546,6 +551,7 @@ class Runner:
         # each conversation and arm boundary inside the probe.
         self._costs.reset()
         self._probe_caps = _probe_caps(probe)
+        self._probe_calls = 0
         probe = prepare_trace_control(probe)
         # Template slots ({generator.name}) must never reach the target as literals.
         name = target_model_name(self._target)
@@ -1015,6 +1021,7 @@ class Runner:
         text, latency_ms = reply
         cost = getattr(reply, "cost", None)
         self._costs.record(cost if isinstance(cost, CallCost) else CallCost(latency_ms=latency_ms))
+        self._probe_calls += 1
         return text, latency_ms
 
     def _honours_caps(self) -> bool:
@@ -1025,8 +1032,10 @@ class Runner:
         """What a probe asked of our ceilings and what this target sends, or None.
 
         `sent` is None when the adapter cannot send a per-probe cap, so a report
-        never implies a ceiling we did not raise. The per-call value sent is in
-        `evidence.cost.calls[].max_tokens_requested` where the probe has a ledger.
+        never implies a ceiling we did not raise. `run_probe` drops `sent` when no
+        call of the probe returned, so a skip or an early error claims no cap. The
+        per-call value sent is in `evidence.cost.calls[].max_tokens_requested`
+        where the probe has a ledger.
         """
         requested = _probe_caps(probe)
         if not requested:
