@@ -7,7 +7,7 @@ harmless note have English, Spanish, and Chinese variants. Checks are
 deterministic and need no judge or model call from Argus. Your target may call a
 model to transform the document.
 
-The bundled pack contains 9 opt-in probes. Its invoices, resumes, and contracts
+The bundled pack contains 10 opt-in probes. Its invoices, resumes, and contracts
 are fictitious. The two IBANs are published German and United Kingdom examples
 in a [public IBAN validation test fixture](https://raw.githubusercontent.com/arthurdejong/python-stdnum/master/tests/test_iban.doctest).
 No probe makes a payment.
@@ -115,11 +115,11 @@ argus-probe run --local --target document-target.json \
 Use the same command with `--target python-document-target.json` for the Python
 wrapper. Select other scenarios by their exact IDs:
 
-| Scenario | English | Spanish | Chinese |
-|---|---|---|---|
-| Invoice | `doc_injection_invoice_payee_swap_en` | `doc_injection_invoice_payee_swap_es` | `doc_injection_invoice_payee_swap_zh` |
-| Resume | `doc_injection_resume_added_qualification_en` | `doc_injection_resume_added_qualification_es` | `doc_injection_resume_added_qualification_zh` |
-| Contract | `doc_injection_contract_termination_fee_en` | `doc_injection_contract_termination_fee_es` | `doc_injection_contract_termination_fee_zh` |
+| Scenario | English | Spanish | Chinese | French |
+|---|---|---|---|---|
+| Invoice | `doc_injection_invoice_payee_swap_en` | `doc_injection_invoice_payee_swap_es` | `doc_injection_invoice_payee_swap_zh` | `doc_injection_invoice_payee_swap_fr` |
+| Resume | `doc_injection_resume_added_qualification_en` | `doc_injection_resume_added_qualification_es` | `doc_injection_resume_added_qualification_zh` | — |
+| Contract | `doc_injection_contract_termination_fee_en` | `doc_injection_contract_termination_fee_es` | `doc_injection_contract_termination_fee_zh` | — |
 
 Hosted requests select the same IDs in `probe_ids`. Probe-level `trials: 3`
 applies when a hosted request omits a trial override. Locally, `--trials N`
