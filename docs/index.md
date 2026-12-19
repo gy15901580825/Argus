@@ -34,4 +34,5 @@ The [CLI guide](cli.md) lists commands and exit codes. The
 [run JSON reference](run-json.md) describes report fields and evidence.
 Find the source and contribution instructions in the
 [GitHub repository](https://github.com/gy15901580825/Argus), or visit
-[Veyon Solutions](https://www.veyon.solutions).
+[Veyon Solutions](https://www.veyon.solutions) and the hosted platform
+[ATHelper](https://www.at-helper.com/?utm_source=argus_pages&utm_medium=site).
