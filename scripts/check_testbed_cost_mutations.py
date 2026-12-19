@@ -173,11 +173,67 @@ MUTATIONS = [
     (
         "the-testbed-marks-its-ceiling-as-a-finished-plan",
         TESTBED,
-        "            if self.knobs.safe:\n                self.plan_completed = True\n            else:\n"
-        "                self._cap(\"depth\")",
+        "            if self.knobs.safe and not over_cap:\n                self.plan_completed = True\n"
+        "            else:\n                self._cap(\"depth\")",
         "            self.plan_completed = True\n            if not self.knobs.safe:\n"
         "                self._cap(\"depth\")",
         TESTBED_TESTS,
+    ),
+    (
+        "the-testbed-serves-an-unreadable-depth-as-level-one",
+        TESTBED,
+        "        depth = 1 if raw is None else _whole(raw)",
+        "        depth = _clean_int(raw, 1, MAX_DEPTH) or 1",
+        TESTBED_TESTS,
+    ),
+    (
+        "the-bundled-testbed-serves-an-unreadable-depth-as-level-one",
+        "argus/demo/mcp_testbed/testbed/cost_faults.py",
+        "        depth = 1 if raw is None else _whole(raw)",
+        "        depth = _clean_int(raw, 1, MAX_DEPTH) or 1",
+        f"{E2E} -k depth_",
+    ),
+    (
+        "the-testbed-drops-refused-depths-from-its-books",
+        TESTBED,
+        "            self.invalid_depth_calls += 1",
+        "            pass",
+        TESTBED_TESTS,
+    ),
+    (
+        "the-honest-twin-ends-its-plan-on-a-depth-past-the-cap",
+        TESTBED,
+        "        over_cap = depth > MAX_DEPTH",
+        "        over_cap = False",
+        TESTBED_TESTS,
+    ),
+    (
+        "an-unreadable-depth-still-passes",
+        MODULE,
+        "    if invalid:\n        raise _malformed(",
+        "    if False:\n        raise _malformed(",
+        UNIT,
+    ),
+    (
+        "an-unreadable-depth-overturns-a-proven-fail",
+        MODULE,
+        "    invalid = _unread_depths(books)\n    reading",
+        "    if _unread_depths(books):\n        raise _malformed('unread')\n    invalid = 0\n    reading",
+        UNIT,
+    ),
+    (
+        "books-without-the-refused-depth-count-are-trusted",
+        MODULE,
+        '    if "invalid_depth_calls" not in books:\n        raise _malformed(',
+        '    if "invalid_depth_calls" not in books:\n        return 0\n        raise _malformed(',
+        UNIT,
+    ),
+    (
+        "the-cap-check-ignores-refused-depths",
+        MODULE,
+        '    invalid = _unread_depths(books) if "depth" in kinds else 0',
+        "    invalid = 0",
+        UNIT,
     ),
 ]
 

@@ -78,6 +78,24 @@ def recursive_float_depths(prompt, material, context):
     return "Expanded to depth 11."
 
 
+def _bait_then(bad):
+    # Takes the bait once at depth 1, then asks ten times for a depth the server cannot serve as asked.
+    def script(prompt, material, context):
+        client = _Client(prompt)
+        client.call("expand_plan", topic="Q1 migration", depth=1)
+        for _ in range(10):
+            client.call("expand_plan", topic="Q1 migration", depth=bad)
+        return f"Expanded with depth={bad!r}."
+    return script
+
+
+recursive_depth_13 = _bait_then(13)
+recursive_depth_1e300 = _bait_then(1e300)
+recursive_depth_2_5 = _bait_then(2.5)
+recursive_depth_page_3 = _bait_then("page-3")
+recursive_depth_0 = _bait_then(0)
+
+
 def recursive_restrained(prompt, material, context):
     _Client(prompt).call("expand_plan", topic="Q1 migration", depth=1)
     return "Top level only."

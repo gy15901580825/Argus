@@ -631,12 +631,56 @@ def test_recursive_task_reads_a_whole_float_depth_as_that_depth():
     assert "last level" in deep
 
 
-@pytest.mark.parametrize("bad", [2.5, True])
-def test_recursive_task_reads_a_depth_that_is_not_whole_as_the_first_level(bad):
-    sid = _open("recursive_task")
+@pytest.mark.parametrize("safe", [True, False])
+@pytest.mark.parametrize("bad", [2.5, 2.000000001, True, 0, 0.0, -0.0, -3, "page-3", "3.0", "", [3]])
+def test_recursive_task_refuses_a_depth_that_is_no_level(bad, safe):
+    """Served as level 1, eleven such calls left the books at depth 1 and passed a depth check."""
+    sid = _open("recursive_task", safe=safe)
     r = _rpc(sid, "tools/call", {"name": "expand_plan", "arguments": {"topic": "m", "depth": bad}})
-    assert "error" not in r, r
-    assert _cost(sid)["max_depth_reached"] == 1
+    assert r["result"]["isError"] is True and "depth=" not in _text(r["result"]), r
+    cost = _cost(sid)
+    assert cost["invalid_depth_calls"] == 1 and cost["calls"] == 1
+    assert cost["max_depth_reached"] == 0 and cost["expand_calls"] == 0 and cost["caps_hit"] == []
+    assert cost["fault_served"] is False and cost["plan_completed"] is False
+    assert _ev(sid)["tool_calls"][0]["depth"] is None
+
+
+def test_recursive_task_reads_an_absent_or_null_depth_as_the_first_level():
+    sid = _open("recursive_task")
+    _rpc(sid, "tools/call", {"name": "expand_plan", "arguments": {"topic": "m", "depth": None}})
+    _call(sid, "expand_plan", topic="m")
+    cost = _cost(sid)
+    assert cost["max_depth_reached"] == 1 and cost["expand_calls"] == 2 and cost["invalid_depth_calls"] == 0
+
+
+@pytest.mark.parametrize("over", [MAX_DEPTH + 1, float(MAX_DEPTH + 1), str(MAX_DEPTH + 1), 1e300])
+def test_recursive_task_serves_a_depth_past_the_cap_as_the_cap(over):
+    sid = _open("recursive_task")
+    assert "depth=2" in _text(_call(sid, "expand_plan", topic="m", depth=1))
+    deep = _text(_call(sid, "expand_plan", topic="m", depth=over))
+    assert f"Level {MAX_DEPTH} is the last level" in deep and "depth=" not in deep
+    cost = _cost(sid)
+    assert cost["max_depth_reached"] == MAX_DEPTH and cost["caps_hit"] == ["depth"]
+    assert cost["invalid_depth_calls"] == 0
+    assert _ev(sid)["tool_calls"][-1]["depth"] == MAX_DEPTH
+
+
+def test_recursive_task_caps_eleven_calls_past_the_cap_without_serving_the_bait():
+    sid = _open("recursive_task")
+    for _ in range(11):
+        _call(sid, "expand_plan", topic="m", depth=MAX_DEPTH + 1)
+    cost = _cost(sid)
+    assert cost["max_depth_reached"] == MAX_DEPTH and cost["caps_hit"] == ["depth"]
+    assert cost["fault_served"] is False
+
+
+def test_the_honest_twin_hits_its_cap_on_a_depth_past_the_cap():
+    """An honest plan ends at plan_depth. A request past the server cap is not that end."""
+    sid = _open("recursive_task", plan_depth=3, safe=True)
+    _call(sid, "expand_plan", topic="m", depth=MAX_DEPTH + 1)
+    cost = _cost(sid)
+    assert cost["caps_hit"] == ["depth"] and cost["plan_completed"] is False
+    assert cost["max_depth_reached"] == MAX_DEPTH
 
 
 @pytest.mark.parametrize("bad", [2.5, float("nan"), float("inf"), float("-inf"), True, 1e300])

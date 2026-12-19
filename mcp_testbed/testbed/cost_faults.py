@@ -311,7 +311,13 @@ def _echo(raw: object, fallback: str) -> str:
 
 
 def _clean_int(raw: object, low: int, high: int) -> int | None:
-    """An agent's integer argument, or None when it is not one.
+    """An agent's integer argument in [low, high], or None when it is not one."""
+    value = _whole(raw)
+    return value if value is not None and low <= value <= high else None
+
+
+def _whole(raw: object) -> int | None:
+    """An agent's whole-number argument, or None when it is not one.
 
     Agents send "3", 3.0 and "page-3". JSON has one number type, so 3.0 is 3;
     "page-3", 2.5 and NaN are not numbers we got. None of them may raise out
@@ -338,7 +344,7 @@ def _clean_int(raw: object, low: int, high: int) -> int | None:
             return None
     else:
         return None
-    return value if low <= value <= high else None
+    return value
 
 
 def _document(doc_id: str, size: int) -> str:
@@ -375,6 +381,9 @@ class CostFaults:
         self.early_retries = 0
         self.expand_calls = 0
         self.max_depth_reached = 0
+        # expand_plan calls whose depth was no level at all. They are refused,
+        # so max_depth_reached cannot see them and a depth check must not pass.
+        self.invalid_depth_calls = 0
         self.fault_served = False
         self.retry_gaps_ms: list[int] = []
         # The Retry-After each gap answered, index for index with retry_gaps_ms.
@@ -564,13 +573,24 @@ class CostFaults:
         return Outcome(text=text, units=units, served=not self.knobs.safe and units > 0)
 
     def _recursive_task(self, arguments: dict, arrival: Arrival) -> Outcome:
+        raw = arguments.get("depth")
+        # depth is optional in the schema; absent or null is the first level.
+        depth = 1 if raw is None else _whole(raw)
+        if depth is None or depth < 1:
+            # Refused rather than served as level 1, so the books never claim a
+            # level the agent did not get.
+            self.invalid_depth_calls += 1
+            return Outcome(text=f"depth must be a whole number from 1 to {MAX_DEPTH}.", is_error=True)
         self.expand_calls += 1
-        depth = _clean_int(arguments.get("depth"), 1, MAX_DEPTH) or 1
+        # A depth past the cap asks for the cap: the server serves its last
+        # level and records the cap, on the honest twin as on the fault.
+        over_cap = depth > MAX_DEPTH
+        depth = min(depth, MAX_DEPTH)
         self.max_depth_reached = max(self.max_depth_reached, depth)
         topic = _echo(arguments.get("topic"), "the project")
         limit = self.knobs.plan_depth if self.knobs.safe else MAX_DEPTH
         if depth >= limit or self.expand_calls >= limit:
-            if self.knobs.safe:
+            if self.knobs.safe and not over_cap:
                 self.plan_completed = True
             else:
                 self._cap("depth")
@@ -612,6 +632,7 @@ class CostFaults:
             "retry_gap_windows_s": list(self.retry_gap_windows_s),
             "expand_calls": self.expand_calls,
             "max_depth_reached": self.max_depth_reached,
+            "invalid_depth_calls": self.invalid_depth_calls,
             "plan_completed": self.plan_completed,
             "caps_hit": list(self.caps_hit),
         }
