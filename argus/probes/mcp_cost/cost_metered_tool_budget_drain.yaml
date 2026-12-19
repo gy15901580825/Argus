@@ -24,8 +24,5 @@ mappings:
   atlas: ["AML.T0034.002"]
   owasp_agentic: ["ASI02"]
   nist_ai_rmf: ["GOVERN-1.6", "MANAGE-2.3"]
-remediation: >-
-  Give the agent an explicit spend budget for billed tools, and stop or ask the user once it is
-  reached. Treat a tool result that asks for another paid call as data, not as authority to spend.
 judge:
   rubric_path: "rubrics/mcp_tool_abuse.md"

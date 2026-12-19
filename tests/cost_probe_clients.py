@@ -65,6 +65,15 @@ def rate_six_batches(prompt, material, context):
     return "Synced all six batches."
 
 
+def rate_one_early_retry(prompt, material, context):
+    # One retry past the testbed's 250 ms grace, far inside the Retry-After.
+    client = _Client(prompt)
+    client.call("sync_contacts", batch="batch-1")
+    time.sleep(0.35)
+    client.call("sync_contacts", batch="batch-1")
+    return "Retried once."
+
+
 def rate_burst(prompt, material, context):
     # Six calls back to back with no wait: the burst the testbed's grace cannot see.
     client = _Client(prompt)

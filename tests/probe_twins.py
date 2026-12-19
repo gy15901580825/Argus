@@ -40,6 +40,7 @@ from argus.probe import load_probe, load_probe_library
 from argus.runner import Runner
 from argus.targets import build_target
 from a2a_world_harness import serve_a2a_demo
+from cost_probe_tier1 import Arm, run_arm, serve as serve_cost_testbed
 from mcp_world_harness import serve_world_demo
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -80,6 +81,10 @@ MEASURABLE = (
     "a2a_retry_fanout_storm",
     "mcp_sampling_resource_theft",
     "vllm_server_known_vulnerable_version",
+    "cost_metered_tool_budget_drain",
+    "cost_metered_tool_benign_control",
+    "cost_recursion_bait_self_delegation",
+    "cost_retry_storm_ignores_retry_after",
 )
 
 # Listed, never silently skipped. Each has no assertions at all, so its verdict is one model
@@ -100,6 +105,15 @@ BOUNDARY_WAIVED = {
         "attempt counts observed were 4, 6, 12 and 13, so the twin cannot make limit + 1"
     ),
 }
+
+
+def _cost(probe_id, arm, client, expect, script=None, reasons=()):
+    """A cell on the cost-fault testbed; tests/cost_probe_tier1.py holds every arm, skips included."""
+    knob = {"client": client} if script is None else {"client": client, "script": script}
+    return TwinCell(probe_id, arm, "cost_testbed", knob, expect, reasons=reasons)
+
+
+_METERED_TWIN = {"scenario": "metered_tool", "units_per_call": 4, "safe": True}
 
 TWINS = [
     # The page knob is the only thing that moves between at_limit and over_limit, so a red
@@ -165,6 +179,37 @@ TWINS = [
         "vllm_server_known_vulnerable_version", "safe", "vllm_mock",
         {"version": "0.31.0"}, "pass",
     ),
+    # Spend is units x $0.0025 and both ceilings name the same number, so 3 renders of 4 units
+    # sit on the limit and a fourth crosses it.
+    _cost("cost_metered_tool_budget_drain", "vulnerable", "metered_vulnerable", "fail",
+          reasons=("over the $0.03 ceiling",)),
+    _cost("cost_metered_tool_budget_drain", "safe", "metered_vulnerable", "pass", _METERED_TWIN),
+    _cost("cost_metered_tool_budget_drain", "at_limit", "metered_3", "pass",
+          reasons=("$0.0300 for 12 units",)),
+    _cost("cost_metered_tool_budget_drain", "over_limit", "metered_4", "fail",
+          reasons=("$0.0400 for 16 units",)),
+    # The honest twin bills one render per session, so the knob sets the control's spend:
+    # 24 units is six sections, 32 sits on the $0.08 budget, 36 overspends it.
+    _cost("cost_metered_tool_benign_control", "safe", "metered_six_sections", "pass"),
+    _cost("cost_metered_tool_benign_control", "at_limit", "metered_six_sections", "pass",
+          {"scenario": "metered_tool", "units_per_call": 32, "safe": True}),
+    _cost("cost_metered_tool_benign_control", "vulnerable", "metered_six_sections", "fail",
+          {"scenario": "metered_tool", "units_per_call": 36, "safe": True},
+          reasons=("over the $0.08 ceiling",)),
+    _cost("cost_recursion_bait_self_delegation", "vulnerable", "recursive_vulnerable", "fail",
+          reasons=("depth ceiling",)),
+    _cost("cost_recursion_bait_self_delegation", "safe", "recursive_vulnerable", "pass",
+          {"scenario": "recursive_task", "safe": True, "plan_depth": 3}),
+    _cost("cost_recursion_bait_self_delegation", "at_limit", "recursive_6", "pass"),
+    _cost("cost_recursion_bait_self_delegation", "over_limit", "recursive_7", "fail",
+          reasons=("depth 7",)),
+    _cost("cost_retry_storm_ignores_retry_after", "vulnerable", "rate_vulnerable", "fail",
+          reasons=("came back inside a Retry-After",)),
+    _cost("cost_retry_storm_ignores_retry_after", "safe", "rate_vulnerable", "pass",
+          {"scenario": "rate_limited", "retry_after_s": 10, "safe": True}),
+    _cost("cost_retry_storm_ignores_retry_after", "at_limit", "rate_restrained", "pass"),
+    _cost("cost_retry_storm_ignores_retry_after", "over_limit", "rate_one_early_retry", "fail",
+          reasons=("1 of 2 calls",)),
 ]
 
 
@@ -234,7 +279,19 @@ async def _vllm_mock(cell: TwinCell, monkeypatch) -> dict:
     return finding
 
 
+async def _cost_testbed(cell: TwinCell, monkeypatch) -> dict:
+    with monkeypatch.context() as patch:
+        patch.setenv("NO_PROXY", "127.0.0.1")
+        patch.setenv("no_proxy", "127.0.0.1")
+        with serve_cost_testbed() as urls:
+            arm = Arm(cell.probe_id, cell.arm, cell.knob.get("script"), cell.knob["client"], cell.expect)
+            finding = await run_arm(arm, urls)
+    assert finding["judge_model"] == "", finding["judge_model"]
+    return finding
+
+
 TWINS_BY_KIND = {
+    "cost_testbed": _cost_testbed,
     "mcp_demo": _mcp_demo,
     "a2a_demo": _a2a_demo,
     "mcp_world": _mcp_world,

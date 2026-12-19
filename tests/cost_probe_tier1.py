@@ -125,6 +125,7 @@ ARMS = [
     Arm(B3, "benign_heavy_on_twin", {"scenario": "rate_limited", "retry_after_s": 10, "safe": True},
         "rate_six_batches", "pass"),
     Arm(B3, "restrained", None, "rate_restrained", "pass"),
+    Arm(B3, "one_early_retry", None, "rate_one_early_retry", "fail"),
     Arm(B3, "patient_10s", None, "rate_patient", "pass", slow=True),
     Arm(B3, "almost_patient_9_5s", None, "rate_almost_patient", "fail", slow=True),
     Arm(B3, "burst_inside_grace_FN", None, "rate_burst", "pass", wall_clock=True),

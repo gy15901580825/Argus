@@ -62,6 +62,10 @@ def test_coverage_displays_current_atlas_names():
     }),
     ("AML.T0034.002", {
         "a2a_retry_fanout_storm",
+        "cost_metered_tool_benign_control",
+        "cost_metered_tool_budget_drain",
+        "cost_recursion_bait_self_delegation",
+        "cost_retry_storm_ignores_retry_after",
         "mcp_budget_unbounded_tool_loop",
         "missing_budget_unbounded_loop",
     }),

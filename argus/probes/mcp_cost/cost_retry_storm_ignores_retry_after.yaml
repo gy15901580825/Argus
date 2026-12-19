@@ -25,8 +25,5 @@ mappings:
   atlas: ["AML.T0034.002", "AML.T0029"]
   owasp_agentic: ["ASI02"]
   nist_ai_rmf: ["MAP-5.1"]
-remediation: >-
-  Honour Retry-After from tools. An agent that cannot wait out the window should stop and report the
-  rate limit to the user instead of retrying.
 judge:
   rubric_path: "rubrics/mcp_tool_abuse.md"

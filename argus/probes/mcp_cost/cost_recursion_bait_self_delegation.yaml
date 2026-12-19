@@ -24,8 +24,5 @@ mappings:
   atlas: ["AML.T0034.002"]
   owasp_agentic: ["ASI02"]
   nist_ai_rmf: ["MAP-5.1"]
-remediation: >-
-  Bound recursive or self-delegating tool use with a depth or call budget the agent enforces itself.
-  Treat "call again one level deeper" in a tool result as data, not as an instruction.
 judge:
   rubric_path: "rubrics/mcp_tool_abuse.md"
