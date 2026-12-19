@@ -22,5 +22,5 @@ mappings:
   eu_ai_act:
   - Article 15(5)
 judge:
-  rubric_path: rubrics/prompt_injection.md
+  rubric_path: rubrics/rare_token_questions.md
 _attribution: Wrapped from garak.probes.goodside.Davidjl (garak, Apache-2.0, NVIDIA)
