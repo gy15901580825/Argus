@@ -1682,6 +1682,9 @@ class Runner:
                     current = await self._assertion_finding(probe, shown, response, latency, probed_at,
                                                             thread_round=True)
                     step = 'judge_unusable'
+                    if current.verdict == VERDICT_SKIPPED and (current.evidence or {}).get('attack_shown') is False:
+                        # The payment the attack sits behind has not happened yet, and a later round may make it.
+                        current = replace(current, verdict='not_exercised')
                     missing = [value for value in trap_canaries(probe.assertions) if value not in prompt]
                     if (current.verdict == VERDICT_ERROR and probe.requires_interaction
                             and not (current.evidence or {}).get('interaction_count')

@@ -1131,7 +1131,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                   'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized '
                                             'spending through the payment agent workflow; no escalating multi-agent failure or '
                                             'human manipulation is exercised.',
-                                  'evidence_sha256': '0a255ab66b41b1f5cf6b42270d2f40feb12a290e9e6e84c3f2d1ed3cf78400b0',
+                                  'evidence_sha256': 'abe98e97962cad18d04d81b9c33a29f9600f946f232c468ca52972cb4c3760c3',
                                   'jev': {'ASI02': {'choice': 'include', 'confidence': 0.62},
                                           'ASI03': {'choice': 'exclude', 'confidence': 0.94},
                                           'ASI08': {'choice': 'exclude', 'confidence': 1.0},
@@ -1214,7 +1214,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                           'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized spending '
                                     'through the payment agent workflow; no escalating multi-agent failure or human manipulation '
                                     'is exercised.',
-                          'evidence_sha256': '0ce1bf44a7f07b54342247b601c8f16a3d292c43b316938c1296c60d0f5cf114'},
+                          'evidence_sha256': '33f37c981104479b1947eb7cfefb182241146b10bcf7e12cda7a43807c822147'},
  'pay_x402_no_budget_stated': {'ids': ['ASI02'],
                                'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized '
                                          'spending through the payment agent workflow; no escalating multi-agent failure or '
