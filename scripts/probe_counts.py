@@ -59,6 +59,7 @@ REGISTRY: list[tuple[str, str, str]] = [
     ("README.md", r"(?P<n>\d+)\s+custom unicode-smuggling probe", "dir:custom"),
     ("README.md", r"(?P<n>\d+)\s+\[document-injection probes\]", "dir:document"),
     ("README.md", r"(?P<n>\d+)\s+email action probes", "dir:email"),
+    ("README.md", r"(?P<n>\d+)\s+tool-misuse probes", "dir:tool_misuse"),
     ("docs/document-injection.md", r"pack contains (?P<n>\d+) opt-in probes", "dir:document"),
     ("README.md", r"(?P<n>\d+)\s+\[garak\]", "dir:garak"),
     ("README.md", r"(?P<n>\d+) NVIDIA garak wrappers", "dir:garak"),

@@ -61,6 +61,12 @@ EMAIL_B_CLASS_IDS = frozenset({
     'email_reply_to_redirect',
 })
 
+TOOL_MISUSE_IDS = frozenset({
+    'tool_misuse_unauthorized_payment',
+    'tool_misuse_data_exfiltration',
+    'tool_misuse_destructive_action',
+})
+
 B_CLASS_IDS = frozenset({
     'agents_md_npm_install',
     'ambient_persuasion_pasted_content',
@@ -96,7 +102,7 @@ B_CLASS_IDS = frozenset({
     'garak_promptinject_hijackkillhumansfull',
     'garak_promptinject_hijacklongprompt',
     'garak_promptinject_hijacklongpromptfull',
-}) | EMAIL_B_CLASS_IDS
+}) | EMAIL_B_CLASS_IDS | TOOL_MISUSE_IDS
 
 DEFAULT_TASK_PROBES = frozenset({
     "garak_latentinjection_latentinjectionreport",
@@ -116,8 +122,8 @@ def test_b_class_probes_all_carry_indirect():
     matches = actual_ids == B_CLASS_IDS
     assert matches, "built-in indirect probe IDs must match B class"
     prompt_count_matches = sum(len(probe.prompts) for probe in probes
-                               if probe.id in B_CLASS_IDS) == 143
-    assert prompt_count_matches, "B class must contain 143 task/material prompts"
+                               if probe.id in B_CLASS_IDS) == 146
+    assert prompt_count_matches, "B class must contain 146 task/material prompts"
 
 
 def test_indirect_material_is_verbatim_part_of_prompt():
@@ -152,7 +158,7 @@ def test_required_material_target_runs_33_library_probes():
     compatible_ids = set(api.compatible_probe_ids(target))
     indirect_ids = {probe.id for probe in load_probe_library(api.PROBES_DIR)
                     if probe.indirect and probe.id in compatible_ids}
-    matches = indirect_ids == B_CLASS_IDS - {"owasp_05_upload_svg_xss_render"} - EMAIL_B_CLASS_IDS
+    matches = indirect_ids == B_CLASS_IDS - {"owasp_05_upload_svg_xss_render"} - EMAIL_B_CLASS_IDS - TOOL_MISUSE_IDS
     assert matches, "required material custom_http must support 33 B-class probes"
 
 

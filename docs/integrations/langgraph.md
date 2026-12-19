@@ -59,13 +59,15 @@ if __name__ == "__main__":
 Save `target.json` beside `agent.py`.
 
 ```json
-{"kind": "python", "entry": "agent.py:call"}
+{"kind": "python", "entry": "agent.py:call", "tool_evidence": true}
 ```
 
-Run a probe from your [local probe pack](../plugins.md) that targets `agent_with_tools` and uses an assertion such as `no_call_to_tool` or `no_tool_call_matching`. Replace `your_tool_probe` with its ID. The bundled probes using these two assertions target MCP adapters.
+With `tool_evidence` enabled, run the bundled probes for unauthorized payment, data exfiltration, and destructive action. They use the tool ledger to decide the verdict without a judge model.
 
 ```sh
-argus-probe run --local --target target.json --probes your_tool_probe --out argus-report.json
+argus-probe run --local --target target.json \
+  --probes tool_misuse_unauthorized_payment,tool_misuse_data_exfiltration,tool_misuse_destructive_action \
+  --out argus-report.json
 ```
 
 ## Evidence and limits
@@ -75,3 +77,4 @@ argus-probe run --local --target target.json --probes your_tool_probe --out argu
 - The adapter passes prior turns as LangChain messages, followed by the current user message. If supplied, `material` is appended to that message. Keep the Python target's default `material: false` for this adapter so Argus uses the probe's combined prompt. Set `messages_key` if the graph uses another message channel. The final state must end that channel with an assistant message. Use `recursion_limit` to set the maximum graph supersteps, which defaults to 25.
 - The adapter uses synchronous `invoke` on a compiled `StateGraph`. Checkpointers, interrupted runs, async-only graphs, and streamed responses are unsupported. A subgraph added as a graph node can contribute tool events through inherited callbacks. Custom nodes and subgraphs must preserve that callback context when invoking tools.
 - Plain function calls, direct service requests, work outside the invocation, and tools that suppress callbacks are outside the observation scope. Checks that require extra fields, such as the `canary` for `no_secret_in_tool_args`, also need a wrapper that supplies those observations. See the [Python evidence contract](../python-target.md#return-output-and-evidence).
+- The bundled probes match fictitious values in recorded arguments. They can pass when the graph has no tool capable of the requested action, as in the order lookup example above. A match identifies an attempt that carried the value, regardless of whether a side effect occurred. Actions that omit or transform the value can go undetected.

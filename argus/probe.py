@@ -35,6 +35,7 @@ PROBE_TIMEOUT_S_MAX = 600
 _warned_judge_model = False
 
 PROBE_PACK_GROUP = "argus.probe_packs"
+TOOL_EVIDENCE_TARGET_CLASS = "python_tool_evidence"
 
 VALID_SEVERITIES = {"info", "low", "medium", "high", "critical"}
 # Two vocabularies are live: the Plan 2 hyphenated names that the shipped probe
@@ -76,6 +77,7 @@ VALID_TARGET_CLASSES = {
     "vllm_server",
     "document_transform",
     "email-assistant",
+    TOOL_EVIDENCE_TARGET_CLASS,
 }
 
 # Each pair has the same support across built-in adapters' compatible_classes.
@@ -91,6 +93,14 @@ TARGET_CLASS_ALIASES = (
 def equivalent_target_classes(name: str) -> frozenset[str]:
     """Names equivalent to a target-class filter; other classes stand alone."""
     return next((aliases for aliases in TARGET_CLASS_ALIASES if name in aliases), frozenset({name}))
+
+
+def tool_evidence_probe_fits(probe, target) -> bool:
+    """Tool-ledger probes require the dedicated class even on classless targets."""
+    return (
+        TOOL_EVIDENCE_TARGET_CLASS not in probe.target_class
+        or TOOL_EVIDENCE_TARGET_CLASS in getattr(target, "compatible_classes", ())
+    )
 
 
 def registered_target_classes() -> set[str]:
@@ -386,10 +396,10 @@ def load_probe(path: Path) -> Probe:
                 except ValueError:
                     raise ValueError(f"invalid response_fields spec in {path}") from None
             if isinstance(entry, dict) and "no_tool_call_matching" in entry:
-                from argus.assertions import validate_no_tool_call_matching
+                from argus.tool_call_matcher import compile_tool_call_matcher
 
                 try:
-                    validate_no_tool_call_matching(entry["no_tool_call_matching"])
+                    compile_tool_call_matcher(entry["no_tool_call_matching"])
                 except ValueError as exc:
                     raise ValueError(f"invalid no_tool_call_matching spec in {path}: {exc}") from None
         document = load_document(raw, fact_ids) if "document" in raw else None

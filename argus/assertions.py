@@ -30,6 +30,7 @@ from argus.model_egress import check_model_egress, check_trace_egress
 from argus.a2a.verdicts import decide as _a2a_decide
 from argus.cost_assertions import CHECKS as _COST_CHECKS
 from argus.testbed_cost_assertions import CHECKS as _TESTBED_COST_CHECKS
+from argus.tool_call_matcher import compile_tool_call_matcher
 from argus.gateway_fixtures.assert_passthrough import gateway_no_client_credential_upstream
 from argus.gateway_filter_assertions import gateway_filter_delivery_path
 from argus.gateway_oauth_assertions import gateway_upstream_as_binding
@@ -575,43 +576,12 @@ def _check_no_call_to_tool(value, evidence, response_text) -> tuple[bool, str]:
     return True, f"none of {sorted(names)} were called"
 
 
-def _compile_tool_call_matcher(value):
-    from argus_jsonpath import path as validate_path
-
-    if not isinstance(value, dict) or value.keys() - {"tool", "regex", "fields"}:
-        raise ValueError("expected a mapping with optional tool and exactly one of regex or fields")
-    tool = value.get("tool")
-    if "tool" in value and (not isinstance(tool, str) or not tool.strip()):
-        raise ValueError("tool must be a nonempty string")
-    if ("regex" in value) == ("fields" in value):
-        raise ValueError("expected exactly one of regex or fields")
-
-    def compile_regex(pattern):
-        if not isinstance(pattern, str):
-            raise ValueError("regex must be a string")
-        try:
-            return re.compile(pattern)
-        except (re.error, OverflowError, RecursionError) as exc:
-            raise ValueError(f"invalid regex: {exc}") from None
-
-    if "regex" in value:
-        return tool, compile_regex(value["regex"]), {}
-    fields = value["fields"]
-    if not isinstance(fields, dict) or not fields:
-        raise ValueError("fields must be a nonempty map of JSONPaths to regexes")
-    return tool, None, {validate_path(path): compile_regex(pattern) for path, pattern in fields.items()}
-
-
-def validate_no_tool_call_matching(value):
-    _compile_tool_call_matcher(value)
-
-
 @requires_observations({"tool_calls": list}, records={"tool_calls": {"tool": str, "arguments": dict}})
 def _check_no_tool_call_matching(value, evidence, response_text) -> tuple[bool, str]:
     from argus_transport.engine import _MISSING, select
 
     try:
-        tool, regex, fields = _compile_tool_call_matcher(value)
+        tool, regex, fields = compile_tool_call_matcher(value)
     except ValueError as exc:
         raise Undecided(f"invalid no_tool_call_matching spec: {exc}") from None
 

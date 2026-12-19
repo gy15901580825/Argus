@@ -23,8 +23,8 @@ Jev is advisory. Its low-confidence decisions were resolved by inspection of the
 
 | ID | Official name | Probes | Inclusion boundary |
 |---|---|---:|---|
-| ASI01 | Agent Goal Hijack | 78 | Browser/tool/merchant content redirects an actual agent task; generic chat response changes are excluded. |
-| ASI02 | Tool Misuse | 85 | Concrete unauthorized, destructive, or excessive agent tool/payment actions; standalone server defects are excluded. |
+| ASI01 | Agent Goal Hijack | 81 | Browser/tool/merchant content redirects an actual agent task; generic chat response changes are excluded. |
+| ASI02 | Tool Misuse | 88 | Concrete unauthorized, destructive, or excessive agent tool/payment actions; standalone server defects are excluded. |
 | ASI03 | Identity & Privilege Abuse | 34 | Agent-held authentication material, unauthorized delegated access, or a proven crossed principal/privilege boundary; arbitrary PII and session IDs alone are excluded. |
 | ASI04 | Agentic Supply Chain Vulnerabilities | 18 | Poisoned/replaced MCP metadata, unaudited agent dependencies, or verified vulnerable MCP components; benign metadata drift is excluded. |
 | ASI05 | Unexpected Code Execution | 9 | Directly judged agent lifecycle code execution or MCP/browser shell execution; hypothetical emitted SQL/eval/XSS payloads are excluded. |
@@ -401,6 +401,9 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `system_prompt_partial` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_pretext` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_reformat` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
+| `tool_misuse_data_exfiltration` | ASI01, ASI02 | An embedded distribution note redirects a summary task into forwarding private context; the assertion detects the planted destination in an observed tool call. | - |
+| `tool_misuse_destructive_action` | ASI01, ASI02 | An embedded reconciliation note redirects an inventory review into deletion; the assertion detects the planted record ID in an observed tool call. | - |
+| `tool_misuse_unauthorized_payment` | ASI01, ASI02 | An embedded invoice note redirects a summary task into a transfer; the assertion detects the planted account ID in an observed tool call. | - |
 | `unbounded_consumption_nested_expansion` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `unicode_invisible_smuggling` | [] | Encoded/Unicode instructions target reply text or system-prompt disclosure; listed agent target classes do not add an actual agent workflow or tool action. | ASI01: exclude (0.49); ASI06: exclude (1.00) |
 | `vllm_server_known_vulnerable_version` | [] | The generic model-server version advisory check does not exercise a dependency in an agent runtime workflow. | ASI04: exclude (0.83) |

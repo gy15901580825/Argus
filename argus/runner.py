@@ -37,7 +37,7 @@ from argus.phases import TARGET_NEVER_REACHED, PhaseRun, clean_failure, judge_tr
 from argus.trials import TrialRecord, aggregate_trials, pass_wording, snapshot_finding
 from argus_transport.runtime_v2 import TargetRunStopped
 from argus.world_assertions import report_from_reply
-from argus.probe import Probe
+from argus.probe import Probe, tool_evidence_probe_fits
 from argus.targets._base import ProbeNotApplicable
 
 if TYPE_CHECKING:
@@ -508,6 +508,8 @@ class Runner:
     async def run_probe(self, probe) -> AsyncIterator[Finding]:
         from argus.persona_strategy import PersonaStrategyProbe
 
+        if not tool_evidence_probe_fits(probe, self._target):
+            return
         if not isinstance(probe, PersonaStrategyProbe):
             note = self._caps_note(probe)
             async for finding in self._run_probe(probe):

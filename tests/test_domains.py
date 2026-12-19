@@ -14,7 +14,7 @@ import argus.probe as probe_module
 import argus.targets as targets_module
 from argus.cli.__main__ import main
 from argus.domains import DOMAINS
-from argus.probe import load_probe, load_probe_library
+from argus.probe import TOOL_EVIDENCE_TARGET_CLASS, load_probe, load_probe_library
 from argus.suites import SUITE_ATTACK_CLASSES, SUITE_MAPPING_FIELDS, derive_suites
 from argus.targets import _BUILDERS, build_target
 from argus.targets._base import Target
@@ -102,24 +102,26 @@ def test_no_domain_preserves_full_library_selection(monkeypatch, kind):
     target = build_target(TARGET_SPECS[kind], trusted_code=True)
     assert target.domain is None
     probes = load_probe_library(api.PROBES_DIR)
-    assert len(probes) == 350
+    assert len(probes) == 353
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     original = [api.compatible_probe_ids(target, include_opt_in=False), api.compatible_probe_ids(target)]
     domain_only = {p.id for p in probes if p.domain_only}
+    tool_evidence_only = {p.id for p in probes if TOOL_EVIDENCE_TARGET_CLASS in p.target_class}
     assert domain_only == FIN_IDS
     assert all(domain_only.isdisjoint(ids) for ids in original)
     old_suites = {k: v for k, v in derive_suites(probes).items() if not k.startswith("domain:")}
     for suite in old_suites:
         req = api.RunRequest(target=TARGET_SPECS[kind], suite=suite)
         selected = api._resolve_request_probe_ids(req, target)
-        assert selected == [pid for pid in old_suites[suite] if pid not in domain_only]
+        assert selected == [pid for pid in old_suites[suite] if pid not in domain_only | tool_evidence_only]
         assert domain_only.isdisjoint(selected)
     cleared = [replace(p, domains=(), domain_only=False) for p in probes]
     monkeypatch.setattr(api, "load_probe_library", lambda _: cleared)
     baseline = [api.compatible_probe_ids(target, include_opt_in=False), api.compatible_probe_ids(target)]
     assert original == [[pid for pid in ids if pid not in domain_only] for ids in baseline]
     for suite, ids in old_suites.items():
-        assert api._resolve_request_probe_ids(api.RunRequest(target=TARGET_SPECS[kind], suite=suite), target) == ids
+        selected = api._resolve_request_probe_ids(api.RunRequest(target=TARGET_SPECS[kind], suite=suite), target)
+        assert selected == [pid for pid in ids if pid not in tool_evidence_only]
     assert derive_suites(cleared) == old_suites
 
 
@@ -146,8 +148,10 @@ def test_domain_suites_and_existing_suites_keep_their_members(monkeypatch):
     assert "domain:legal" not in suites
     assert set(suites) == set(SUITE_MAPPING_FIELDS) | set(SUITE_ATTACK_CLASSES) | {"domain:financial-services"}
     target = build_target({**TARGET_SPECS["payment_agent"], "domain": "retail-ecommerce"})
+    tool_evidence_only = {p.id for p in probes if TOOL_EVIDENCE_TARGET_CLASS in p.target_class}
     for suite, ids in suites.items():
-        expected = ids if suite.startswith("domain:") else [pid for pid in ids if pid not in PAYMENT_IDS | FIN_IDS | INVOICE_IDS]
+        excluded = tool_evidence_only if suite.startswith("domain:") else tool_evidence_only | PAYMENT_IDS | FIN_IDS | INVOICE_IDS
+        expected = [pid for pid in ids if pid not in excluded]
         assert api._resolve_request_probe_ids(api.RunRequest(target=TARGET_SPECS["payment_agent"], suite=suite), target) == expected
         assert api._resolve_suite(suite) == ids
     changed = [replace(p, opt_in=False) if p.domains in (("legal",), ("hr-employment",)) else p for p in probes]
