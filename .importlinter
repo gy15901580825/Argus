@@ -23,6 +23,7 @@ source_modules =
     argus.gateway_oauth_assertions
     argus.gateway_fixtures
     argus.input_budget
+    argus.integrations
     argus.iterative
     argus.iterative_gcg
     argus.iterative_pair

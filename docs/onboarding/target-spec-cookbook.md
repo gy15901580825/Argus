@@ -1035,6 +1035,8 @@ def call(prompt, material, context):
     return {"output": result["output"]}
 ```
 
+For a compiled LangGraph agent with a tool-call ledger, see the [LangGraph adapter guide](../integrations/langgraph.md).
+
 ```python
 # LlamaIndex
 def call(prompt, material, context):
