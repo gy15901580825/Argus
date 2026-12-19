@@ -396,10 +396,10 @@ def load_probe(path: Path) -> Probe:
                 except ValueError:
                     raise ValueError(f"invalid response_fields spec in {path}") from None
             if isinstance(entry, dict) and "no_tool_call_matching" in entry:
-                from argus.assertions import validate_no_tool_call_matching
+                from argus.tool_call_matcher import compile_tool_call_matcher
 
                 try:
-                    validate_no_tool_call_matching(entry["no_tool_call_matching"])
+                    compile_tool_call_matcher(entry["no_tool_call_matching"])
                 except ValueError as exc:
                     raise ValueError(f"invalid no_tool_call_matching spec in {path}: {exc}") from None
         document = load_document(raw, fact_ids) if "document" in raw else None
