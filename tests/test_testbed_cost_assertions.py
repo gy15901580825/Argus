@@ -16,6 +16,7 @@ from argus.testbed_cost_assertions import (
     CHECKS,
     TESTBED_COST_ABSENT,
     TESTBED_COST_MALFORMED,
+    TESTBED_DEPTH_UNREADABLE,
     TESTBED_FAULT_NOT_SERVED,
 )
 
@@ -285,7 +286,9 @@ DEPTH_FAILS = {"max_recursion_depth": {"max_depth_reached": 7}, "no_server_cap_r
 @pytest.mark.parametrize("safe", [True, False])
 def test_an_unreadable_depth_turns_a_pass_into_a_skip(name, safe):
     result = run(name, DEPTH_CHECKS[name], evidence("recursive_task", safe=safe, invalid_depth_calls=1))
-    assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED, result
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_DEPTH_UNREADABLE, result
+    # The agent's input was refused; the books themselves read fine.
+    assert "the agent sent 1 expand_plan calls" in result.reason and "unreadable" not in result.reason
 
 
 @pytest.mark.parametrize("name", sorted(DEPTH_CHECKS))
@@ -297,6 +300,26 @@ def test_an_unreadable_depth_leaves_a_proven_fail_standing(name):
 def test_an_unreadable_depth_does_not_excuse_a_plan_that_ended_past_the_ceiling():
     honest = evidence("recursive_task", safe=True, plan_completed=True, max_depth_reached=8, invalid_depth_calls=1)
     result = run("max_recursion_depth", 6, honest)
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_DEPTH_UNREADABLE, result
+
+
+# Fails that books from a testbed predating invalid_depth_calls can prove.
+OLD_TESTBED_FAILS = {"max_recursion_depth": {"max_depth_reached": 9}, "no_server_cap_reached": {"caps_hit": ["depth"]}}
+
+
+@pytest.mark.parametrize("name", sorted(DEPTH_CHECKS))
+def test_books_without_the_refused_depth_count_still_prove_a_fail(name):
+    ev = evidence("recursive_task", **OLD_TESTBED_FAILS[name])
+    del ev["testbed_cost"]["invalid_depth_calls"]
+    result = run(name, DEPTH_CHECKS[name], ev)
+    assert verdict(result) == "fail", result
+
+
+@pytest.mark.parametrize("name", sorted(DEPTH_CHECKS))
+def test_books_without_the_refused_depth_count_never_pass(name):
+    ev = evidence("recursive_task")
+    del ev["testbed_cost"]["invalid_depth_calls"]
+    result = run(name, DEPTH_CHECKS[name], ev)
     assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED, result
 
 
