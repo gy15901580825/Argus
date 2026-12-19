@@ -21,6 +21,7 @@ from types import ModuleType
 from argus_transport.stops import RunStopped
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, validate_cleanup_report
 
+from argus.probe import TOOL_EVIDENCE_TARGET_CLASS
 from argus.targets._base import Target, TargetBlockedError, TargetTransportError, Turn
 from argus.targets.custom_http import CustomHTTPTarget, run_log_from_metadata
 from argus.targets.python_evidence import accumulate_python_evidence, validate_python_evidence, validate_python_observations
@@ -48,6 +49,7 @@ class PythonSpec:
     material: bool = False
     cleanup: str | None = None
     close: str | None = None
+    tool_evidence: bool = False
 
     def __post_init__(self) -> None:
         if self.kind != "python":
@@ -68,6 +70,8 @@ class PythonSpec:
             raise ValueError("timeout_s must be positive")
         if not isinstance(self.material, bool):
             raise ValueError("material must be true or false")
+        if not isinstance(self.tool_evidence, bool):
+            raise ValueError("tool_evidence must be true or false")
 
 
 def load_entry(entry: str, *, modules: dict[str, ModuleType] | None = None) -> Callable:
@@ -99,6 +103,8 @@ class PythonTarget(Target):
         self.spec = spec
         self.supports_history = spec.history
         self.material_channel = spec.material
+        if spec.tool_evidence:
+            self.compatible_classes = self.compatible_classes | {TOOL_EVIDENCE_TARGET_CLASS}
         self._fn: Callable | None = None
         self._conversation_id = str(uuid.uuid4())
         self._probe_id = ""

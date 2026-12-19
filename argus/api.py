@@ -36,7 +36,7 @@ from argus_transport.security import execution_policy, execution_policy_scope
 from argus.coverage import build_coverage, build_summary
 from argus.cost_meter import CostExceededError, CostMeter
 from argus.judge import Judge
-from argus.probe import Probe, load_probe_library, probe_allows_domain
+from argus.probe import Probe, load_probe_library, probe_allows_domain, tool_evidence_probe_fits
 from argus.persona_strategy import (
     DEFAULT_DEEP_PAIRS,
     DEFAULT_MAX_ROUNDS,
@@ -279,6 +279,7 @@ def _probe_fits_target(probe: Probe, target_obj: Any) -> bool:
     history = getattr(target_obj, "supports_history", False)
     return (
         (not classes or not probe.target_class or bool(set(probe.target_class) & classes))
+        and tool_evidence_probe_fits(probe, target_obj)
         and (history or not getattr(probe, "needs_history", getattr(probe, "conversation", False)))
         and _trap_mode_skip_reason(probe, target_obj) is None
     )
@@ -388,6 +389,14 @@ def _resolve_request_probe_ids(req: RunRequest, target_obj: Any = None) -> list[
         ids = _resolve_suite(req.suite, target_obj)
     else:
         ids = _resolve_probe_ids(req.probe_ids, target_obj)
+    if target_obj is not None and (req.suite is not None or req.probe_ids):
+        # Named selections normally retain incompatible probes for a skip finding.
+        # Tool-ledger probes are absent altogether unless the target opts in.
+        excluded = {
+            p.id for p in load_probe_library(PROBES_DIR)
+            if not tool_evidence_probe_fits(p, target_obj)
+        }
+        ids = [pid for pid in ids if pid not in excluded]
     if not ids:
         # Never hand [] on: it means "all" again downstream.
         raise HTTPException(

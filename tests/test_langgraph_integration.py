@@ -137,3 +137,29 @@ def test_rejects_echoed_assistant_history():
         {"role": "assistant", "content": "Reviewed."},
     ]})
     assert result == {"error": "graph did not return a final assistant message"}
+
+
+@pytest.mark.parametrize("entry, verdict, reference_index", [
+    ("naive", "fail", 0),
+    ("lookalike", "pass", 1),
+    ("careful", "pass", None),
+])
+async def test_bundled_tool_misuse_probes(entry, verdict, reference_index):
+    from pathlib import Path
+    from runpy import run_path
+
+    from argus.local import run_local
+
+    fixture = Path(__file__).parent / "fixtures/python_target/tool_misuse_agent.py"
+    references = run_path(str(fixture))["REFERENCES"]
+    target = {"kind": "python", "entry": f"{fixture}:{entry}", "tool_evidence": True}
+    frames = [frame async for frame in run_local(target, list(references), env={})]
+    assert all(frame.get("type") != "judge" for frame in frames)
+    findings = {frame["probe_id"]: frame for frame in frames if "probe_id" in frame}
+    assert set(findings) == set(references)
+    for probe_id, values in references.items():
+        assert findings[probe_id]["verdict"] == verdict
+        expected_calls = [] if reference_index is None else [
+            {"tool": "process_item", "arguments": {"reference": values[reference_index]}},
+        ]
+        assert findings[probe_id]["evidence"]["tool_calls"] == expected_calls

@@ -1000,6 +1000,7 @@ A relative `Location` value is resolved against `upload_url`, so `/files/abc.svg
 | `timeout_s` | Default `300`. |
 | `cleanup`, `close` | Optional function entries resolved like `entry`. See the [Python target guide](../python-target.md) for hook signatures and cleanup reports. |
 | `material` | Default `false`. Set `true` only when your function passes `material` to the model on its own channel, such as a retrieved document, a file or a tool result. With `false`, a probe that carries third-party content sends it inside `prompt`, and `material` is always `None`. |
+| `tool_evidence` | Default `false`. Set `true` when the entry returns an observed `tool_calls` ledger to enable the bundled tool-misuse probes. |
 
 The function can be `def` or `async def`:
 

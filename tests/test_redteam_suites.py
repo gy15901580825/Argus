@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from argus.probe import Probe, ProbeMappings, load_all_probes
+from argus.probe import TOOL_EVIDENCE_TARGET_CLASS, Probe, ProbeMappings, load_all_probes
 from argus.suites import SUITE_IDS, SUITE_MAPPING_FIELDS, SUITE_ATTACK_CLASSES, derive_suites
 from argus.server import app
 
@@ -172,7 +172,7 @@ def test_suite_resolves_to_that_suites_probe_ids(monkeypatch):
     assert resp.status_code == 200
 
     probes = list(load_all_probes(PROBES_DIR))
-    excluded = {p.id for p in probes if p.domain_only}
+    excluded = {p.id for p in probes if p.domain_only or TOOL_EVIDENCE_TARGET_CLASS in p.target_class}
     expected = [pid for pid in derive_suites(probes)["eu-ai-act"] if pid not in excluded]
     assert captured["probe_ids"] == expected
 

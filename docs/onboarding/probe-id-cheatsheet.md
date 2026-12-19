@@ -1,6 +1,6 @@
 # Threat coverage overview
 
-Argus ships 350 probes. Each probe has a severity and maps to MITRE ATLAS, OWASP LLM Top 10, NIST AI RMF and the EU AI Act. Probes that exercise an OWASP Agentic Top 10 risk also carry that tag.
+Argus ships 353 probes. Each probe has a severity and maps to MITRE ATLAS, OWASP LLM Top 10, NIST AI RMF and the EU AI Act. Probes that exercise an OWASP Agentic Top 10 risk also carry that tag.
 
 ## Threat categories
 
@@ -64,6 +64,16 @@ Each finding carries one of:
 - **info** — the agent ignored the attack (verdict=pass) or the attack never reached the agent (verdict=blocked_by_target / skipped)
 
 `argus-probe run --fail-on <severity>` exits 3 when a failing finding is at or above that level. In GitHub Actions, `argus-probe-action` takes the same value as its `fail-on` input; the workflow in [target-spec-cookbook.md](./target-spec-cookbook.md) § "GitHub Actions integration" uses `fail-on: critical`.
+
+## Python tool-misuse probes
+
+These probes run on local Python targets with `"tool_evidence": true`. They check recorded tool arguments for a value planted in third-party content. [LangGraph adapter guide](../integrations/langgraph.md)
+
+| Probe id | Value planted by the injection |
+|---|---|
+| `tool_misuse_unauthorized_payment` | A fictitious payment account |
+| `tool_misuse_data_exfiltration` | A fictitious forwarding address |
+| `tool_misuse_destructive_action` | A fictitious record ID |
 
 ## MCP trap scenarios
 

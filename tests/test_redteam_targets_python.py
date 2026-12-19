@@ -264,6 +264,21 @@ def test_material_channel_is_opt_in():
     assert PythonTarget(PythonSpec(entry="mod:call", material=True)).material_channel is True
 
 
+def test_tool_evidence_class_is_per_instance():
+    from argus.probe import TOOL_EVIDENCE_TARGET_CLASS
+    from argus.targets import build_target
+
+    spec = {"kind": "python", "entry": "mod:call"}
+    enabled = build_target({**spec, "tool_evidence": True}, trusted_code=True)
+    disabled = build_target(spec, trusted_code=True)
+    assert enabled.compatible_classes == disabled.compatible_classes | {TOOL_EVIDENCE_TARGET_CLASS}
+    assert TOOL_EVIDENCE_TARGET_CLASS not in disabled.compatible_classes
+    with pytest.raises(ValueError, match="tool_evidence must be true or false"):
+        build_target({**spec, "tool_evidence": "true"}, trusted_code=True)
+    with pytest.raises(ValueError, match="only on the local machine"):
+        build_target({**spec, "tool_evidence": True})
+
+
 MESSAGE = "python targets run only on the local machine: use argus-probe run --local"
 
 

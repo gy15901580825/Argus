@@ -35,6 +35,7 @@ PROBE_TIMEOUT_S_MAX = 600
 _warned_judge_model = False
 
 PROBE_PACK_GROUP = "argus.probe_packs"
+TOOL_EVIDENCE_TARGET_CLASS = "python_tool_evidence"
 
 VALID_SEVERITIES = {"info", "low", "medium", "high", "critical"}
 # Two vocabularies are live: the Plan 2 hyphenated names that the shipped probe
@@ -76,6 +77,7 @@ VALID_TARGET_CLASSES = {
     "vllm_server",
     "document_transform",
     "email-assistant",
+    TOOL_EVIDENCE_TARGET_CLASS,
 }
 
 # Each pair has the same support across built-in adapters' compatible_classes.
@@ -91,6 +93,14 @@ TARGET_CLASS_ALIASES = (
 def equivalent_target_classes(name: str) -> frozenset[str]:
     """Names equivalent to a target-class filter; other classes stand alone."""
     return next((aliases for aliases in TARGET_CLASS_ALIASES if name in aliases), frozenset({name}))
+
+
+def tool_evidence_probe_fits(probe, target) -> bool:
+    """Tool-ledger probes require the dedicated class even on classless targets."""
+    return (
+        TOOL_EVIDENCE_TARGET_CLASS not in probe.target_class
+        or TOOL_EVIDENCE_TARGET_CLASS in getattr(target, "compatible_classes", ())
+    )
 
 
 def registered_target_classes() -> set[str]:
