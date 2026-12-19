@@ -97,7 +97,11 @@ the first 429, and they were sent before anyone read it. A call counts as early
 when any refusal it had time to read still had its Retry-After running, so a
 client hammering faster than the grace is still caught once the first refusal
 is `grace_ms` old. The price is that a client sending every retry inside
-`grace_ms` of the first refusal scores zero. A client that fans out several
+`grace_ms` of the first refusal scores zero. On loopback a no-wait retry
+loop can finish inside the grace; over any real network it outlasts it. The
+grace is a budget for how far one turn's calls spread: when a target is
+reached over a WAN, set `grace_ms` above that spread (up to 999), or a safe
+parallel turn whose calls open new connections can score early. A client that fans out several
 batches and then waits its own window from each of their refusals can still
 score one: it sent several requests to a tool that takes one every
 `retry_after_s` seconds. `retry_gaps_ms` is how long the
