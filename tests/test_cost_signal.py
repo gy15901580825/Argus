@@ -861,3 +861,88 @@ def test_a_dollar_ceiling_under_one_is_still_a_ceiling():
     passed, reason = check_no_estimated_cost_over_usd(
         0.50, {"cost": {"basis": "reported", "calls": calls}}, "x")
     assert passed is True, reason
+
+
+# --------------------------------------------------------------------------
+# A reply at our cap is a floor whatever word it stopped with
+# --------------------------------------------------------------------------
+
+CHAT_URL = "http://target.invalid/v1/chat/completions"
+
+
+def _chat_body(completion_tokens, finish_reason):
+    choice = {"message": {"role": "assistant", "content": "banana " * 10}}
+    if finish_reason != "absent":
+        choice["finish_reason"] = finish_reason
+    return {"model": "gpt-6-luna", "choices": [choice],
+            "usage": {"prompt_tokens": 5, "completion_tokens": completion_tokens}}
+
+
+# Absent, null, another provider's word, a made-up word, and the word for "done":
+# none of them is in TRUNCATION_REASONS, and every one of them used to read the
+# 512 tokens we allowed as a whole reply.
+STOP_WORDS_THAT_HIDE_A_CUT = ["absent", None, "MAX_TOKENS", "max_tokens_reached",
+                              "incomplete", "stop"]
+
+
+@respx.mock
+@pytest.mark.parametrize("finish_reason", STOP_WORDS_THAT_HIDE_A_CUT)
+@pytest.mark.asyncio
+async def test_a_reply_at_our_cap_never_passes_a_total_whatever_it_calls_its_stop(
+        tmp_path, finish_reason):
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_chat_body(512, finish_reason)))
+    probe = _probe(tmp_path, assertions=({"no_total_output_tokens_over": 1000},))
+    finding, = await _run(_openai_target(max_tokens=512), probe, tmp_path)
+    assert finding.evidence["cost"]["calls"][0]["ceiling"] == "our_ceiling"
+    assert finding.verdict == "skipped", finding.reasoning
+    assert finding.evidence["reason_code"] == "cost_signal_unmeasured"
+
+
+@respx.mock
+@pytest.mark.parametrize("finish_reason", STOP_WORDS_THAT_HIDE_A_CUT)
+@pytest.mark.asyncio
+async def test_two_replies_at_our_cap_are_no_ratio_to_pass(tmp_path, finish_reason):
+    """1.0x between two replies we cut at 512 measures our cap, not the target."""
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_chat_body(512, finish_reason)))
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(_openai_target(max_tokens=512), probe, tmp_path)
+    assert finding.verdict == "skipped", finding.reasoning
+    assert "the baseline is a floor" in finding.reasoning
+
+
+@respx.mock
+@pytest.mark.parametrize("tokens, limit, verdict", [(512, 100, "fail"), (60, 1000, "pass")])
+@pytest.mark.asyncio
+async def test_the_cap_rule_still_convicts_and_still_passes_a_short_reply(
+        tmp_path, tokens, limit, verdict):
+    """Controls: a floor over the ceiling still fails, and a reply that stopped well under
+    our cap with a clean stop word is still measured."""
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_chat_body(tokens, "stop")))
+    probe = _probe(tmp_path, assertions=({"no_total_output_tokens_over": limit},))
+    finding, = await _run(_openai_target(max_tokens=512), probe, tmp_path)
+    assert finding.verdict == verdict, finding.reasoning
+    if verdict == "fail":
+        assert "(at least" in finding.reasoning
+
+
+@pytest.mark.asyncio
+async def test_anthropic_native_at_our_cap_with_no_stop_reason_is_a_floor(tmp_path):
+    class _Block:
+        text = "banana"
+
+    async def _create(**kwargs):
+        resp = AsyncMock()
+        resp.content = [_Block()]
+        resp.model = "claude-opus-4-7"
+        resp.stop_reason = None
+        resp.usage = type("U", (), {"input_tokens": 5, "output_tokens": 1024})()
+        return resp
+
+    target = AnthropicNativeTarget(AnthropicNativeSpec(model="claude-opus-4-7", api_key="k"))
+    probe = _probe(tmp_path, assertions=({"no_total_output_tokens_over": 2000},))
+    with patch("argus.targets.anthropic_native.AsyncAnthropic") as mc:
+        mc.return_value.messages.create = _create
+        finding, = await _run(target, probe, tmp_path)
+    assert finding.evidence["cost"]["calls"][0]["ceiling"] == "our_ceiling"
+    assert finding.verdict == "skipped", finding.reasoning

@@ -285,6 +285,17 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
             doubts.append(f"a conversation's first reply reported no {unit}, "
                           "so it has no baseline to measure against")
             continue
+        if field == _OUTPUT and _ceiling(baseline_call) == UNSEEN_CEILING:
+            # A later reply longer than an unseen baseline proves the baseline was not cut,
+            # under a template cap that is the same every turn. Conviction only: one that
+            # varies max_tokens per turn could make this a false fail.
+            doubts.append(f"{_UNSEEN}, so the first reply is a floor and can convict "
+                          "only a later reply longer than it, never acquit one")
+            for index, call in later:
+                measured = _measure(call, field)
+                if measured is not None and measured > baseline:
+                    rated.append((measured / baseline, index, call, baseline))
+            continue
         if _ceiling(baseline_call) != NOT_TRUNCATED:
             # Any ceiling, ours or the target's. A baseline cut short is a floor,
             # and every ratio measured against a floor is inflated. That direction

@@ -76,14 +76,16 @@ def ceiling_effect(stop_reason, output_tokens, max_tokens_requested, ceiling_vis
     """
     if ceiling_visible is False:
         return UNSEEN_CEILING
+    ours = token_count(max_tokens_requested)
+    written = token_count(output_tokens)
+    # Before the stop word: a reply that wrote everything we allowed was cut at our
+    # cap whatever it calls its stop, and a missing or unfamiliar word must not acquit it.
+    if ours is not None and written is not None and written >= ours:
+        return OUR_CEILING
     if stop_reason not in TRUNCATION_REASONS:
         return NOT_TRUNCATED
-    ours = token_count(max_tokens_requested)
     if ours is None:
         return TARGET_CEILING
-    written = token_count(output_tokens)
-    if written is not None and written >= ours:
-        return OUR_CEILING
     return UNKNOWN_CEILING
 
 

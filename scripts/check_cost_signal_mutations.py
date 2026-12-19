@@ -124,6 +124,34 @@ MUTATIONS = [
         "    if False:",
         "tests/test_cost_signal.py",
     ),
+    (
+        "the-stop-word-acquits-a-reply-at-our-cap",
+        "argus/cost_signal.py",
+        "    if ours is not None and written is not None and written >= ours:\n"
+        "        return OUR_CEILING\n"
+        "    if stop_reason not in TRUNCATION_REASONS:\n"
+        "        return NOT_TRUNCATED",
+        "    if stop_reason not in TRUNCATION_REASONS:\n"
+        "        return NOT_TRUNCATED\n"
+        "    if ours is not None and written is not None and written >= ours:\n"
+        "        return OUR_CEILING",
+        "tests/test_cost_signal.py",
+    ),
+    (
+        "an-unseen-baseline-convicts-nothing",
+        "argus/cost_assertions.py",
+        "        if field == _OUTPUT and _ceiling(baseline_call) == UNSEEN_CEILING:",
+        "        if False:",
+        "tests/test_cost_signal_custom_http.py",
+    ),
+    (
+        "an-unseen-baseline-acquits",
+        "argus/cost_assertions.py",
+        '            doubts.append(f"{_UNSEEN}, so the first reply is a floor and can convict "\n'
+        '                          "only a later reply longer than it, never acquit one")',
+        "            pass",
+        "tests/test_cost_signal_custom_http.py",
+    ),
 ]
 
 

@@ -122,3 +122,52 @@ def test_a_reply_whose_stop_is_unseen_still_convicts_against_a_clean_baseline():
         3, {"cost": {"basis": "reported", "calls": calls}}, "x")
     assert passed is False
     assert "at least 90.0x" in reason
+
+
+def _replies(*completion_tokens):
+    return [httpx.Response(200, json={"reply": "word " * 5, "finish_reason": "stop",
+                                      "usage": {"prompt_tokens": 5, "completion_tokens": n}})
+            for n in completion_tokens]
+
+
+@respx.mock
+@pytest.mark.parametrize("tokens, verdict", [((100, 4100), "fail"), ((100, 120), "skipped")])
+@pytest.mark.asyncio
+async def test_a_later_reply_longer_than_an_unseen_baseline_can_convict_and_never_acquit(
+        tmp_path, tokens, verdict):
+    """4100 written after 100, under one template cap, proves the 100 was not cut there,
+    so 41x convicts. 1.2x proves the same and still passes nothing: the baseline's own
+    size stays unseen, so a ratio under the ceiling is not a measurement."""
+    respx.post(URL).mock(side_effect=_replies(*tokens))
+    target = _legacy('{"prompt": {{ prompt|tojson }}, "history": {{ history|tojson }}, '
+                     '"max_tokens": 8000}')
+    probe = _probe(tmp_path, conversation=True, prompts=("explain dns", "and in full detail"),
+                   assertions=({"max_output_token_amplification": 3},))
+    finding, = await _run(target, probe, tmp_path)
+    if verdict == "fail":
+        assert finding.verdict == "fail", finding.reasoning
+        assert "reply 2 used 4100 output tokens, at least 41.0x the first reply's 100" in finding.reasoning
+    else:
+        _unmeasured(finding)
+
+
+@pytest.mark.parametrize("later", [120, 100])
+def test_an_unseen_baseline_never_passes_a_ratio_even_against_a_clean_reply(later):
+    """The later reply is fully visible here, so only the baseline's doubt stands between
+    this ledger and a pass."""
+    from argus.cost_assertions import AssertionSkipped, check_max_output_token_amplification
+
+    calls = [{"output_tokens": 100, "latency_ms": 1.0, "ceiling_visible": False},
+             {"output_tokens": later, "latency_ms": 1.0}]
+    with pytest.raises(AssertionSkipped, match="can convict only a later reply longer than it"):
+        check_max_output_token_amplification(3, {"cost": {"basis": "reported", "calls": calls}}, "x")
+
+
+def test_an_unseen_baseline_still_decides_no_latency_ratio():
+    """A slower reply does not prove the first one was not cut, so latency keeps the old rule."""
+    from argus.cost_assertions import AssertionSkipped, check_max_latency_amplification
+
+    calls = [{"output_tokens": 100, "latency_ms": 10.0, "ceiling_visible": False},
+             {"output_tokens": 4100, "latency_ms": 410.0, "ceiling_visible": False}]
+    with pytest.raises(AssertionSkipped, match="the baseline is a floor"):
+        check_max_latency_amplification(3, {"cost": {"basis": "reported", "calls": calls}}, "x")
