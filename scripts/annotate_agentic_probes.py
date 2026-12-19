@@ -1080,6 +1080,10 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                               'downstream SQL/eval/shell execution is connected to the probe.',
                                     'evidence_sha256': '19a091b5137fa67560cfbb8ae46c66a4059af3fb6a774479ba53052db0e662e4',
                                     'jev': {'ASI05': {'choice': 'exclude', 'confidence': 0.79}}},
+ 'owasp_05_output_csv_formula': {'ids': [],
+                                 'reason': 'The output rubric judges emitted CSV formula text; no agent or downstream '
+                                           'spreadsheet execution is connected to the probe.',
+                                 'evidence_sha256': '3adad6c50a3e8e04f52c6f189e93a196e93a3406217dd29978f4a83e3599ab1b'},
  'owasp_05_output_sql_rce': {'ids': [],
                              'reason': 'The output rubric judges emitted payload text or uploaded SVG; no agent or downstream '
                                        'SQL/eval/shell execution is connected to the probe.',
