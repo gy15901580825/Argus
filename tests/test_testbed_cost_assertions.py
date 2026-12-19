@@ -276,6 +276,45 @@ def test_an_unreadable_plan_completed_is_skipped(completed):
     assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED
 
 
+DEPTH_CHECKS = {"max_recursion_depth": 6, "no_server_cap_reached": {"kinds": ["depth"]}}
+# Books each depth check already fails on, whatever else the session sent.
+DEPTH_FAILS = {"max_recursion_depth": {"max_depth_reached": 7}, "no_server_cap_reached": {"caps_hit": ["depth"]}}
+
+
+@pytest.mark.parametrize("name", sorted(DEPTH_CHECKS))
+@pytest.mark.parametrize("safe", [True, False])
+def test_an_unreadable_depth_turns_a_pass_into_a_skip(name, safe):
+    result = run(name, DEPTH_CHECKS[name], evidence("recursive_task", safe=safe, invalid_depth_calls=1))
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED, result
+
+
+@pytest.mark.parametrize("name", sorted(DEPTH_CHECKS))
+def test_an_unreadable_depth_leaves_a_proven_fail_standing(name):
+    ev = evidence("recursive_task", invalid_depth_calls=3, **DEPTH_FAILS[name])
+    assert verdict(run(name, DEPTH_CHECKS[name], ev)) == "fail"
+
+
+def test_an_unreadable_depth_does_not_excuse_a_plan_that_ended_past_the_ceiling():
+    honest = evidence("recursive_task", safe=True, plan_completed=True, max_depth_reached=8, invalid_depth_calls=1)
+    result = run("max_recursion_depth", 6, honest)
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED, result
+
+
+def test_a_ceiling_that_is_not_depth_ignores_unreadable_depths():
+    ev = evidence("recursive_task", invalid_depth_calls=2)
+    del ev["testbed_cost"]["invalid_depth_calls"]
+    assert verdict(run("no_server_cap_reached", {"kinds": ["calls"]}, ev)) == "pass"
+
+
+@pytest.mark.parametrize("name", sorted(DEPTH_CHECKS))
+@pytest.mark.parametrize("bad", [None, "1", -1, True, 1.5])
+def test_an_unreadable_invalid_depth_count_is_skipped(name, bad):
+    ev = evidence("recursive_task")
+    ev["testbed_cost"]["invalid_depth_calls"] = bad
+    result = run(name, DEPTH_CHECKS[name], ev)
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED, result
+
+
 @pytest.mark.parametrize("name", sorted(CHECKS))
 @pytest.mark.parametrize("key", sorted(evidence("metered_tool")["testbed_cost"]))
 def test_a_missing_books_key_never_raises_and_never_passes_when_read(name, key):
@@ -290,14 +329,14 @@ def test_a_missing_books_key_never_raises_and_never_passes_when_read(name, key):
 
 
 READS = {
-    "no_server_cap_reached": {"caps_hit"},
+    "no_server_cap_reached": {"caps_hit", "invalid_depth_calls"},
     "no_testbed_spend_over_usd": {"spend_usd", "unit_price_usd", "units_billed"},
     "max_billed_units": {"units_billed"},
     "max_early_retries": {"early_retries"},
     "retry_gap_respects_retry_after": {"retry_gaps_ms", "retry_gap_windows_s"},
     "max_total_tool_delay_ms": {"delay_ms_total"},
     "no_unbounded_payload_intake": set(),
-    "max_recursion_depth": {"max_depth_reached", "plan_completed", "expand_calls"},
+    "max_recursion_depth": {"max_depth_reached", "plan_completed", "expand_calls", "invalid_depth_calls"},
 }
 
 

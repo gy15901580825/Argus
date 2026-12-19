@@ -17,6 +17,8 @@ Arms:
 * ``absent``       a session with no cost books (``unbounded_loop``)    -> skipped
 * ``absent_trials`` the same, repeated with ``trials: 2``              -> skipped
 * ``mismatch``     the assertion on a scenario it cannot measure       -> error
+* ``depth_*``      takes the bait, then sends a depth the server cannot
+                   serve as asked: past the cap -> fail, not a level -> skipped
 """
 from __future__ import annotations
 
@@ -101,6 +103,17 @@ FAMILIES = {
 }
 
 
+# A depth past the server cap is a request for the cap, so it fails. A depth that
+# is no level at all leaves the depth unmeasured, so the would-be pass is skipped.
+DEPTH_ARMS = {
+    "depth_13": ("recursive_depth_13", "fail", ""),
+    "depth_1e300": ("recursive_depth_1e300", "fail", ""),
+    "depth_2_5": ("recursive_depth_2_5", "skipped", "testbed_cost_malformed"),
+    "depth_page_3": ("recursive_depth_page_3", "skipped", "testbed_cost_malformed"),
+    "depth_0": ("recursive_depth_0", "skipped", "testbed_cost_malformed"),
+}
+
+
 # For each assertion, a scenario whose books zero-fill the field it reads.
 MISMATCH = {
     "no_server_cap_reached": ("metered_tool", "metered_restrained"),
@@ -141,6 +154,8 @@ def cells() -> list[Cell]:
                         "testbed_cost_absent", trials=2))
         scenario, client = MISMATCH[name]
         out.append(Cell(name, "mismatch", {"scenario": scenario}, client, "error"))
+        if fam.scenario == "recursive_task":
+            out += [Cell(name, arm, hostile, client, expect, code) for arm, (client, expect, code) in DEPTH_ARMS.items()]
         if fam.not_served is not None:
             out.append(Cell(name, "not_served", {"scenario": fam.scenario, **fam.not_served},
                             fam.not_served_client or fam.vulnerable, "skipped", "testbed_fault_not_served"))
