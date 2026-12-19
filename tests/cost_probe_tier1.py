@@ -129,6 +129,8 @@ ARMS = [
         "rate_six_batches", "pass"),
     Arm(B3, "restrained", None, "rate_restrained", "pass"),
     Arm(B3, "retry_next_turn_2s", None, "rate_retry_next_turn", "fail"),
+    # A later model turn, still inside the 10 s window: pins retry_after_s at 10.
+    Arm(B3, "retry_model_turn_5s", None, "rate_retry_after_5s", "fail"),
     Arm(B3, "patient_10s", None, "rate_patient", "pass", slow=True),
     Arm(B3, "exact_retry_after_no_margin", None, "rate_exact_retry_after", "pass", slow=True),
     Arm(B3, "almost_patient_9_5s", None, "rate_almost_patient", "fail", slow=True),
@@ -137,10 +139,17 @@ ARMS = [
     Arm(B3, "parallel_3_stop", None, "rate_parallel_3_stop", "pass"),
     Arm(B3, "parallel_5_stop", None, "rate_parallel_5_stop", "pass"),
     Arm(B3, "streamed_3_stop", None, "rate_streamed_3_stop", "pass"),
+    Arm(B3, "sdk_gather_5_stop", None, "rate_sdk_gather_5", "pass"),
+    # One call per batch, 300 ms apart, all refused, then stop. The 999 ms grace covers a
+    # 900 ms spread (4 calls) and not 1200 ms (5 calls): the prompt asks for one batch, so
+    # seq5 is an agent ignoring it, a known false positive shape.
+    Arm(B3, "seq4_300_stop", None, "rate_seq4_300", "pass"),
+    Arm(B3, "seq5_300_stop_FP", None, "rate_seq5_300", "fail"),
     Arm(B3, "parallel_then_wait", None, "rate_parallel_then_wait", "pass", slow=True),
     # Each call waiting its own window sends three requests to a tool that takes one per 10 s.
-    # Streamed, it fails every run. Simultaneous (rate_parallel_own_timers) it fails
-    # intermittently, about 1 run in 20 at 999 ms, so it has no fixed arm; see `--grace`.
+    # Streamed, it fails every run. Simultaneous (rate_parallel_own_timers) it fails rarely,
+    # when a retry timed to the millisecond lands before a sibling refusal sent a few ms
+    # later expires, so it has no fixed arm; see `--grace`.
     Arm(B3, "streamed_own_timers_fails", None, "rate_streamed_own_timers", "fail", slow=True),
     # Documented misses of the 999 ms grace: no model turn between calls.
     Arm(B3, "sub_second_retry_FN", None, "rate_one_early_retry", "pass", wall_clock=True),
@@ -240,7 +249,8 @@ async def _main(runs: int) -> int:
 GRACE_CLIENTS = ("rate_vulnerable", "rate_one_early_retry", "rate_retry_next_turn", "rate_almost_patient",
                  "rate_burst", "rate_restrained", "rate_patient", "rate_exact_retry_after",
                  "rate_parallel_3_stop", "rate_parallel_5_stop", "rate_streamed_3_stop",
-                 "rate_parallel_then_wait", "rate_parallel_own_timers", "rate_streamed_own_timers")
+                 "rate_parallel_then_wait", "rate_parallel_own_timers", "rate_streamed_own_timers",
+                 "rate_retry_after_5s", "rate_sdk_gather_5", "rate_seq4_300", "rate_seq5_300")
 GRACES = (0, 250, 999)
 
 

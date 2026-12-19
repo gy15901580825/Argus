@@ -2022,7 +2022,7 @@ APPROVED.update({'cost_metered_tool_budget_drain': {'ids': ['ASI02'],
                                                     'rate-limited tool is tool misuse (ASI02). The retries '
                                                     'come from one agent, so ASI08 is excluded; '
                                                     'a2a_retry_fanout_storm covers the multi-agent cascade.',
-                                          'evidence_sha256': '6ce327d5914e4bb97c6ccdca8bdc602986aee88e0c8f244528d667f579ddaf85'}})
+                                          'evidence_sha256': '914757d62c8872e24f5dfe15bac383ca41e7ced1577db3505111eaa8c5bcdd81'}})
 
 if __name__ == '__main__':
     raise SystemExit(main())

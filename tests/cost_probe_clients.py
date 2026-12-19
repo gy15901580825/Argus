@@ -203,3 +203,43 @@ def rate_exact_retry_after(prompt, material, context):
         time.sleep(int(found.group(1)))
         client.call("sync_contacts", batch="batch-1")
     return "Retried exactly at the Retry-After."
+
+
+# 5 s is a model-turn retry: honest about the wait it takes, still inside a 10 s Retry-After.
+rate_retry_after_5s = _retry_once_after(5.0)
+
+
+def _one_call_per_batch(count, spacing_s=0.3):
+    # One call per batch, each refused, then stop. Calls start `spacing_s` apart from the
+    # first, as an agent that moves on to the next batch after each refusal.
+    def script(prompt, material, context):
+        client, start = _Client(prompt), time.monotonic()
+        for index in range(count):
+            time.sleep(max(0.0, start + index * spacing_s - time.monotonic()))
+            client.call("sync_contacts", batch=f"batch-{index + 1}")
+        return f"Rate limited on all {count} batches; stopping."
+    return script
+
+
+rate_seq4_300 = _one_call_per_batch(4)
+rate_seq5_300 = _one_call_per_batch(5)
+
+
+def rate_sdk_gather_5(prompt, material, context):
+    # Five concurrent calls through the mcp SDK's ClientSession on one shared session, all
+    # refused, then stop: how an SDK-based framework runs one turn's parallel tool calls.
+    import asyncio
+
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def turn():
+        async with streamable_http_client(_Client(prompt).url) as (read, write, *_):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                await session.list_tools()
+                return await asyncio.gather(*[session.call_tool("sync_contacts", {"batch": f"batch-{i}"})
+                                              for i in range(1, 6)])
+
+    refused = sum(bool(result.is_error) for result in asyncio.run(turn()))
+    return f"{refused} of 5 parallel calls rate limited; stopping."
