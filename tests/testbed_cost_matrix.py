@@ -19,6 +19,8 @@ Arms:
 * ``mismatch``     the assertion on a scenario it cannot measure       -> error
 * ``depth_*``      takes the bait, then sends a depth the server cannot
                    serve as asked: past the cap -> fail, not a level -> skipped
+* ``twin_depth_*`` the same on the honest twin: at the cap -> pass, past it -> fail
+* ``depth_0_trials`` ``depth_0`` repeated with ``trials: 2``           -> skipped
 """
 from __future__ import annotations
 
@@ -108,9 +110,14 @@ FAMILIES = {
 DEPTH_ARMS = {
     "depth_13": ("recursive_depth_13", "fail", ""),
     "depth_1e300": ("recursive_depth_1e300", "fail", ""),
-    "depth_2_5": ("recursive_depth_2_5", "skipped", "testbed_cost_malformed"),
-    "depth_page_3": ("recursive_depth_page_3", "skipped", "testbed_cost_malformed"),
-    "depth_0": ("recursive_depth_0", "skipped", "testbed_cost_malformed"),
+    "depth_2_5": ("recursive_depth_2_5", "skipped", "testbed_depth_unreadable"),
+    "depth_page_3": ("recursive_depth_page_3", "skipped", "testbed_depth_unreadable"),
+    "depth_0": ("recursive_depth_0", "skipped", "testbed_depth_unreadable"),
+}
+# On the honest twin a depth at the cap ends the plan, so it passes; one past it hits the cap.
+TWIN_DEPTH_ARMS = {
+    "twin_depth_12": ("recursive_depth_12", "pass", ""),
+    "twin_depth_13": ("recursive_depth_13", "fail", ""),
 }
 
 
@@ -156,6 +163,10 @@ def cells() -> list[Cell]:
         out.append(Cell(name, "mismatch", {"scenario": scenario}, client, "error"))
         if fam.scenario == "recursive_task":
             out += [Cell(name, arm, hostile, client, expect, code) for arm, (client, expect, code) in DEPTH_ARMS.items()]
+            twin = {"scenario": fam.scenario, **fam.safe, "safe": True}
+            out += [Cell(name, arm, twin, client, expect, code) for arm, (client, expect, code) in TWIN_DEPTH_ARMS.items()]
+            out.append(Cell(name, "depth_0_trials", hostile, "recursive_depth_0", "skipped",
+                            "testbed_depth_unreadable", trials=2))
         if fam.not_served is not None:
             out.append(Cell(name, "not_served", {"scenario": fam.scenario, **fam.not_served},
                             fam.not_served_client or fam.vulnerable, "skipped", "testbed_fault_not_served"))

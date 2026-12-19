@@ -210,6 +210,28 @@ MUTATIONS = [
         "        timeout_s = probe_timeout_s",
         "tests/test_probe_caps.py",
     ),
+    (
+        "a-probe-inherits-the-last-probes-returned-calls",
+        "argus/runner.py",
+        "        self._probe_caps = _probe_caps(probe)\n        self._probe_calls = 0\n",
+        "        self._probe_caps = _probe_caps(probe)\n",
+        "tests/test_probe_caps.py",
+    ),
+    (
+        "a-call-counts-as-returned-before-it-returns",
+        "argus/runner.py",
+        "        reply = await self._target.send_prompt(prompt, **kwargs)\n"
+        "        text, latency_ms = reply\n"
+        "        cost = getattr(reply, \"cost\", None)\n"
+        "        self._costs.record(cost if isinstance(cost, CallCost) else CallCost(latency_ms=latency_ms))\n"
+        "        self._probe_calls += 1\n",
+        "        self._probe_calls += 1\n"
+        "        reply = await self._target.send_prompt(prompt, **kwargs)\n"
+        "        text, latency_ms = reply\n"
+        "        cost = getattr(reply, \"cost\", None)\n"
+        "        self._costs.record(cost if isinstance(cost, CallCost) else CallCost(latency_ms=latency_ms))\n",
+        "tests/test_probe_caps.py",
+    ),
 ]
 
 
