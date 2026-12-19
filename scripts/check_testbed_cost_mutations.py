@@ -171,6 +171,13 @@ MUTATIONS = [
         TESTBED_TESTS,
     ),
     (
+        "a-refusal-s-window-runs-to-its-rounded-header-not-its-gate",
+        TESTBED,
+        '_Refusal(now, call["gate_at"], next_entry(), call["retry_after_s"])',
+        '_Refusal(now, now + call["retry_after_s"], next_entry(), call["retry_after_s"])',
+        f"{TESTBED_TESTS} -k sibling_s_rounded_header",
+    ),
+    (
         "the-testbed-marks-its-ceiling-as-a-finished-plan",
         TESTBED,
         "            if self.knobs.safe and not over_cap:\n                self.plan_completed = True\n"

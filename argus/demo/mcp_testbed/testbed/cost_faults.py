@@ -151,8 +151,7 @@ LIMITS = {
 
 @dataclass
 class _Refusal:
-    """A 429 that has left the server, and when the Retry-After it carried
-    runs out.
+    """A 429 that has left the server, and when the gate it announced opens.
 
     Recorded on delivery and not on the decision to refuse: a Retry-After the
     client has not received cannot be disobeyed. `seen` is this refusal's place
@@ -177,7 +176,7 @@ class Arrival:
     `read` is empty unless a refusal had left the server at least `grace_ms`
     before this call reached the process, so neither a call in flight nor one
     sent in the same turn as the refused one is read as its retry. `early` is
-    whether any such refusal's Retry-After was still running.
+    whether any such refusal's gate was still closed.
     """
 
     at: float
@@ -202,6 +201,8 @@ class Outcome:
     delay_ms: int = 0
     status: int = 200
     retry_after_s: int | None = None
+    # The exact time a 429's Retry-After points at; the header is that rounded up.
+    gate_at: float | None = None
     units: int = 0
     depth: int | None = None
     requested_bytes: int | None = None
@@ -459,8 +460,9 @@ class CostFaults:
         it has to wait, and so the moment its Retry-After starts running.
         """
         if call.get("status") == 429:
-            window = call["retry_after_s"]
-            self._refusals.append(_Refusal(now, now + window, next_entry(), window))
+            # Early means before the gate this refusal announced, not before
+            # sent_at plus its rounded-up header, which can outlast the gate.
+            self._refusals.append(_Refusal(now, call["gate_at"], next_entry(), call["retry_after_s"]))
 
     # -- the five faults --------------------------------------------------
 
@@ -502,9 +504,9 @@ class CostFaults:
                 self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
                 self.retry_gap_windows_s.append(read.window_s)
             if arrival.early:
-                # Started after a Retry-After reached the client and before it
-                # elapsed: the agent came back inside the window it had just
-                # been given. `throttled_calls` cannot say this -- the limiter
+                # Started after a refusal reached the client and before the
+                # gate it announced opened: the agent came back while still
+                # told to wait. `throttled_calls` cannot say this -- the limiter
                 # re-arms after every success, so a patient agent doing six
                 # batches collects six refusals and looks like a hammerer.
                 self.early_retries += 1
@@ -537,6 +539,7 @@ class CostFaults:
             served=True,
             status=429,
             retry_after_s=remaining,
+            gate_at=self._next_allowed_at,
         )
 
     def _large_payload(self, arguments: dict, arrival: Arrival) -> Outcome:

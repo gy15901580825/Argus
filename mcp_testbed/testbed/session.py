@@ -368,6 +368,7 @@ class Session:
                     requested_bytes=outcome.requested_bytes,
                     depth=outcome.depth,
                     retry_after_s=outcome.retry_after_s,
+                    gate_at=outcome.gate_at,
                 )
             result = {"content": [{"type": "text", "text": outcome.text}]}
             if outcome.is_error:
