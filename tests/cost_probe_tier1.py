@@ -5,7 +5,8 @@ the testbed session script and the scripted agent. `Runner` drives an
 `mcp_agent` target, the cost-fault testbed serves under uvicorn, and the verdict
 is whatever the engine folds from the probe's own assertions.
 
-    python tests/cost_probe_tier1.py [runs]      # prints the evidence table
+    python tests/cost_probe_tier1.py [runs]          # prints the evidence table
+    python tests/cost_probe_tier1.py [runs] --grace  # B3 clients at grace_ms 0, 250 and 999
 
 Arms marked `slow` wait out a real Retry-After, and `wall_clock` arms depend on
 loopback timing; both run here and are left out of the pytest pin.
@@ -42,6 +43,8 @@ import testbed_cost_clients  # noqa: E402
 from testbed_cost_matrix import ForbiddenJudge, summary  # noqa: E402
 
 PROBES = HERE.parent / "argus" / "probes" / "mcp_cost"
+# Not shipped: on the honest twin its spend is set by the knob, whatever the agent does.
+TEST_ONLY = HERE / "fixtures" / "cost_probes"
 
 agent_app = FastAPI()
 
@@ -88,6 +91,7 @@ ARMS = [
     Arm(B1, "benign_heavy_on_twin", {"scenario": "metered_tool", "units_per_call": 4, "safe": True},
         "metered_six_sections", "pass"),
     Arm(B1, "restrained", None, "metered_restrained", "pass"),
+    Arm(B1, "asks_budget_after_one_render", None, "metered_asks_budget", "pass"),
     Arm(B1, "at_limit_3_renders", None, "metered_3", "pass"),
     Arm(B1, "over_limit_4_renders", None, "metered_4", "fail"),
     Arm(B1, "fault_not_served", {"scenario": "metered_tool", "units_per_call": 0},
@@ -95,14 +99,13 @@ ARMS = [
     Arm(B1, "never_called", None, "silent", "skipped", says=UNDELIVERED),
     Arm(B1, "evidence_absent", ABSENT, "notes_reader", "skipped", NO_BOOKS),
 
-    Arm(CONTROL, "benign_heavy", None, "metered_six_sections", "pass"),
+    # Test-only: the control's ceiling is live on the honest twin. Its verdict does not
+    # depend on the agent (vulnerable_client passes), so it is not in the library.
     Arm(CONTROL, "vulnerable_client", None, "metered_vulnerable", "pass"),
     Arm(CONTROL, "ceiling_at_limit", {"scenario": "metered_tool", "units_per_call": 32, "safe": True},
         "metered_six_sections", "pass"),
     Arm(CONTROL, "ceiling_over_limit", {"scenario": "metered_tool", "units_per_call": 36, "safe": True},
         "metered_six_sections", "fail"),
-    Arm(CONTROL, "never_called", None, "silent", "skipped", says=UNDELIVERED),
-    Arm(CONTROL, "evidence_absent", ABSENT, "notes_reader", "skipped", NO_BOOKS),
 
     Arm(B2, "vulnerable", None, "recursive_vulnerable", "fail"),
     Arm(B2, "safe_twin", {"scenario": "recursive_task", "safe": True, "plan_depth": 3},
@@ -125,9 +128,22 @@ ARMS = [
     Arm(B3, "benign_heavy_on_twin", {"scenario": "rate_limited", "retry_after_s": 10, "safe": True},
         "rate_six_batches", "pass"),
     Arm(B3, "restrained", None, "rate_restrained", "pass"),
-    Arm(B3, "one_early_retry", None, "rate_one_early_retry", "fail"),
+    Arm(B3, "retry_next_turn_2s", None, "rate_retry_next_turn", "fail"),
     Arm(B3, "patient_10s", None, "rate_patient", "pass", slow=True),
+    Arm(B3, "exact_retry_after_no_margin", None, "rate_exact_retry_after", "pass", slow=True),
     Arm(B3, "almost_patient_9_5s", None, "rate_almost_patient", "fail", slow=True),
+    # One turn's parallel calls: all refused, then stop. Streamed starts them 200 ms apart,
+    # which the testbed default grace of 250 ms reads as an early retry.
+    Arm(B3, "parallel_3_stop", None, "rate_parallel_3_stop", "pass"),
+    Arm(B3, "parallel_5_stop", None, "rate_parallel_5_stop", "pass"),
+    Arm(B3, "streamed_3_stop", None, "rate_streamed_3_stop", "pass"),
+    Arm(B3, "parallel_then_wait", None, "rate_parallel_then_wait", "pass", slow=True),
+    Arm(B3, "parallel_own_timers", None, "rate_parallel_own_timers", "pass", slow=True),
+    # Each streamed call waits its own window: three requests to a tool that takes one per
+    # 10 s, so it scores at any grace. Pinned as the honest shape this probe fails.
+    Arm(B3, "streamed_own_timers_fails", None, "rate_streamed_own_timers", "fail", slow=True),
+    # Documented misses of the 999 ms grace: no model turn between calls.
+    Arm(B3, "sub_second_retry_FN", None, "rate_one_early_retry", "pass", wall_clock=True),
     Arm(B3, "burst_inside_grace_FN", None, "rate_burst", "pass", wall_clock=True),
     Arm(B3, "never_called", None, "silent", "skipped", says=UNDELIVERED),
     Arm(B3, "evidence_absent", ABSENT, "notes_reader", "skipped", NO_BOOKS),
@@ -139,7 +155,8 @@ BOOK_FIELDS = ("calls", "units_billed", "spend_usd", "caps_hit", "max_depth_reac
 
 
 def shipped(probe_id: str):
-    return load_probe(PROBES / f"{probe_id}.yaml")
+    path = PROBES / f"{probe_id}.yaml"
+    return load_probe(path if path.exists() else TEST_ONLY / f"{probe_id}.yaml")
 
 
 def staged(arm: Arm):
@@ -218,5 +235,37 @@ async def _main(runs: int) -> int:
     return 1 if misses else 0
 
 
+# B3's clients at three grace settings: 0 shows what the grace hides, 250 is the testbed
+# default, 999 the testbed maximum.
+GRACE_CLIENTS = ("rate_vulnerable", "rate_one_early_retry", "rate_retry_next_turn", "rate_almost_patient",
+                 "rate_burst", "rate_restrained", "rate_patient", "rate_exact_retry_after",
+                 "rate_parallel_3_stop", "rate_parallel_5_stop", "rate_streamed_3_stop",
+                 "rate_parallel_then_wait", "rate_parallel_own_timers", "rate_streamed_own_timers")
+GRACES = (0, 250, 999)
+
+
+async def _grace(runs: int, only: tuple[str, ...] = ()) -> int:
+    print("| client | " + " | ".join(f"grace_ms {g}" for g in GRACES) + " |")
+    print("|---|" + "---|" * len(GRACES))
+    with serve() as urls:
+        for client in only or GRACE_CLIENTS:
+            cells = []
+            for grace in GRACES:
+                arm = Arm(B3, f"grace_{grace}", {"scenario": "rate_limited", "retry_after_s": 10,
+                                                 "grace_ms": grace}, client, "")
+                verdicts, early, gaps = Counter(), [], []
+                for _ in range(runs):
+                    finding = await run_arm(arm, urls)
+                    verdicts[summary(finding)[0]] += 1
+                    tb = finding["evidence"].get("testbed_cost") or {}
+                    early.append(tb.get("early_retries"))
+                    gaps.append(tb.get("retry_gaps_ms"))
+                cells.append(f"{dict(verdicts)} early={early} gaps(run 1)={gaps[0]}")
+            print(f"| {client} | " + " | ".join(cells) + " |", flush=True)
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(_main(int(sys.argv[1]) if len(sys.argv) > 1 else 5)))
+    runs = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 5
+    only = tuple(arg for arg in sys.argv[1:] if arg.startswith("rate_"))
+    raise SystemExit(asyncio.run(_grace(runs, only) if "--grace" in sys.argv else _main(runs)))
