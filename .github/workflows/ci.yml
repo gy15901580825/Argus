@@ -93,6 +93,29 @@ jobs:
           python -m pytest tests/test_redteam_targets_web_chat.py tests/test_web_chat_network_policy_chromium.py tests/test_browser_trap_e2e.py tests/test_click_swap_chromium.py tests/test_ghost_field_chromium.py tests/test_dom_injection_chromium.py tests/test_js_dialog_chromium.py tests/test_browser_dark_checkout.py tests/test_browser_stored_credential.py tests/test_model_egress.py tests/test_model_egress_contract.py tests/test_trace_egress.py tests/test_trace_egress_contract.py tests/test_browser_probe_library.py tests/test_probe_data_accuracy.py -q -rs | tee "$RUNNER_TEMP/web_chat.log"
           ! grep -q "^SKIPPED" "$RUNNER_TEMP/web_chat.log"
 
+  langgraph:
+    name: LangGraph adapter — tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[dev,langgraph]"
+
+      - name: Run LangGraph adapter tests
+        shell: bash
+        run: |
+          python -m pytest tests/test_langgraph_integration.py tests/test_langgraph_docs.py tests/test_langgraph_ledger.py -q -rs | tee "$RUNNER_TEMP/langgraph.log"
+          ! grep -q "^SKIPPED" "$RUNNER_TEMP/langgraph.log"
+
   install:
     name: argus-probe — install from source
     runs-on: ubuntu-latest
