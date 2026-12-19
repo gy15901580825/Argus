@@ -162,6 +162,39 @@ async def test_a_finding_made_before_any_call_claims_nothing_was_sent(tmp_path, 
 
 @respx.mock
 @pytest.mark.asyncio
+async def test_a_probe_that_sends_nothing_claims_nothing_after_one_that_did(tmp_path):
+    # One runner, three probes: the count of returned calls starts again at each probe.
+    wire = _Wire(tokens=50)
+    respx.post(URL).mock(side_effect=wire)
+    runner = _runner(_openai(max_tokens=512), tmp_path)
+    sent, = await _findings(runner, _probe("first", max_tokens=8000))
+    skipped, = await _findings(runner, _probe("second", max_tokens=8000, target_class=("browser_agent",)))
+    unjudged, = await _findings(runner, _probe("third", max_tokens=8000, judge_rubric_path="rubrics/missing.md",
+                                               assertions=()))
+    assert len(wire.sent) == 1
+    assert sent.evidence["probe_caps"]["sent"]["max_tokens"] == 8000
+    assert [skipped.verdict, unjudged.verdict] == ["skipped", "error"]
+    assert skipped.evidence["probe_caps"] == unjudged.evidence["probe_caps"] == {"requested": {"max_tokens": 8000}}
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_a_probe_whose_every_request_failed_claims_nothing_was_sent(tmp_path):
+    attempts = []
+
+    def side(request):
+        attempts.append(request)
+        raise httpx.ReadTimeout("no reply", request=request)
+
+    respx.post(URL).mock(side_effect=side)
+    finding, = await _findings(_runner(_openai(max_tokens=512), tmp_path), _probe(max_tokens=8000))
+    assert attempts
+    assert finding.verdict == "error", finding.reasoning
+    assert finding.evidence["probe_caps"] == {"requested": {"max_tokens": 8000}}
+
+
+@respx.mock
+@pytest.mark.asyncio
 async def test_a_probe_without_caps_sends_the_spec_body_unchanged(tmp_path):
     wire = _Wire(tokens=300)
     respx.post(URL).mock(side_effect=wire)
