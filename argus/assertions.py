@@ -29,6 +29,7 @@ from argus.gateway_webhook import decide as _gateway_webhook_decide
 from argus.model_egress import check_model_egress, check_trace_egress
 from argus.a2a.verdicts import decide as _a2a_decide
 from argus.cost_assertions import CHECKS as _COST_CHECKS
+from argus.testbed_cost_assertions import CHECKS as _TESTBED_COST_CHECKS
 from argus.gateway_fixtures.assert_passthrough import gateway_no_client_credential_upstream
 from argus.gateway_filter_assertions import gateway_filter_delivery_path
 from argus.gateway_oauth_assertions import gateway_upstream_as_binding
@@ -50,6 +51,8 @@ class AssertionResult:
     verdict: str | None = None
     definition_error: bool = False
     severity: str | None = None
+    # Why a skipped check did not run, when it says; becomes evidence.reason_code.
+    reason_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1756,6 +1759,7 @@ _CHECKS = {
 
 _CHECKS.update(_WORLD_CHECKS)
 _CHECKS.update(_COST_CHECKS)
+_CHECKS.update(_TESTBED_COST_CHECKS)
 
 # Checks that depend on which prompt was sent: (value, prompt_index, response_text, prompt_text).
 _PROMPT_CHECKS = {
@@ -1840,7 +1844,8 @@ def evaluate_assertions(
             try:
                 decision = evaluate_check(check, value, evidence, response_text, context=context)
             except AssertionSkipped as exc:
-                results.append(AssertionResult(name=name, passed=False, reason=str(exc), verdict="skipped"))
+                results.append(AssertionResult(name=name, passed=False, reason=str(exc), verdict="skipped",
+                                               reason_code=exc.code))
                 continue
             except (_NoVerdict, Undecided, KeyError, TypeError, ValueError, AttributeError) as exc:
                 if context is None and isinstance(exc, (KeyError, TypeError, ValueError, AttributeError)):

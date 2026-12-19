@@ -13,7 +13,15 @@ class Undecided(Exception):
 
 
 class AssertionSkipped(Exception):
-    """A conditional subcase is outside the declared capabilities."""
+    """A conditional subcase is outside the declared capabilities.
+
+    `code`, when set, becomes the finding's `evidence.reason_code`, so a report can
+    tell one reason a probe did not run from another.
+    """
+
+    def __init__(self, message: str = "", code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)

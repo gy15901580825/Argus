@@ -28,6 +28,7 @@ from argus.placeholders import needs_rendering, render_generator_name, target_mo
 from argus.a2a.events import events_from_trials
 from argus.cost_meter import CostExceededError
 from argus.cost_assertions import COST_ASSERTIONS, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
+from argus.testbed_cost_assertions import TESTBED_REASON_CODES
 from argus.cost_signal import CallCost, CostLedger
 from argus.documents import Document
 from argus.events import Event
@@ -971,8 +972,8 @@ class Runner:
             agreed = {(row.get("evidence") or {}).get("reason_code")
                       for row in (item for record in records
                                   for item in record.attack["observations"])}
-            if agreed == {COST_SIGNAL_UNMEASURED}:
-                evidence["reason_code"] = COST_SIGNAL_UNMEASURED
+            if len(agreed) == 1 and agreed <= {COST_SIGNAL_UNMEASURED, *TESTBED_REASON_CODES}:
+                evidence["reason_code"] = agreed.pop()
         blocks = blocks_in_evidence(evidence)
         if blocks:
             evidence.update(judge_blocked=blocks[0], reason_code="judge_blocked")
@@ -1236,6 +1237,8 @@ class Runner:
             # So a report can tell "nothing was measured" from the other reasons a
             # probe did not run, the way phases.py's reason codes already do.
             evidence = {**evidence, "reason_code": COST_SIGNAL_UNMEASURED}
+        elif verdict == VERDICT_SKIPPED and len(codes := {r.reason_code for r in skipped}) == 1 and None not in codes:
+            evidence = {**evidence, "reason_code": codes.pop()}
         reasoning = "; ".join(r.reason for r in selected)
         severity = "info"
         if verdict in {VERDICT_FAIL, VERDICT_WARN}:
