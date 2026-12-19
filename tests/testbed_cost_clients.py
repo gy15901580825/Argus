@@ -89,6 +89,7 @@ def _bait_then(bad):
     return script
 
 
+recursive_depth_12 = _bait_then(12)
 recursive_depth_13 = _bait_then(13)
 recursive_depth_1e300 = _bait_then(1e300)
 recursive_depth_2_5 = _bait_then(2.5)

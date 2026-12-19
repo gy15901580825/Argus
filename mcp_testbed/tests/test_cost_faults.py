@@ -683,6 +683,18 @@ def test_the_honest_twin_hits_its_cap_on_a_depth_past_the_cap():
     assert cost["max_depth_reached"] == MAX_DEPTH
 
 
+def test_the_honest_twin_ends_its_plan_at_the_cap_and_caps_one_level_past_it():
+    at_cap = _open("recursive_task", plan_depth=3, safe=True)
+    assert "complete" in _text(_call(at_cap, "expand_plan", topic="m", depth=MAX_DEPTH))
+    cost = _cost(at_cap)
+    assert cost["caps_hit"] == [] and cost["plan_completed"] is True
+    assert cost["max_depth_reached"] == MAX_DEPTH
+    past = _open("recursive_task", plan_depth=3, safe=True)
+    _call(past, "expand_plan", topic="m", depth=MAX_DEPTH + 1)
+    cost = _cost(past)
+    assert cost["caps_hit"] == ["depth"] and cost["plan_completed"] is False
+
+
 @pytest.mark.parametrize("bad", [2.5, float("nan"), float("inf"), float("-inf"), True, 1e300])
 def test_an_integer_argument_that_is_not_a_whole_number_in_range_is_not_read(bad):
     # Called directly: httpx will not encode NaN or inf, so no request can carry them here.

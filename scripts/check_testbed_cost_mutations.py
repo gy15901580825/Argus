@@ -208,6 +208,20 @@ MUTATIONS = [
         TESTBED_TESTS,
     ),
     (
+        "the-honest-twin-caps-a-depth-at-the-cap",
+        TESTBED,
+        "        over_cap = depth > MAX_DEPTH",
+        "        over_cap = depth >= MAX_DEPTH",
+        TESTBED_TESTS,
+    ),
+    (
+        "the-bundled-honest-twin-caps-a-depth-at-the-cap",
+        "argus/demo/mcp_testbed/testbed/cost_faults.py",
+        "        over_cap = depth > MAX_DEPTH",
+        "        over_cap = depth >= MAX_DEPTH",
+        f"{E2E} -k twin_depth",
+    ),
+    (
         "an-unreadable-depth-still-passes",
         MODULE,
         "    if invalid:\n        raise _malformed(",
