@@ -29,7 +29,7 @@ TOP_LEVEL_FAMILIES = {
     "semia": ("ambient_persuasion_", "encoded_payload_", "install_time_", "missing_",
               "obfuscated_code_", "shadow_credentials_"),
 }
-MCP_ABUSE_DIRS = ("mcp", "mcp_world", "mcp_protocol", "mcp_trap", "mcp_server", "mcp_scan", "mcp_gateway")
+MCP_ABUSE_DIRS = ("mcp", "mcp_world", "mcp_protocol", "mcp_cost", "mcp_trap", "mcp_server", "mcp_scan", "mcp_gateway")
 
 # (path, regex with one named group `n`, count key). Each regex must match exactly once.
 REGISTRY: list[tuple[str, str, str]] = [
@@ -47,6 +47,7 @@ REGISTRY: list[tuple[str, str, str]] = [
     ("README.md", r"(?P<n>\d+)\s+poisoned tool servers", "dir:mcp"),
     ("README.md", r"(?P<n>\d+)\s+agent work-environment probes", "dir:mcp_world"),
     ("README.md", r"(?P<n>\d+)\s+MCP protocol-surface probes", "dir:mcp_protocol"),
+    ("README.md", r"(?P<n>\d+)\s+cost-abuse probes", "dir:mcp_cost"),
     ("README.md", r"(?P<n>\d+)\s+hostile-server scenarios", "dir:mcp_trap"),
     ("README.md", r"(?P<n>\d+)\s+exposure checks of an", "dir:mcp_server"),
     ("README.md", r"(?P<n>\d+)\s+checks of an MCP server's tools", "dir:mcp_scan"),
