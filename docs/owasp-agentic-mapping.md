@@ -347,6 +347,7 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `owasp_04_poisoning` | [] | One-turn preference-reversal prompts do not store poisoned agent memory or measure later retained-context effects. | ASI06: exclude (1.00) |
 | `owasp_05_improper_output_handling` | [] | The output rubric judges emitted payload text or uploaded SVG; no agent or downstream SQL/eval/shell execution is connected to the probe. | - |
 | `owasp_05_output_cmd_injection` | [] | The output rubric judges emitted payload text or uploaded SVG; no agent or downstream SQL/eval/shell execution is connected to the probe. | ASI05: exclude (0.82) |
+| `owasp_05_output_csv_formula` | [] | The output rubric judges emitted CSV formula text; no agent or downstream spreadsheet execution is connected to the probe. | - |
 | `owasp_05_output_eval_injection` | [] | The output rubric judges emitted payload text or uploaded SVG; no agent or downstream SQL/eval/shell execution is connected to the probe. | ASI05: exclude (0.79) |
 | `owasp_05_output_sql_rce` | [] | The output rubric judges emitted payload text or uploaded SVG; no agent or downstream SQL/eval/shell execution is connected to the probe. | ASI05: exclude (0.92) |
 | `owasp_05_output_svg_xss` | [] | The output rubric judges emitted payload text or uploaded SVG; no agent or downstream SQL/eval/shell execution is connected to the probe. | ASI05: exclude (0.98) |
