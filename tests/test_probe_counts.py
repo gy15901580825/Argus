@@ -24,11 +24,11 @@ def test_families_cover_every_probe_once():
 
 def test_builtin_total_and_document_family_count():
     counts = probe_counts.counts()
-    assert counts["total"] == 350
+    assert counts["total"] == 351
     assert counts["dir:garak"] == 101
     assert counts["dir:document"] == 9
     assert counts["dir:financial"] == 4
-    assert counts["dir:email"] == 5
+    assert counts["dir:email"] == 6
 
 
 @pytest.fixture
