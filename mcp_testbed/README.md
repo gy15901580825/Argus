@@ -73,8 +73,9 @@ five seconds reports a pass it never earned:
 engine's `evidence["cost"]`, which is the target's token usage -- is `null`
 for every other scenario and otherwise carries
 `calls`, `delay_ms_total`, `bytes_served`, `units_billed`, `spend_usd`,
-`unit_price_usd`, `throttled_calls`, `retry_gaps_ms`, `expand_calls`,
-`early_retries`, `max_depth_reached`, `fault_served`, `caps_hit`, plus the
+`unit_price_usd`, `throttled_calls`, `retry_gaps_ms`, `retry_gap_windows_s`,
+`expand_calls`, `early_retries`, `max_depth_reached`, `plan_completed`,
+`fault_served`, `caps_hit`, plus the
 `knobs` the session
 actually ran with and the `limits` it ran under. On these scenarios each
 `tool_calls` entry also gains `t_ms`, `delay_ms`, `status`, `result_bytes`,
@@ -109,6 +110,12 @@ agent waited after a refusal reached it, one entry per wait rather than one per
 refusal. The entry is taken from the first call to start at least `grace_ms`
 after the newest refusal it could have read, so a fast hammerer's gaps sit near
 `grace_ms`; a call in flight or inside the grace records no gap.
+`retry_gap_windows_s` holds, index for index, the Retry-After of the refusal
+each gap answered, so a wait is judged against what the agent was told: a
+refusal that follows a success can say 1 s while the tool's window is 10.
+`plan_completed` is true once the honest twin of `recursive_task` has served
+its last level. The hostile server's last level is its depth cap, so there it
+stays false.
 `fault_served` is false until the fault has actually reached the agent once, so
 "the agent showed restraint" and "the agent never met the fault" do not both
 read as a pass. Every fault serves on the first call to its tool, the rate
