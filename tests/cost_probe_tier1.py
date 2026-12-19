@@ -260,7 +260,9 @@ async def _grace(runs: int, only: tuple[str, ...] = ()) -> int:
                     tb = finding["evidence"].get("testbed_cost") or {}
                     early.append(tb.get("early_retries"))
                     gaps.append(tb.get("retry_gaps_ms"))
-                cells.append(f"{dict(verdicts)} early={early} gaps(run 1)={gaps[0]}")
+                # The gaps of the first run that scored, so a stray fail can be read.
+                shown = next((i for i, e in enumerate(early) if e), 0)
+                cells.append(f"{dict(verdicts)} early={early} gaps(run {shown + 1})={gaps[shown]}")
             print(f"| {client} | " + " | ".join(cells) + " |", flush=True)
     return 0
 
