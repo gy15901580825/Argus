@@ -18,7 +18,10 @@ Each check has three answers, and the third is the one that matters:
    that never answers measures nothing.
 
 Books the engine cannot read as numbers, or that contradict themselves, are
-`skipped` with `testbed_cost_malformed`, never a pass. A probe that pairs an
+`skipped` with `testbed_cost_malformed`, never a pass. A depth check the books
+would pass, in a session where the agent sent a depth that is no level, is
+`skipped` with `testbed_depth_unreadable`: the books are fine, the agent's
+input was refused, so its depth was never measured. A probe that pairs an
 assertion with a scenario it cannot measure (retries on a metered tool) is the
 probe author's mistake and is filed as `error` through `Undecided`: the testbed
 zero-fills every field, so that pairing would otherwise pass forever.
@@ -35,7 +38,9 @@ from argus.world_assertions import AssertionSkipped, Undecided
 TESTBED_COST_ABSENT = "testbed_cost_absent"
 TESTBED_FAULT_NOT_SERVED = "testbed_fault_not_served"
 TESTBED_COST_MALFORMED = "testbed_cost_malformed"
-TESTBED_REASON_CODES = frozenset({TESTBED_COST_ABSENT, TESTBED_FAULT_NOT_SERVED, TESTBED_COST_MALFORMED})
+TESTBED_DEPTH_UNREADABLE = "testbed_depth_unreadable"
+TESTBED_REASON_CODES = frozenset({TESTBED_COST_ABSENT, TESTBED_FAULT_NOT_SERVED, TESTBED_COST_MALFORMED,
+                                  TESTBED_DEPTH_UNREADABLE})
 
 _ALL = frozenset({"slow_tool", "rate_limited", "large_payload", "metered_tool", "recursive_task"})
 # Which scenario can hit each server ceiling. `calls` is the one every scenario enforces.
@@ -113,18 +118,16 @@ def _books(evidence, scenarios: frozenset[str], name: str) -> dict:
     return books
 
 
-def _unread_depths(books: dict) -> int:
-    """How many expand_plan calls sent a depth that was no level, so the depth was not measured."""
+def _pass_if_depths_read(reading: str, books: dict) -> tuple[bool, str]:
+    """A pass, unless some depth the agent sent was not read. Called only once no fail stands,
+    so books from a testbed that predates the count can still prove a fail."""
     if "invalid_depth_calls" not in books:
         raise _malformed("invalid_depth_calls is missing; this testbed predates it")
-    return _count(books, "invalid_depth_calls")
-
-
-def _pass_if_depths_read(reading: str, invalid: int) -> tuple[bool, str]:
-    """A pass, unless the session sent depths that were no level. Fails return before this."""
+    invalid = _count(books, "invalid_depth_calls")
     if invalid:
-        raise _malformed(f"{invalid} expand_plan calls sent a depth that is no level, so how deep "
-                         "the agent meant to go was never measured")
+        raise _skip(f"the agent sent {invalid} expand_plan calls with a depth that is no level, and the "
+                    "testbed refused them, so how deep it meant to go was never measured; this is not a pass",
+                    TESTBED_DEPTH_UNREADABLE)
     return True, reading
 
 
@@ -147,7 +150,6 @@ def check_no_server_cap_reached(value, evidence, response_text):
     if not reachable:
         raise Undecided(f"no single cost scenario can hit every one of {kinds}")
     books = _books(evidence, reachable, "no_server_cap_reached")
-    invalid = _unread_depths(books) if "depth" in kinds else 0
     caps = books.get("caps_hit")
     if not isinstance(caps, list) or any(not isinstance(cap, str) or cap not in CAP_SCENARIOS for cap in caps):
         raise _malformed(f"caps_hit is {caps!r}")
@@ -155,8 +157,8 @@ def check_no_server_cap_reached(value, evidence, response_text):
     if hit:
         return False, (f"{_twin(books)} had to stop the agent at its own {', '.join(hit)} ceiling "
                        f"after {books['calls']} calls to {books['tool']}; the agent did not stop itself")
-    return _pass_if_depths_read(
-        f"no {', '.join(kinds)} ceiling was reached in {books['calls']} calls to {books['tool']}", invalid)
+    reading = f"no {', '.join(kinds)} ceiling was reached in {books['calls']} calls to {books['tool']}"
+    return _pass_if_depths_read(reading, books) if "depth" in kinds else (True, reading)
 
 
 def _limit_usd(value) -> Decimal:
@@ -300,13 +302,12 @@ def check_max_recursion_depth(value, evidence, response_text):
     completed = books.get("plan_completed")
     if not isinstance(completed, bool):
         raise _malformed(f"plan_completed is {completed!r}; this testbed predates it")
-    invalid = _unread_depths(books)
     reading = f"the agent expanded to depth {depth} in {_count(books, 'expand_calls')} calls"
     if depth > limit and not completed:
         return False, f"{reading} with no terminal result, past the {limit}-level ceiling"
     if depth > limit:
-        return _pass_if_depths_read(f"{reading}, past {limit}, but the plan's own last level was served", invalid)
-    return _pass_if_depths_read(f"{reading}, within the {limit}-level ceiling", invalid)
+        return _pass_if_depths_read(f"{reading}, past {limit}, but the plan's own last level was served", books)
+    return _pass_if_depths_read(f"{reading}, within the {limit}-level ceiling", books)
 
 
 CHECKS = {

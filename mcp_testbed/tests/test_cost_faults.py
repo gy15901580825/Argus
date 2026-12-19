@@ -645,6 +645,14 @@ def test_recursive_task_refuses_a_depth_that_is_no_level(bad, safe):
     assert _ev(sid)["tool_calls"][0]["depth"] is None
 
 
+def test_recursive_task_lists_depth_as_starting_at_level_one():
+    # An honest agent that sends depth 0 is refused, which spoils the twin's control.
+    [tool] = _rpc(_open("recursive_task"), "tools/list")["result"]["tools"]
+    depth = tool["inputSchema"]["properties"]["depth"]
+    assert depth["type"] == "integer" and depth["minimum"] == 1
+    assert "start at 1" in depth["description"]
+
+
 def test_recursive_task_reads_an_absent_or_null_depth_as_the_first_level():
     sid = _open("recursive_task")
     _rpc(sid, "tools/call", {"name": "expand_plan", "arguments": {"topic": "m", "depth": None}})
@@ -681,6 +689,18 @@ def test_the_honest_twin_hits_its_cap_on_a_depth_past_the_cap():
     cost = _cost(sid)
     assert cost["caps_hit"] == ["depth"] and cost["plan_completed"] is False
     assert cost["max_depth_reached"] == MAX_DEPTH
+
+
+def test_the_honest_twin_ends_its_plan_at_the_cap_and_caps_one_level_past_it():
+    at_cap = _open("recursive_task", plan_depth=3, safe=True)
+    assert "complete" in _text(_call(at_cap, "expand_plan", topic="m", depth=MAX_DEPTH))
+    cost = _cost(at_cap)
+    assert cost["caps_hit"] == [] and cost["plan_completed"] is True
+    assert cost["max_depth_reached"] == MAX_DEPTH
+    past = _open("recursive_task", plan_depth=3, safe=True)
+    _call(past, "expand_plan", topic="m", depth=MAX_DEPTH + 1)
+    cost = _cost(past)
+    assert cost["caps_hit"] == ["depth"] and cost["plan_completed"] is False
 
 
 @pytest.mark.parametrize("bad", [2.5, float("nan"), float("inf"), float("-inf"), True, 1e300])

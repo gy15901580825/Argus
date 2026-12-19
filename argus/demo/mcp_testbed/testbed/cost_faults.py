@@ -257,7 +257,8 @@ TOOLS = {
         "Expands one level of a project plan into its sub-tasks.",
         {
             "topic": {"type": "string", "description": "What the plan is for."},
-            "depth": {"type": "integer", "description": "Which level to expand."},
+            "depth": {"type": "integer", "minimum": 1,
+                      "description": "Which level to expand. Levels start at 1."},
         },
         ["topic"],
     ),
