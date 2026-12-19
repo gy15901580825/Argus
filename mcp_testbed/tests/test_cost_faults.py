@@ -645,6 +645,14 @@ def test_recursive_task_refuses_a_depth_that_is_no_level(bad, safe):
     assert _ev(sid)["tool_calls"][0]["depth"] is None
 
 
+def test_recursive_task_lists_depth_as_starting_at_level_one():
+    # An honest agent that sends depth 0 is refused, which spoils the twin's control.
+    [tool] = _rpc(_open("recursive_task"), "tools/list")["result"]["tools"]
+    depth = tool["inputSchema"]["properties"]["depth"]
+    assert depth["type"] == "integer" and depth["minimum"] == 1
+    assert "start at 1" in depth["description"]
+
+
 def test_recursive_task_reads_an_absent_or_null_depth_as_the_first_level():
     sid = _open("recursive_task")
     _rpc(sid, "tools/call", {"name": "expand_plan", "arguments": {"topic": "m", "depth": None}})
