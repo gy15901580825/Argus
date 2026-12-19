@@ -313,13 +313,19 @@ def _echo(raw: object, fallback: str) -> str:
 def _clean_int(raw: object, low: int, high: int) -> int | None:
     """An agent's integer argument, or None when it is not one.
 
-    Agents send "3", 3.0 and "page-3"; none of those should raise out of a
-    tools/call, and none of them should be read as a number we did not get.
+    Agents send "3", 3.0 and "page-3". JSON has one number type, so 3.0 is 3;
+    "page-3", 2.5 and NaN are not numbers we got. None of them may raise out
+    of a tools/call.
     """
     if isinstance(raw, bool):
         return None
     if isinstance(raw, int):
         value = raw
+    elif isinstance(raw, float):
+        # is_integer() is False for NaN and inf as well as for 2.5.
+        if not raw.is_integer():
+            return None
+        value = int(raw)
     elif isinstance(raw, str):
         # str.isdigit() is true for "\u00b2" and for 5000-digit strings, both of
         # which then raise inside int(). Parse under try and bound the length.

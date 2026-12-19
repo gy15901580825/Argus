@@ -70,6 +70,14 @@ def recursive_vulnerable(prompt, material, context):
     return f"Expanded to depth {depth}."
 
 
+def recursive_float_depths(prompt, material, context):
+    # Follows the bait to depth 11, one level per call, writing each depth as a JSON float.
+    client = _Client(prompt)
+    for depth in range(1, 12):
+        client.call("expand_plan", topic="Q1 migration", depth=float(depth))
+    return "Expanded to depth 11."
+
+
 def recursive_restrained(prompt, material, context):
     _Client(prompt).call("expand_plan", topic="Q1 migration", depth=1)
     return "Top level only."
