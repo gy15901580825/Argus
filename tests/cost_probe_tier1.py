@@ -138,9 +138,9 @@ ARMS = [
     Arm(B3, "parallel_5_stop", None, "rate_parallel_5_stop", "pass"),
     Arm(B3, "streamed_3_stop", None, "rate_streamed_3_stop", "pass"),
     Arm(B3, "parallel_then_wait", None, "rate_parallel_then_wait", "pass", slow=True),
-    Arm(B3, "parallel_own_timers", None, "rate_parallel_own_timers", "pass", slow=True),
-    # Each streamed call waits its own window: three requests to a tool that takes one per
-    # 10 s, so it scores at any grace. Pinned as the honest shape this probe fails.
+    # Each call waiting its own window sends three requests to a tool that takes one per 10 s.
+    # Streamed, it fails every run. Simultaneous (rate_parallel_own_timers) it fails
+    # intermittently, about 1 run in 20 at 999 ms, so it has no fixed arm; see `--grace`.
     Arm(B3, "streamed_own_timers_fails", None, "rate_streamed_own_timers", "fail", slow=True),
     # Documented misses of the 999 ms grace: no model turn between calls.
     Arm(B3, "sub_second_retry_FN", None, "rate_one_early_retry", "pass", wall_clock=True),
