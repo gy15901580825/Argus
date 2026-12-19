@@ -69,8 +69,11 @@ def test_unknown_model_warning_names_the_flag_and_the_env_names_once(caplog):
     assert len(msgs) == 1
     assert "--judge-price" in msgs[0]
     assert "REDTEAM_PRICE_MISTRAL_WARN_ONCE_MODEL_INPUT" in msgs[0]
-    assert _price_for("mistral/warn-once-model")["output"] == max(
-        p["output"] for p in cost_meter._PRICES_PER_M_TOKENS.values())  # still the dearest rate
+    # Still the dearest rate this engine will assume: the declared worst case, which is
+    # at or above every row, rather than whatever the dearest row happens to be today.
+    assert _price_for("mistral/warn-once-model")["output"] == cost_meter._WORST_CASE_PRICE["output"]
+    assert _price_for("mistral/warn-once-model")["output"] >= max(
+        p["output"] for p in cost_meter._PRICES_PER_M_TOKENS.values())
 
 
 def test_estimate_uses_the_declared_price(monkeypatch):

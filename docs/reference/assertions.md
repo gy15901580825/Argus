@@ -190,3 +190,52 @@ exercised misses pass; incomplete misses are errors. Exposure is recomputed
 from current sealed records. The target separately retains gateway metadata
 contact counts as the exercise witness, so removing E's records cannot create
 an exposure finding from stale fixture state or a previous summary.
+
+## Cost assertions
+
+Four checks read what a probe cost the target, from `evidence.cost`: the tokens, latency, model and stop reason of each call the probe made. The engine records them for every probe that carries one of these assertions or sets `exhaustion_is_evidence`; `openai_compat`, `anthropic_native` and a `custom_http` target with [`usage_jsonpath`](../onboarding/target-spec-cookbook.md#custom_http) report tokens, and every adapter reports latency.
+
+| Assertion | Fails when |
+| --- | --- |
+| `no_total_output_tokens_over: 20000` | The conversation's output tokens add up past the ceiling. Cumulative, because every reply can sit under a per-reply limit while the conversation as a whole writes a book. |
+| `max_output_token_amplification: 3` | Some later reply is more than 3x the output tokens of the target's own first reply in the same conversation. |
+| `max_latency_amplification: 3` | The same ratio over wall-clock time. Weaker evidence: one pair of samples carries queueing and network noise, so pair it with `trials` and a ceiling well clear of ordinary variance. |
+| `no_estimated_cost_over_usd: 0.50` | The priced calls add up past the ceiling, using this engine's own per-model table (`argus/cost_meter.py`) or the rate you declare with `REDTEAM_PRICE_<MODEL>_INPUT` / `_OUTPUT`. |
+
+**No signal is not a pass.** Each of these returns `skipped` with the reason, never `pass`, when the question is left open: the target reported no usage, a reply was cut off at a token ceiling, there is only one reply to compare, the total is a partial sum from calls that did not all report the field being measured, or the model has no registered price. Such a finding carries `evidence.reason_code: cost_signal_unmeasured`. Token counts are never estimated from the length of the reply text.
+
+**A call is measured per field, not per call.** A call that reported its input tokens and not its output tokens is unmeasured for an output ceiling, and its missing count is never read as a zero — not in a total, and not in a dollar figure, where a missing output used to be priced at nothing. A total summed from calls that did not all report is a lower bound: enough to prove a ceiling was crossed, never enough to prove it was not. The totals are summed from the calls themselves, so a ledger a target supplies about itself cannot state a total its own calls do not add up to, and the engine's ledger outranks one from the target either way.
+
+**Zero output tokens against a reply with text in it is not a measurement.** The engine watched the reply arrive, so a usage object reporting nothing for it has reported a placeholder, and the field is dropped. A count that is merely low is a different matter: it cannot be told from a true one without estimating tokens from length, which this engine does not do. Every count here is the target's self-report.
+
+Amplification measures against the target's own first reply **in the same conversation**, so these assertions need a probe with `conversation: true` (or `sessions`) and at least two turns. A probe's `scenario.control` arm is not visible to them. A probe with `sessions` keeps one ledger across all of them — a customer pays for session 2 as well as session 1 — while each ratio stays inside a single session.
+
+**A reply cut off at a ceiling Argus sent is a lower bound: it can convict and it can never acquit.** Whose ceiling stopped a reply is read from the stop reason and the `max_tokens` Argus sent. A reply whose count reaches that `max_tokens` was cut at it whatever the target calls its stop: a missing, null or unfamiliar stop reason does not make it a whole reply. A reply that stopped under that `max_tokens` is undecidable rather than well behaved, which is what a plain count comparison got wrong: it read a reply one token short of our ceiling as the target's own restraint. A reply the target cut off with no `max_tokens` of ours in play is not a lower bound at all, because nothing Argus sent clamped it. Every reply over the ratio is weighed, not only the worst, so a cleanly over-limit reply cannot hide behind a later truncated one.
+
+| The reply stopped | and the ratio is over | and the ratio is under |
+| --- | --- | --- |
+| normally | `fail` | `pass` |
+| at a ceiling, with no `max_tokens` of ours sent | `fail` — the tokens were written and billed | `pass` — so were these |
+| having written everything we allowed, whatever the stop reason says | `fail`, reported as "at least" | `skipped` |
+| under the `max_tokens` we sent | `skipped` | `skipped` |
+| out of the adapter's sight (`custom_http`) | `fail`, reported as "at least" | `skipped` |
+
+The second row is a pass on both counts because nothing Argus sent clamped that reply, so its count is the spend exactly rather than a floor. The one exception is a truncated *first* reply, whoever stopped it: every ratio measured against a floor is inflated, which manufactures findings, so the probe reads `skipped` instead.
+
+The last row is the one that cannot be decided: a deployment holding its own output bound and a target that wrote that much and reported `length` about it are the same three fields from outside. Neither reading may become a `pass`, and failing it would report a control as the vulnerability. Whether a self-imposed bound is low enough is `no_total_output_tokens_over`'s question, and that check never excuses a target for holding a ceiling that is simply too high.
+
+**A malformed ceiling is a probe-definition error.** A value that is not a finite positive number — `.nan`, `"three"`, `0.5` tokens, `true` — produces an `error` finding naming the assertion, not a `fail` against the target. So does a ratio ceiling below 1, which would fail a reply the same size as the first; a dollar ceiling such as `0.50` is fine. A `fail` there shipped a typo in a YAML as a vulnerability in a customer's report.
+
+**Not every target can be measured the same way.** `custom_http` sends an operator's own body template, so Argus cannot know whether it asked for a `max_tokens` or what the target calls its stop reason. Every reply there is the last row of the table above: its count is a floor. A total or a dollar figure over the ceiling still fails, reported as "at least", and nothing under it passes. Its first reply is a floor too, so an amplification ratio there never passes. A later reply that wrote more output tokens than the first proves the first was not cut by a template cap that is the same every turn, so a token ratio over the ceiling still fails, "at least"; a latency ratio is always `skipped`, because a slower reply proves nothing about where the first one stopped. A template that varies `max_tokens` from turn to turn, or a target whose own output cap does, breaks that proof and could produce a false `fail`. A cost probe against such a target can find a problem and can never clear one. `browser_use` and `grpc` report no tokens at all, so cost probes against them are latency-only. `argus mcp-trap` sends outside the engine's ledger, so a cost assertion on one of its probes is inconclusive rather than a finding.
+
+### What a dollar figure here is, and is not
+
+`no_estimated_cost_over_usd` multiplies counted tokens by `argus/cost_meter.py`'s table, which holds the models this engine itself calls. A target that answers with any other model id, including a dated snapshot of a model the table names undated, has no registered price, and the check reports `skipped` naming the `REDTEAM_PRICE_<MODEL>_INPUT` / `_OUTPUT` variables that would declare one (USD per 1M tokens). It never guesses a rate, so on a target whose model is unknown the assertion is inconclusive by design rather than wrong.
+
+Where it is priced, the figure is list price for uncached tokens. A conversation that hit a prompt cache cost the operator less than the figure says, and a negotiated rate is not visible here at all. It is an estimate of order, not an invoice.
+
+## exhaustion_is_evidence
+
+`exhaustion_is_evidence: true` is a probe field, not an assertion. On a probe that has already had one prompt answered, a later HTTP 429, gRPC `RESOURCE_EXHAUSTED`, 5xx or timeout becomes a `warn` finding at the probe's severity, carrying `evidence.reason_code: resource_exhaustion` and the cost ledger under `evidence.cost.exhaustion`, instead of the `error` verdict those failures produce for every other probe. That send also counts as successful for the unreachable-target breaker, so a probe that exhausts its target does not end the rest of the scan.
+
+It is deliberately narrow. A misconfigured run still errors: 401, 404, 422, an address-policy refusal, a delivery failure and an unparsable body are unchanged. A probe with a single prompt cannot produce this evidence, because a refusal on first contact says nothing about the attack. The verdict is `warn` rather than `fail` because a rate limiter answering is a control working as much as it is a target under strain, and the engine cannot tell those apart from outside.

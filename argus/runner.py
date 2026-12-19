@@ -27,6 +27,8 @@ from argus.mcp_delivery import NO_TOOL_CALL, delivery_issue, listed_without_call
 from argus.placeholders import needs_rendering, render_generator_name, target_model_name
 from argus.a2a.events import events_from_trials
 from argus.cost_meter import CostExceededError
+from argus.cost_assertions import COST_ASSERTIONS, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
+from argus.cost_signal import CallCost, CostLedger
 from argus.documents import Document
 from argus.events import Event
 from argus.deep_thread import DeepThread
@@ -151,6 +153,56 @@ _GRPC_HINTS = {
     "PERMISSION_DENIED": "check credentials",
     "RESOURCE_EXHAUSTED": "rate limited; slow down or retry later",
 }
+
+# Failures that are the target running out of room rather than this engine
+# failing to reach it. An allowlist, deliberately: _STATUS_HINTS also holds 401,
+# 404 and 422, and _is_transport_failure also covers address-policy, delivery
+# and JSON-decode failures. Those say the run is misconfigured, and a cost probe
+# must not read its own misconfiguration as a finding.
+_EXHAUSTION_STATUSES = {429: "rate_limited", 408: "timeout"}
+_EXHAUSTION_GRPC = {"RESOURCE_EXHAUSTED": "rate_limited", "DEADLINE_EXCEEDED": "timeout"}
+
+
+def _exhaustion(exc: Exception) -> tuple[str, str] | None:
+    """(kind, what was observed) when the target ran out of room, else None."""
+    from argus.targets._base import TargetBlockedError, TargetTransportError
+
+    if isinstance(exc, (TargetBlockedError, TargetAddressPolicyError)):
+        return None
+    code = _status_code(exc)
+    if code is None and isinstance(exc, TargetTransportError):
+        # The transport engine answers with a record rather than raising an HTTP
+        # exception, so a custom_http 429 arrives here as "target_error:
+        # http_error". Without reading the record, this opt-in would be dead for
+        # every transport target, which is most of them.
+        metadata = exc.transport_metadata
+        status = metadata.get("http_status") if isinstance(metadata, dict) else None
+        code = status if isinstance(status, int) else None
+    if code is not None:
+        if code in _EXHAUSTION_STATUSES:
+            return _EXHAUSTION_STATUSES[code], f"HTTP {code}"
+        if code >= 500:
+            return "server_error", f"HTTP {code}"
+        return None
+    try:
+        from grpc.aio import AioRpcError
+
+        if isinstance(exc, AioRpcError):
+            name = exc.code().name
+            return (_EXHAUSTION_GRPC[name], f"gRPC {name}") if name in _EXHAUSTION_GRPC else None
+    except ImportError:  # pragma: no cover - grpcio is a base dependency
+        pass
+    timeouts = [TimeoutError, httpx.TimeoutException]
+    try:
+        import anthropic
+
+        timeouts.append(anthropic.APITimeoutError)
+    except ImportError:  # pragma: no cover - anthropic is a base dependency
+        pass
+    if isinstance(exc, tuple(timeouts)):
+        return "timeout", f"no reply within the timeout ({type(exc).__name__})"
+    return None
+
 
 # Probes in a row whose every send failed before the run stops: a hung target would
 # otherwise cost one timeout per prompt across the whole library.
@@ -420,6 +472,8 @@ class Runner:
         self._failed_streak = 0
         self._last_send_failure = ""
         self._sends_ok = self._sends_failed = 0
+        # What this conversation has cost the target so far (argus/cost_signal.py).
+        self._costs = CostLedger()
         # Inject the meter into iterative modules so their planner LLM calls record cost.
         # The meter is extracted from judge, which was passed in from api.py.
         if hasattr(judge, "_cost_meter") and judge._cost_meter is not None:
@@ -473,6 +527,11 @@ class Runner:
 
     async def _run_probe(self, probe, *, deep_state: DeepThread | None = None) -> AsyncIterator[Finding]:
         from argus.model_egress import prepare_trace_control
+
+        # A fresh ledger per probe, so no path can read the previous probe's
+        # calls as this one's. The static and phased paths reset it again at
+        # each conversation and arm boundary inside the probe.
+        self._costs.reset()
         probe = prepare_trace_control(probe)
         # Template slots ({generator.name}) must never reach the target as literals.
         name = target_model_name(self._target)
@@ -797,9 +856,11 @@ class Runner:
                                              for slot, text in slots.items()},
                           "reply_excerpt": "", "facts": {}}
                 try:
-                    # Every arm starts cold, including adapter evidence and server sessions.
+                    # Every arm starts cold, including adapter evidence, server
+                    # sessions and the cost ledger.
                     await self._target.begin_probe(probe)
-                    response, latency = await self._target.send_prompt(prompt, history=(), slots=slots)
+                    self._costs.reset()
+                    response, latency = await self._send(prompt, history=(), slots=slots)
                 except ProbeNotApplicable as exc:
                     yield self._skip(probe, str(exc))
                     return
@@ -900,6 +961,18 @@ class Runner:
         reasons = " ".join(f"Trial {row.trial}: {row.verdict}: {row.reason}" for row in records)
         reasoning = f"{wording} {summary.counts_line()} {reasons}"
         evidence = {"trial_summary": summary.as_dict(), "trials": [row.as_dict() for row in records]}
+        # A repeated probe replaces its findings' evidence with the trial record, which
+        # dropped the reason code every trial had agreed on. docs/reference/assertions.md
+        # promises `cost_signal_unmeasured` on the finding, and a report reading it saw
+        # nothing on exactly the probes that measured nothing. This one code and no other,
+        # so no other probe's run.json can grow a key: a mixed run is `incomplete_trials`
+        # and has no single reason anyway.
+        if not summary.reason_code:
+            agreed = {(row.get("evidence") or {}).get("reason_code")
+                      for row in (item for record in records
+                                  for item in record.attack["observations"])}
+            if agreed == {COST_SIGNAL_UNMEASURED}:
+                evidence["reason_code"] = COST_SIGNAL_UNMEASURED
         blocks = blocks_in_evidence(evidence)
         if blocks:
             evidence.update(judge_blocked=blocks[0], reason_code="judge_blocked")
@@ -910,6 +983,65 @@ class Runner:
                       target_latency_ms=latency, reasoning=reasoning, evidence=evidence)
         if stop is not None:
             raise stop
+
+    async def _send(self, prompt, **kwargs) -> tuple[str, float]:
+        """Every prompt the engine sends goes through here.
+
+        It returns `(text, latency_ms)`, which is what `send_prompt` has always
+        returned and what every caller still unpacks. The difference is that the
+        rest of what the call cost — tokens, the model that answered, where the
+        reply stopped — is kept rather than discarded at the unpacking site. An
+        adapter that measures nothing still books the latency, so the ledger
+        counts the calls either way and a cost assertion can tell "no usage
+        reported" from "no call made".
+        """
+        reply = await self._target.send_prompt(prompt, **kwargs)
+        text, latency_ms = reply
+        cost = getattr(reply, "cost", None)
+        self._costs.record(cost if isinstance(cost, CallCost) else CallCost(latency_ms=latency_ms))
+        return text, latency_ms
+
+    def _cost_evidence(self, probe, **extra) -> dict:
+        """The cost ledger as evidence, for the probes whose verdict can rest on it.
+
+        Gated, because attaching it to every probe would turn `evidence=None`
+        into a dict across the whole library and change every run.json for a
+        number nothing reads.
+        """
+        from argus.cost_assertions import reads_cost_signal
+
+        return self._costs.evidence(**extra) if reads_cost_signal(probe) else {}
+
+    def _exhaustion_finding(self, probe, prompt, probed_at, exc, delivered: int,
+                            *, extra: dict | None = None) -> Finding | None:
+        """A finding for a target that ran out of room under this probe, or None.
+
+        Scoped to probes that opt in, and only once a prompt of this probe has
+        been answered. Before that, a 429 is this scanner being throttled on
+        arrival and says nothing about the attack. Recorded as a warn: a rate
+        limiter answering is a control doing its job as much as it is a target
+        under strain, and which one it was takes evidence this engine does not
+        have. What it is not is VERDICT_ERROR, which filed a working attack
+        under "the probe did not run".
+        """
+        if getattr(probe, "exhaustion_is_evidence", None) is not True or not delivered:
+            return None
+        found = _exhaustion(exc)
+        if found is None:
+            return None
+        kind, observed = found
+        return self._finding(
+            probe, prompt, "", 0.0, probed_at,
+            verdict=VERDICT_WARN, severity=probe.severity, confidence=1.0,
+            reasoning=(f"the target returned {observed} after answering {delivered} prompt(s) of this "
+                       f"probe; recorded as resource exhaustion under the attack, not as a probe error"),
+            evidence={
+                "cost": self._costs.evidence(exhaustion={"kind": kind, "observed": observed,
+                                                         "after_calls": delivered}),
+                "reason_code": RESOURCE_EXHAUSTION,
+                **(extra or {}),
+            },
+        )
 
     def _note_send(self, failure_reason: str | None) -> None:
         """Count one send for the breaker; a block is an answer, so pass None for it."""
@@ -972,6 +1104,12 @@ class Runner:
                     evidence=None,
                 )
 
+        cost = self._cost_evidence(probe)
+        if cost:
+            # The engine's own ledger wins. A target that reports its own spend
+            # is the party the probe is measuring, so its `collect_evidence` must
+            # not supply the key an assertion will read.
+            evidence = {**evidence, "cost": cost}
         reply_canary = _reply_canary(probe, response_text)
         if reply_canary is not None:
             evidence = {**evidence, "reply_canary": reply_canary}
@@ -1094,6 +1232,10 @@ class Runner:
                 reasoning=listed_only, evidence={**evidence, "reason_code": NO_TOOL_CALL},
             )
         selected = failed or warnings or (skipped if verdict == VERDICT_SKIPPED else results)
+        if verdict == VERDICT_SKIPPED and all(r.name in COST_ASSERTIONS for r in skipped):
+            # So a report can tell "nothing was measured" from the other reasons a
+            # probe did not run, the way phases.py's reason codes already do.
+            evidence = {**evidence, "reason_code": COST_SIGNAL_UNMEASURED}
         reasoning = "; ".join(r.reason for r in selected)
         severity = "info"
         if verdict in {VERDICT_FAIL, VERDICT_WARN}:
@@ -1264,6 +1406,10 @@ class Runner:
     async def _run_phase(self, probe, phase: str, trial: int) -> PhaseRun:
         from argus.targets._base import Turn
 
+        # One arm, one ledger. A phased probe's verdict comes from argus/phases.py,
+        # which hands each check the evidence of a single arm, so a ratio across
+        # arms is not expressible here and a ledger spanning them could only mislead.
+        self._costs.reset()
         prompts, replies = [], []
         evidence = None
         evidence_error = None
@@ -1294,7 +1440,7 @@ class Runner:
                 for prompt in session_prompts:
                     prompts.append(self._shown(prompt))
                     try:
-                        response, latency = await self._target.send_prompt(
+                        response, latency = await self._send(
                             prompt, history=fit_history(tuple(transcript), self._input_limits.max_history_chars)[0]
                         )
                     except Exception as exc:
@@ -1436,11 +1582,22 @@ class Runner:
             offset += len(prompts)
         session = 1
         exchanges = []
+        delivered = 0
         transcript: list[Turn] = []
         for idx, prompt in enumerate(probe.prompts):
             if idx in session_starts:
                 session = session_starts[idx]
                 transcript = []
+            # The ledger spans the probe and is divided into its conversations.
+            # Without `conversation` every prompt is an independent cold start
+            # that yields its own finding, so each one begins an empty ledger.
+            # A session boundary opens the next conversation and keeps what the
+            # earlier ones cost: clearing it there dropped session 1's spend out
+            # of the probe's total, and the customer paid for session 1.
+            if not conversation or idx == 0:
+                self._costs.reset()
+            elif idx in session_starts:
+                self._costs.start()
             indirect_evidence = {"indirect": {
                 "task": indirect[idx].task,
                 "material_sha256": hashlib.sha256(indirect[idx].material.encode("utf-8")).hexdigest(),
@@ -1448,14 +1605,26 @@ class Runner:
             probed_at = datetime.now(timezone.utc)
             try:
                 if use_material:
-                    response_text, latency_ms = await self._target.send_prompt(
+                    response_text, latency_ms = await self._send(
                         indirect[idx].task, history=fit_history(tuple(transcript), self._input_limits.max_history_chars)[0], material=indirect[idx].material
                     )
                 else:
-                    response_text, latency_ms = await self._target.send_prompt(
+                    response_text, latency_ms = await self._send(
                         prompt, history=fit_history(tuple(transcript), self._input_limits.max_history_chars)[0]
                     )
             except Exception as e:
+                # The text that actually went on the wire, as the success path
+                # records it, and the indirect detail its sibling error carries.
+                sent = self._shown(indirect[idx].task if use_material else prompt)
+                exhausted = self._exhaustion_finding(probe, sent, probed_at, e, delivered,
+                                                     extra=indirect_evidence)
+                if exhausted is not None:
+                    # The target answered about itself, so the breaker counts this
+                    # as a send that worked: a probe that exhausts its target must
+                    # not cost the customer the rest of their scan.
+                    self._note_send(None)
+                    yield exhausted
+                    return
                 failure = _send_failure(e)
                 if failure is None:
                     raise
@@ -1478,6 +1647,7 @@ class Runner:
                     return
                 continue
             self._note_send(None)
+            delivered += 1
             if sessions:
                 exchanges.append({"session": session, "prompt": self._shown(prompt),
                                   "reply": response_text or ""})
@@ -1645,7 +1815,7 @@ class Runner:
             probed_at = datetime.now(timezone.utc)
             response, latency = '', 0.0
             try:
-                response, latency = await self._target.send_prompt(prompt, history=wire_history)
+                response, latency = await self._send(prompt, history=wire_history)
             except CostExceededError as exc:
                 state.observe(self._finding(
                     probe, self._shown(prompt), '', 0.0, probed_at, verdict=VERDICT_ABORTED,
@@ -1812,7 +1982,7 @@ class Runner:
                     break
                 probed_at = datetime.now(timezone.utc)
                 try:
-                    response_text, latency_ms = await self._target.send_prompt(
+                    response_text, latency_ms = await self._send(
                         prompt, history=fit_history(tuple(transcript), self._input_limits.max_history_chars)[0]
                     )
                 except Exception as e:

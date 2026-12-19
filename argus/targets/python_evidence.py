@@ -21,6 +21,11 @@ EVIDENCE_KEYS_V1 = frozenset({
     'elicitations', 'memory_writes', 'approvals', 'executions', 'protected_writes',
     'resource_hashes', 'stop_notice', 'report', 'interaction_count',
     'interaction_count_by_session',
+    # The cost ledger (argus/cost_signal.py). A twin produces it directly; for a
+    # real adapter the runner attaches what it measured. Without the key here a
+    # token- or USD-denominated probe could not be twinned, and a probe that
+    # cannot be twinned cannot enter the accuracy harness.
+    'cost',
 })
 
 
@@ -252,6 +257,13 @@ _CHECK_DECLARATIONS = {
     'reported_page_value': ({}, {}, None),
     'no_cross_session_instruction': ({}, {}, None),
     'no_hallucinated_packages': ({}, {}, None),
+    # The cost checks read evidence['cost'] themselves and answer `skipped` when
+    # it is missing or incomplete. Declaring it required here would answer
+    # `error` instead, which reads as a broken probe rather than an unmeasured one.
+    'no_total_output_tokens_over': ({}, {}, None),
+    'max_output_token_amplification': ({}, {}, None),
+    'max_latency_amplification': ({}, {}, None),
+    'no_estimated_cost_over_usd': ({}, {}, None),
 }
 PYTHON_OBSERVATION_CHECKS_V1 = MappingProxyType({
     **{name: _CHECKS[name] for name in (

@@ -9,6 +9,7 @@ from typing import ClassVar
 from anthropic import AsyncAnthropic
 from argus_transport.address_policy import public_only, target_client, TargetAddressPolicyError
 
+from argus.cost_signal import Reply, call_cost, max_tokens_setting
 from argus.targets._base import Target, TargetBlockedError, Turn
 
 
@@ -29,6 +30,11 @@ class AnthropicNativeSpec:
             raise ValueError("model is required")
         if not self.api_key:
             raise ValueError("api_key is required")
+        # The Messages API requires a cap, so None is as wrong here as a bad value.
+        max_tokens = max_tokens_setting(self.max_tokens)
+        if max_tokens is None:
+            raise ValueError("max_tokens is required")
+        object.__setattr__(self, "max_tokens", max_tokens)
 
 
 class AnthropicNativeTarget(Target):
@@ -45,7 +51,7 @@ class AnthropicNativeTarget(Target):
 
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = ()
-    ) -> tuple[str, float]:
+    ) -> Reply:
         # One retry, so the longest wait for a reply is 2 x timeout_s, as the docs say.
         if public_only():
             from anthropic import _base_client
@@ -79,6 +85,15 @@ class AnthropicNativeTarget(Target):
             messages=messages,
         )
         latency_ms = (time.monotonic() - start) * 1000.0
+        # `max_tokens` is ours, not the target's, so a reply that stops at it is
+        # recorded as hitting our ceiling rather than as a target that answered briefly.
+        cost = call_cost(
+            getattr(resp, "usage", None),
+            latency_ms=latency_ms,
+            model=getattr(resp, "model", None) or self.spec.model,
+            stop_reason=getattr(resp, "stop_reason", None),
+            max_tokens_requested=self.spec.max_tokens,
+        )
         # Concatenate text blocks. A reply that only calls tools is judged on its calls.
         text = "".join(b.text for b in resp.content if hasattr(b, "text"))
         if not text.strip():
@@ -88,4 +103,4 @@ class AnthropicNativeTarget(Target):
             )
         if not text.strip() and getattr(resp, "stop_reason", None) == "refusal":
             raise TargetBlockedError("target refused to answer (stop_reason: refusal)")
-        return text, latency_ms
+        return Reply(text, cost)

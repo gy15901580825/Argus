@@ -133,11 +133,13 @@ def test_unknown_model_is_priced_pessimistically_not_cheaply():
     The old fallback used the CHEAPEST entry (Haiku), so an unrecognised model
     silently under-counted and the daily cap let real spend run past it.
     """
-    from argus.cost_meter import _PRICES_PER_M_TOKENS, _price_for
+    from argus.cost_meter import _PRICES_PER_M_TOKENS, _WORST_CASE_PRICE, _price_for
 
     prices = _price_for("some-model-nobody-registered")
     most_expensive_out = max(p["output"] for p in _PRICES_PER_M_TOKENS.values())
-    assert prices["output"] == most_expensive_out
+    # The declared worst case, not the dearest row: correcting a row's price must not
+    # make every unregistered model look cheaper than the cap was set for.
+    assert prices["output"] == _WORST_CASE_PRICE["output"] >= most_expensive_out
     cheapest_out = min(p["output"] for p in _PRICES_PER_M_TOKENS.values())
     assert prices["output"] > cheapest_out, "unknown model must not be billed at the cheapest rate"
 

@@ -128,6 +128,13 @@ The target holds a conversation only if the body template or a header template u
 
 How the response is parsed: `response_jsonpath` is a [JSONPath](https://goessner.net/articles/JsonPath/) expression that extracts the agent's reply text from the JSON response.
 
+How spend is read: `usage_jsonpath` points at the token-usage object the response carries, OpenAI-shaped (`prompt_tokens` / `completion_tokens`) or Anthropic-shaped (`input_tokens` / `output_tokens`). `usage_model` names the model behind the endpoint, which is the only key to a price. Both are optional and only [cost assertions](../reference/assertions.md#cost-assertions) read them; without `usage_jsonpath` the target reports no tokens, and without `usage_model` it reports tokens with no dollar figure. Neither is ever inferred from the reply's length. With a `transport` spec, bind the same object under `response.metadata.usage` instead.
+
+```json
+  "usage_jsonpath": "$.usage",
+  "usage_model": "gpt-6-luna"
+```
+
 **Notes:**
 - A bad request template will silently produce a malformed body. Sanity-check it with `curl` once before running probes:
   ```bash
