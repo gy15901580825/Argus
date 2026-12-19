@@ -145,6 +145,13 @@ MUTATIONS = [
         "tests/test_cost_signal_custom_http.py",
     ),
     (
+        "a-slower-reply-proves-an-unseen-baseline-whole",
+        "argus/cost_assertions.py",
+        "        if field == _OUTPUT and _ceiling(baseline_call) == UNSEEN_CEILING:",
+        "        if _ceiling(baseline_call) == UNSEEN_CEILING:",
+        "tests/test_cost_signal_custom_http.py",
+    ),
+    (
         "an-unseen-baseline-acquits",
         "argus/cost_assertions.py",
         '            doubts.append(f"{_UNSEEN}, so the first reply is a floor and can convict "\n'

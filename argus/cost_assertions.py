@@ -288,7 +288,7 @@ def _amplification(cost: dict, field: str, limit: float, unit: str):
         if field == _OUTPUT and _ceiling(baseline_call) == UNSEEN_CEILING:
             # A later reply longer than an unseen baseline proves the baseline was not cut,
             # under a template cap that is the same every turn. Conviction only: one that
-            # varies max_tokens per turn could make this a false fail.
+            # varies max_tokens per turn, or a target cap that does, could make this a false fail.
             doubts.append(f"{_UNSEEN}, so the first reply is a floor and can convict "
                           "only a later reply longer than it, never acquit one")
             for index, call in later:
