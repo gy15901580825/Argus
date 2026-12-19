@@ -88,6 +88,9 @@ wrapper target, put the limits on the outer target spec that the runner uses.
 }
 ```
 
+**Notes:**
+- `probe_max_tokens_limit` (default 16384, here and on `openai_compat`) is the most a cost probe may raise `max_tokens` to for its own sends. Set it to your model's maximum output if that is lower, because a request over the maximum is refused with HTTP 400 and recorded as `blocked_by_target`. Set it to `null` for no limit. See [cost assertions](../reference/assertions.md#cost-assertions).
+
 ---
 
 ## custom_http

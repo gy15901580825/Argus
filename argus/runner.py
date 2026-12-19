@@ -205,6 +205,14 @@ def _exhaustion(exc: Exception) -> tuple[str, str] | None:
     return None
 
 
+def _probe_caps(probe) -> dict:
+    """The `max_tokens` / `timeout_s` a probe set, as send_prompt keywords."""
+    if not isinstance(probe, Probe):
+        return {}
+    return {key: value for key in ("max_tokens", "timeout_s")
+            if (value := getattr(probe, key)) is not None}
+
+
 # Probes in a row whose every send failed before the run stops: a hung target would
 # otherwise cost one timeout per prompt across the whole library.
 UNREACHABLE_AFTER = 5
@@ -475,6 +483,8 @@ class Runner:
         self._sends_ok = self._sends_failed = 0
         # What this conversation has cost the target so far (argus/cost_signal.py).
         self._costs = CostLedger()
+        # The current probe's `max_tokens` / `timeout_s`, passed on each of its sends.
+        self._probe_caps: dict = {}
         # Inject the meter into iterative modules so their planner LLM calls record cost.
         # The meter is extracted from judge, which was passed in from api.py.
         if hasattr(judge, "_cost_meter") and judge._cost_meter is not None:
@@ -497,8 +507,10 @@ class Runner:
         from argus.persona_strategy import PersonaStrategyProbe
 
         if not isinstance(probe, PersonaStrategyProbe):
+            note = self._caps_note(probe)
             async for finding in self._run_probe(probe):
-                yield finding
+                yield finding if note is None else replace(
+                    finding, evidence={**(finding.evidence or {}), "probe_caps": note})
             return
         template = self._finding(
             probe, '', '', 0.0, datetime.now(timezone.utc), verdict=VERDICT_ERROR,
@@ -533,6 +545,7 @@ class Runner:
         # calls as this one's. The static and phased paths reset it again at
         # each conversation and arm boundary inside the probe.
         self._costs.reset()
+        self._probe_caps = _probe_caps(probe)
         probe = prepare_trace_control(probe)
         # Template slots ({generator.name}) must never reach the target as literals.
         name = target_model_name(self._target)
@@ -996,11 +1009,33 @@ class Runner:
         counts the calls either way and a cost assertion can tell "no usage
         reported" from "no call made".
         """
+        if self._probe_caps and self._honours_caps():
+            kwargs = {**kwargs, **self._probe_caps}
         reply = await self._target.send_prompt(prompt, **kwargs)
         text, latency_ms = reply
         cost = getattr(reply, "cost", None)
         self._costs.record(cost if isinstance(cost, CallCost) else CallCost(latency_ms=latency_ms))
         return text, latency_ms
+
+    def _honours_caps(self) -> bool:
+        # Read off the class: a Mock target answers any attribute with something truthy.
+        return getattr(type(self._target), "honours_probe_caps", False) is True
+
+    def _caps_note(self, probe) -> dict | None:
+        """What a probe asked of our ceilings and what this target sends, or None.
+
+        `sent` is None when the adapter cannot send a per-probe cap, so a report
+        never implies a ceiling we did not raise. The per-call value sent is in
+        `evidence.cost.calls[].max_tokens_requested` where the probe has a ledger.
+        """
+        requested = _probe_caps(probe)
+        if not requested:
+            return None
+        sent = None
+        if self._honours_caps():
+            max_tokens, timeout_s = self._target.probe_caps(**requested)
+            sent = {"max_tokens": max_tokens, "timeout_s": timeout_s}
+        return {"requested": requested, "sent": sent}
 
     def _cost_evidence(self, probe, **extra) -> dict:
         """The cost ledger as evidence, for the probes whose verdict can rest on it.

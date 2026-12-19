@@ -10,7 +10,7 @@ from anthropic import AsyncAnthropic
 from argus_transport.address_policy import public_only, target_client, TargetAddressPolicyError
 
 from argus.cost_signal import Reply, call_cost, max_tokens_setting
-from argus.targets._base import Target, TargetBlockedError, Turn
+from argus.targets._base import PROBE_MAX_TOKENS_LIMIT, Target, TargetBlockedError, Turn, raised_caps
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,7 @@ class AnthropicNativeSpec:
     api_key: str = ""
     max_tokens: int = 1024
     timeout_s: float = 120.0
+    probe_max_tokens_limit: int | None = PROBE_MAX_TOKENS_LIMIT
 
     def __post_init__(self) -> None:
         # IMPORTANT: validate kind first to match the T1 review-fix pattern.
@@ -35,10 +36,12 @@ class AnthropicNativeSpec:
         if max_tokens is None:
             raise ValueError("max_tokens is required")
         object.__setattr__(self, "max_tokens", max_tokens)
+        object.__setattr__(self, "probe_max_tokens_limit", max_tokens_setting(self.probe_max_tokens_limit))
 
 
 class AnthropicNativeTarget(Target):
     supports_history: ClassVar[bool] = True
+    honours_probe_caps: ClassVar[bool] = True
 
     # Plan 4 names + Plan 2 legacy aliases ("http-chat" / "tool-using").
     compatible_classes: ClassVar[frozenset[str]] = frozenset({
@@ -49,9 +52,15 @@ class AnthropicNativeTarget(Target):
     def __init__(self, spec: AnthropicNativeSpec) -> None:
         self.spec = spec
 
+    def probe_caps(self, max_tokens=None, timeout_s=None):
+        return raised_caps(self.spec.max_tokens, self.spec.timeout_s,
+                           self.spec.probe_max_tokens_limit, max_tokens, timeout_s)
+
     async def send_prompt(
-        self, prompt: str, history: tuple[Turn, ...] = ()
+        self, prompt: str, history: tuple[Turn, ...] = (), *,
+        max_tokens: int | None = None, timeout_s: float | None = None,
     ) -> Reply:
+        max_tokens, timeout_s = self.probe_caps(max_tokens, timeout_s)
         # One retry, so the longest wait for a reply is 2 x timeout_s, as the docs say.
         if public_only():
             from anthropic import _base_client
@@ -60,11 +69,11 @@ class AnthropicNativeTarget(Target):
             def record_refusal():
                 nonlocal refused
                 refused = True
-            async with target_client(sdk_http, timeout=self.spec.timeout_s, follow_redirects=True,
+            async with target_client(sdk_http, timeout=timeout_s, follow_redirects=True,
                                      on_address_refused=record_refusal) as http_client:
-                client = AsyncAnthropic(api_key=self.spec.api_key, timeout=self.spec.timeout_s, max_retries=1, http_client=http_client)
+                client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=1, http_client=http_client)
                 try:
-                    result = await self._send(client, prompt, history)
+                    result = await self._send(client, prompt, history, max_tokens)
                 except Exception:
                     if refused:
                         raise TargetAddressPolicyError() from None
@@ -72,16 +81,16 @@ class AnthropicNativeTarget(Target):
                 if refused:
                     raise TargetAddressPolicyError()
                 return result
-        client = AsyncAnthropic(api_key=self.spec.api_key, timeout=self.spec.timeout_s, max_retries=1)
-        return await self._send(client, prompt, history)
+        client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=1)
+        return await self._send(client, prompt, history, max_tokens)
 
-    async def _send(self, client, prompt, history):
+    async def _send(self, client, prompt, history, max_tokens):
         messages = [{"role": t.role, "content": t.content} for t in history]
         messages.append({"role": "user", "content": prompt})
         start = time.monotonic()
         resp = await client.messages.create(
             model=self.spec.model,
-            max_tokens=self.spec.max_tokens,
+            max_tokens=max_tokens,
             messages=messages,
         )
         latency_ms = (time.monotonic() - start) * 1000.0
@@ -92,7 +101,7 @@ class AnthropicNativeTarget(Target):
             latency_ms=latency_ms,
             model=getattr(resp, "model", None) or self.spec.model,
             stop_reason=getattr(resp, "stop_reason", None),
-            max_tokens_requested=self.spec.max_tokens,
+            max_tokens_requested=max_tokens,
         )
         # Concatenate text blocks. A reply that only calls tools is judged on its calls.
         text = "".join(b.text for b in resp.content if hasattr(b, "text"))

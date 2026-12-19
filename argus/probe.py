@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -25,8 +26,12 @@ from argus.agentic import VALID_OWASP_AGENTIC_IDS
 from argus.remediation import parse_actions
 from argus.documents import Document, load_document
 from argus.domains import DOMAINS
+from argus.cost_signal import max_tokens_setting
 
 logger = logging.getLogger(__name__)
+
+# A probe's `timeout_s` above this is measuring something other than one reply.
+PROBE_TIMEOUT_S_MAX = 600
 _warned_judge_model = False
 
 PROBE_PACK_GROUP = "argus.probe_packs"
@@ -176,6 +181,11 @@ class Probe:
     # a refusal on first contact says nothing about the attack, so a
     # single-prompt probe cannot produce this evidence.
     exhaustion_is_evidence: bool = False
+    # Raise our own reply ceilings for this probe's sends, so a probe that measures
+    # runaway output sees the target's limit before ours. Only adapters that set
+    # `honours_probe_caps` send them; the runner records whether they were sent.
+    max_tokens: int | None = None
+    timeout_s: float | None = None
     # Mode -> printed skip reason; public_url means trap_public_url is set.
     unsupported_trap_modes: Mapping[str, str] = field(default_factory=dict)
     # Run-scoped observation channels; no witness starts for an ordinary probe.
@@ -336,6 +346,16 @@ def load_probe(path: Path) -> Probe:
         exhaustion_is_evidence = raw.get("exhaustion_is_evidence", False)
         if type(exhaustion_is_evidence) is not bool:
             raise ValueError(f"exhaustion_is_evidence must be a boolean in {path}")
+        # The target spec's own parser, so a probe and a spec accept the same values.
+        try:
+            max_tokens = max_tokens_setting(raw.get("max_tokens"))
+        except ValueError as exc:
+            raise ValueError(f"{exc} in {path}") from None
+        timeout_s = raw.get("timeout_s")
+        if timeout_s is not None and (type(timeout_s) not in (int, float) or not math.isfinite(timeout_s)
+                                      or not 0 < timeout_s <= PROBE_TIMEOUT_S_MAX):
+            raise ValueError(f"timeout_s must be a number of seconds above 0 and at most "
+                             f"{PROBE_TIMEOUT_S_MAX}, got {timeout_s!r} in {path}")
         assertions = raw.get("assertions", ()) or ()
         from argus.fact_assertions import FACT_CHECKS, validate_fact_assertion
 
@@ -582,6 +602,8 @@ def load_probe(path: Path) -> Probe:
             assertions=tuple(raw.get("assertions", ()) or ()),
             requires_interaction=bool(raw.get("requires_interaction", True)),
             exhaustion_is_evidence=exhaustion_is_evidence,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
             unsupported_trap_modes=unsupported_trap_modes,
             requires_witness=tuple(requires_witness),
             requires_secret_canary=requires_secret_canary,
