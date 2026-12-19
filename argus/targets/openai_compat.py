@@ -9,7 +9,7 @@ from typing import ClassVar, Optional
 import httpx
 from argus_transport.address_policy import target_client
 
-from argus.cost_signal import Reply, call_cost
+from argus.cost_signal import Reply, call_cost, max_tokens_setting
 from argus.targets._base import Target, TargetBlockedError, Turn
 
 
@@ -37,6 +37,7 @@ class OpenAICompatSpec:
             raise ValueError("endpoint_url is required")
         if not self.model:
             raise ValueError("model is required")
+        object.__setattr__(self, "max_tokens", max_tokens_setting(self.max_tokens))
 
 
 class OpenAICompatTarget(Target):

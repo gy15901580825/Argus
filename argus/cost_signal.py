@@ -60,6 +60,21 @@ def token_count(value) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def max_tokens_setting(value) -> int | None:
+    """A target spec's `max_tokens` as the int we will send, or None for no cap.
+
+    A string of digits is accepted because env expansion turns `${VAR}` into one;
+    it becomes the int, so the request body and the ledger carry the same value.
+    Anything else is a config error: a cap we cannot read is a cap whose effect
+    on a reply we cannot judge (PR #508).
+    """
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    if value is None or (type(value) is int and value > 0):
+        return value
+    raise ValueError(f"max_tokens must be a positive whole number, got {value!r}")
+
+
 def ceiling_effect(stop_reason, output_tokens, max_tokens_requested, ceiling_visible=True) -> str:
     """Whose token ceiling ended this reply, from the fields an adapter carries.
 
@@ -77,6 +92,9 @@ def ceiling_effect(stop_reason, output_tokens, max_tokens_requested, ceiling_vis
     if ceiling_visible is False:
         return UNSEEN_CEILING
     ours = token_count(max_tokens_requested)
+    if max_tokens_requested is not None and not ours:
+        # We sent a cap we cannot read as a positive count, so it may have cut the reply.
+        return UNKNOWN_CEILING
     written = token_count(output_tokens)
     # Before the stop word: a reply that wrote everything we allowed was cut at our
     # cap whatever it calls its stop, and a missing or unfamiliar word must not acquit it.

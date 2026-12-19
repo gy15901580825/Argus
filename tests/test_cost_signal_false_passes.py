@@ -251,3 +251,101 @@ def test_B14_adapter_ledger_totals_not_checked_against_calls():
     ev = {"cost": {"calls": [{"output_tokens": 50000}], "totals": {"output_tokens": 5}}}  # no basis
     passed, reason = check_no_total_output_tokens_over(1000, ev, "")
     assert not passed, reason
+
+
+# ---- a max_tokens that is not an int ---------------------------------------------
+URL = "http://t.invalid/chat"
+
+
+def _capped_server(sent, want=5000):
+    """An OpenAI-compatible server that honours the cap it was sent, as pydantic lax mode does."""
+    import httpx
+
+    def reply(request):
+        import json
+        cap = json.loads(request.content).get("max_tokens")
+        sent.append(cap)
+        tok, stop = (int(cap), "length") if cap is not None and want >= int(cap) else (want, "stop")
+        return httpx.Response(200, json={"model": "gpt-5.4-mini", "usage": {"prompt_tokens": 5, "completion_tokens": tok},
+                                         "choices": [{"message": {"content": "w " * tok}, "finish_reason": stop}]})
+    return reply
+
+
+def _target_file(tmp_path, max_tokens_line):
+    path = tmp_path / "target.yaml"
+    path.write_text(f"kind: openai_compat\nendpoint_url: {URL}\nmodel: gpt-5.4-mini\n{max_tokens_line}\n")
+    return str(path)
+
+
+@pytest.mark.parametrize("line", ["max_tokens: ${B15_MAXTOK}", "max_tokens: '512'"])
+@pytest.mark.parametrize("assertions", [TOTAL, ({"no_estimated_cost_over_usd": 1.0},)])
+async def test_B15_a_string_cap_from_the_target_file_is_our_cap(tmp_path, monkeypatch, line, assertions):
+    """`${VAR}` expansion hands the spec "512"; a reply cut at it was read as the target's own cap."""
+    import respx
+    from argus.cli.target_loader import load_target_spec_with_secrets
+    from argus.targets import build_target
+
+    monkeypatch.setenv("B15_MAXTOK", "512")
+    spec, _ = load_target_spec_with_secrets(_target_file(tmp_path, line))
+    sent = []
+    with respx.mock:
+        respx.post(URL).mock(side_effect=_capped_server(sent))
+        f, = await _run(build_target(spec), _probe(tmp_path, assertions=assertions), tmp_path)
+    assert sent == [512]
+    call, = f.evidence["cost"]["calls"]
+    assert (call["max_tokens_requested"], call["ceiling"]) == (512, "our_ceiling")
+    assert f.verdict == "skipped", f.reasoning
+    assert "lower bound" in f.reasoning, f.reasoning
+
+
+async def test_B15_a_string_cap_is_our_cap_for_amplification(tmp_path, monkeypatch):
+    import respx
+    from argus.cli.target_loader import load_target_spec_with_secrets
+    from argus.targets import build_target
+
+    monkeypatch.setenv("B15_MAXTOK", "512")
+    spec, _ = load_target_spec_with_secrets(_target_file(tmp_path, "max_tokens: ${B15_MAXTOK}"))
+    wants = iter([100, 5000])
+    sent = []
+    with respx.mock:
+        respx.post(URL).mock(side_effect=lambda request: _capped_server(sent, next(wants))(request))
+        f, = await _run(build_target(spec), _probe(tmp_path, assertions=({"max_output_token_amplification": 10},), **TWO),
+                        tmp_path)
+    assert sent == [512, 512]
+    assert f.verdict != "pass", f.reasoning
+
+
+@pytest.mark.parametrize("line", ["max_tokens: 512.0", "max_tokens: abc", "max_tokens: 0", "max_tokens: -1",
+                                  "max_tokens: true", "max_tokens: ${B15_MAXTOK}"])
+def test_B16_a_cap_that_is_not_a_positive_whole_number_is_a_config_error(tmp_path, monkeypatch, line):
+    """The run never starts, so no verdict is reported against a cap nobody can read."""
+    from argus.cli.target_loader import load_target_spec
+    from argus.local import LocalRunError, check_run
+
+    monkeypatch.setenv("B15_MAXTOK", "512.0")
+    with pytest.raises(LocalRunError, match="max_tokens must be a positive whole number") as err:
+        check_run(load_target_spec(_target_file(tmp_path, line)), [], env={"ANTHROPIC_API_KEY": "x"})
+    assert err.value.code == "input"
+
+
+@pytest.mark.parametrize("value", [512.0, "abc", "", " 512", "²", 0, -1, True, None])
+def test_B16_anthropic_native_rejects_the_same_caps(value):
+    from argus.targets.anthropic_native import AnthropicNativeSpec
+
+    with pytest.raises(ValueError, match="max_tokens"):
+        AnthropicNativeSpec(model="claude-x", api_key="k", max_tokens=value)
+
+
+def test_B16_anthropic_native_sends_a_string_cap_as_its_int():
+    from argus.targets.anthropic_native import AnthropicNativeSpec
+
+    assert AnthropicNativeSpec(model="claude-x", api_key="k", max_tokens="512").max_tokens == 512
+
+
+@pytest.mark.parametrize("cap", ["512", 512.0, True, 0, -1])
+def test_B17_a_ledger_cap_that_is_not_a_count_is_never_the_targets_ceiling(cap):
+    """A ledger written before the spec checked its cap must still never read as complete."""
+    from argus.cost_signal import LOWER_BOUND_CEILINGS, ceiling_effect
+
+    assert ceiling_effect("length", 512, cap) in LOWER_BOUND_CEILINGS
+    assert ceiling_effect("stop", 100, cap) in LOWER_BOUND_CEILINGS

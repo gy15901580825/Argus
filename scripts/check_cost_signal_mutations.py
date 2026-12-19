@@ -159,6 +159,27 @@ MUTATIONS = [
         "            pass",
         "tests/test_cost_signal_custom_http.py",
     ),
+    (
+        "openai-compat-sends-the-cap-as-written",
+        "argus/targets/openai_compat.py",
+        '        object.__setattr__(self, "max_tokens", max_tokens_setting(self.max_tokens))',
+        "        pass",
+        "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "anthropic-native-sends-the-cap-as-written",
+        "argus/targets/anthropic_native.py",
+        '        object.__setattr__(self, "max_tokens", max_tokens)',
+        "        pass",
+        "tests/test_cost_signal_false_passes.py",
+    ),
+    (
+        "an-unreadable-cap-reads-as-no-cap",
+        "argus/cost_signal.py",
+        "    if max_tokens_requested is not None and not ours:",
+        "    if False:",
+        "tests/test_cost_signal_false_passes.py",
+    ),
 ]
 
 

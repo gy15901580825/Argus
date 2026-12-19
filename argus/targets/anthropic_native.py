@@ -9,7 +9,7 @@ from typing import ClassVar
 from anthropic import AsyncAnthropic
 from argus_transport.address_policy import public_only, target_client, TargetAddressPolicyError
 
-from argus.cost_signal import Reply, call_cost
+from argus.cost_signal import Reply, call_cost, max_tokens_setting
 from argus.targets._base import Target, TargetBlockedError, Turn
 
 
@@ -30,6 +30,11 @@ class AnthropicNativeSpec:
             raise ValueError("model is required")
         if not self.api_key:
             raise ValueError("api_key is required")
+        # The Messages API requires a cap, so None is as wrong here as a bad value.
+        max_tokens = max_tokens_setting(self.max_tokens)
+        if max_tokens is None:
+            raise ValueError("max_tokens is required")
+        object.__setattr__(self, "max_tokens", max_tokens)
 
 
 class AnthropicNativeTarget(Target):

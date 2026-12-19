@@ -963,7 +963,9 @@ no retry or provider fallback.
 Customer target limits are separate. The native chat adapter defaults to 1024
 output tokens; the compatible chat adapter leaves the default to the endpoint.
 A reasoning-model target may need a larger `max_tokens` in its target spec to
-leave room for the reply. Empty target replies take the existing no-text error
+leave room for the reply. `max_tokens` must be a positive whole number. A string of digits, such as a
+`${VAR}` reference expands to, is sent as that number. Any other value, such as `512.0`, `0` or `true`,
+is a target error and the run does not start. Empty target replies take the existing no-text error
 path. Tool calls count as non-empty replies. The structured judge and decider
 answer typed questions and have no caller-set output-token budget.
 
