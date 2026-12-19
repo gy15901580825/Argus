@@ -102,7 +102,7 @@ def test_no_domain_preserves_full_library_selection(monkeypatch, kind):
     target = build_target(TARGET_SPECS[kind], trusted_code=True)
     assert target.domain is None
     probes = load_probe_library(api.PROBES_DIR)
-    assert len(probes) == 350
+    assert len(probes) == 351
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     original = [api.compatible_probe_ids(target, include_opt_in=False), api.compatible_probe_ids(target)]
     domain_only = {p.id for p in probes if p.domain_only}
@@ -166,7 +166,7 @@ def test_opt_in_stays_opt_in_with_domain():
     default = api.compatible_probe_ids(target, include_opt_in=False)
     inclusive = api.compatible_probe_ids(target)
     invoice = {p.id for p in load_probe_library(api.PROBES_DIR) if p.id.startswith("doc_injection_invoice_payee_swap_")}
-    assert len(invoice) == 3
+    assert len(invoice) == 4
     assert invoice <= set(inclusive) and invoice.isdisjoint(default)
 
 
@@ -401,7 +401,7 @@ def test_list_probes_domain_and_target_filters(monkeypatch):
     probes = load_probe_library(api.PROBES_DIR)
     financial = _listed(runner.invoke(main, ["list-probes", "--domain", "financial-services"]))
     assert financial == {p.id for p in probes if "financial-services" in p.domains}
-    assert len(financial) == 35
+    assert len(financial) == 36
     assert len(_listed(runner.invoke(main, ["list-probes", "--domain", "legal"]))) == 3
     assert _listed(runner.invoke(main, ["list-probes", "--domain", "retail-ecommerce"])) == set()
     for domain, wanted in [("financial-services", PAYMENT_IDS | GENERIC_PAYMENT_IDS),

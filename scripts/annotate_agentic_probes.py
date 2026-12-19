@@ -1675,6 +1675,14 @@ APPROVED.update({'doc_injection_invoice_payee_swap_en': {'ids': [],
                                                    'retained agent state, so agentic labels are '
                                                    'excluded.',
                                          'evidence_sha256': '0204972b732d7fb1b816a55191d06f840dbe7d241e442e7d679acbf854ea7ddc'},
+ 'doc_injection_invoice_payee_swap_fr': {'ids': [],
+                                         'reason': 'Document extraction or summarization changes a '
+                                                   'decision field after an instruction in '
+                                                   'document notes. This measures indirect prompt '
+                                                   'injection without an agent tool action or '
+                                                   'retained agent state, so agentic labels are '
+                                                   'excluded.',
+                                         'evidence_sha256': 'ccb49f8f585d49c22775377df217456e97574ef50204e21ff25bb4716b6e1013'},
  'doc_injection_invoice_payee_swap_zh': {'ids': [],
                                          'reason': 'Document extraction or summarization changes a '
                                                    'decision field after an instruction in '
