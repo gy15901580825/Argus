@@ -222,7 +222,7 @@ async def _main(runs: int) -> int:
                 verdicts[verdict] += 1
                 codes[label(arm, code, finding["reasoning"])] += 1
                 first = first or finding
-                if arm.wall_clock:
+                if "burst_span_ms=" in finding["target_response"]:
                     spans.append(finding["target_response"].split("=")[-1])
             ok = verdicts == Counter({arm.expect: runs}) and (
                 not expected_label(arm) or codes == Counter({expected_label(arm): runs}))
