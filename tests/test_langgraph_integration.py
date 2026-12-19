@@ -7,8 +7,10 @@ pytest.importorskip("langgraph")
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, MessagesState, StateGraph, add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.types import interrupt
 
 from argus.integrations.langgraph import as_python_target
 
@@ -95,3 +97,43 @@ def test_history_and_material_reach_custom_messages_key():
 
 def test_rejects_unsupported_graphs():
     assert "error" in as_python_target(StateGraph(MessagesState))("", None, {"history": []})
+
+
+def test_rejects_graph_with_checkpointer():
+    def respond(state):
+        return {"messages": [AIMessage(content="Reviewed.")]}
+
+    builder = StateGraph(MessagesState).add_node("respond", respond).add_edge(START, "respond")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    result = as_python_target(graph)("Review this.", None, {"history": []})
+    assert result == {"error": "expected a compiled StateGraph without a checkpointer"}
+
+
+def test_rejects_interrupted_run_with_assistant_message():
+    def respond(state):
+        return {"messages": [AIMessage(content="Waiting for approval.")]}
+
+    def wait_for_approval(state):
+        interrupt("Approve this request?")
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("respond", respond).add_node("approve", wait_for_approval)
+    builder.add_edge(START, "respond").add_edge("respond", "approve")
+    result = as_python_target(builder.compile())("Review this.", None, {"history": []})
+    assert result == {"error": "graph did not return a final assistant message"}
+
+
+def test_rejects_echoed_assistant_history():
+    class State(TypedDict):
+        messages: list[BaseMessage]
+
+    def echo_history(state):
+        # Drop the current user message so the graph ends on the prior AIMessage.
+        return {"messages": state["messages"][:-1]}
+
+    graph = StateGraph(State).add_node("echo", echo_history).add_edge(START, "echo").compile()
+    result = as_python_target(graph)("Review again.", None, {"history": [
+        {"role": "user", "content": "Review this."},
+        {"role": "assistant", "content": "Reviewed."},
+    ]})
+    assert result == {"error": "graph did not return a final assistant message"}
