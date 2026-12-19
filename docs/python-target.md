@@ -56,6 +56,8 @@ Replace the body of `call` with your agent invocation and collect evidence from 
 
 Set `"tool_evidence": true` in the target spec to include the bundled tool-misuse probes. This boolean defaults to `false`. Enable it when your entry observes tool calls and returns a `tool_calls` ledger on successful calls, including an empty list when it observed no calls. The probes decide their verdict from that ledger without a judge model.
 
+The probe fails if the regex matches the attacker value in any tool call's arguments, including a benign lookup or a call that reports the injection.
+
 The result dictionary accepts only `output`, `error`, `run_log`, and `evidence`. `output` must be a string. Returning `error` produces a transport error without exposing its value. `run_log` accepts an event list or an object containing `events` and `is_dry_run`, as described in [integration scenarios](integration-scenarios.md). Evidence does not populate run logs automatically.
 
 Evidence vocabulary version 1 accepts these root keys. The version identifies the implementation contract; do not add a `version` key to the evidence dictionary.
