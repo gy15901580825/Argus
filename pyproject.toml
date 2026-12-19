@@ -53,6 +53,7 @@ Documentation = "https://github.com/gy15901580825/Argus/blob/main/docs/cli.md"
 Source = "https://github.com/gy15901580825/Argus"
 Issues = "https://github.com/gy15901580825/Argus/issues"
 Changelog = "https://github.com/gy15901580825/Argus/releases"
+"Hosted platform" = "https://www.at-helper.com/?utm_source=pypi&utm_medium=project_urls"
 
 [project.scripts]
 argus-probe = "argus.cli.__main__:main"

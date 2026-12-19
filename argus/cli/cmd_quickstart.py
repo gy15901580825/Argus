@@ -38,3 +38,4 @@ def cmd_quickstart(out: str) -> None:
     click.echo("It prints the run command for the kind you pick.")
     click.echo("Judged probes (prompt injection, data leakage, ...) need ANTHROPIC_API_KEY or OPENAI_API_KEY, "
                "or another judge chosen with --judge-provider and --judge-model.")
+    click.echo("Visit the hosted platform, ATHelper, at https://www.at-helper.com/?utm_source=cli&utm_medium=quickstart")

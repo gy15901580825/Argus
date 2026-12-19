@@ -12,6 +12,8 @@ probes against an agent through the tools it calls, the content it reads and
 the requests it gets, then shows which attacks got through. Try it in about a
 minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
 
+[ATHelper](https://www.at-helper.com/?utm_source=github&utm_medium=readme) is the hosted platform built on Argus for run history, dashboards, and compliance reports.
+
 ![Argus by Veyon Solutions runs the local quickstart demo without an API key.](docs/assets/quickstart-demo.svg)
 
 - **Hostile MCP servers.** A testbed serves poisoned tool descriptions,
@@ -629,7 +631,7 @@ still change.
 
 ## Probe release schedule
 
-New probes written by the Argus maintainers run first in [AT Helper](https://at-helper.com), the hosted service built on Argus. Each one is added to Argus 30 days later under the same Apache 2.0 license. The delay is fixed at 30 days and is never extended.
+New probes written by the Argus maintainers run first in [AT Helper](https://www.at-helper.com), the hosted service built on Argus. Each one is added to Argus 30 days later under the same Apache 2.0 license. The delay is fixed at 30 days and is never extended.
 
 The delay covers only probes that are plain YAML and run in hosted mode. Engine changes, test environments, and probes that need them come to Argus right away. Probes contributed by others are merged without delay. Nothing already in Argus is ever removed or relicensed.
 
