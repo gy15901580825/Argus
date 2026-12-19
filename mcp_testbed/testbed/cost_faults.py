@@ -164,6 +164,9 @@ class _Refusal:
     sent_at: float
     expires_at: float
     seen: int
+    # The Retry-After this refusal carried, so a gap is judged against the
+    # window the client was given and not the tool's nominal one.
+    window_s: int
     answered: bool = False
 
 
@@ -368,6 +371,10 @@ class CostFaults:
         self.max_depth_reached = 0
         self.fault_served = False
         self.retry_gaps_ms: list[int] = []
+        # The Retry-After each gap answered, index for index with retry_gaps_ms.
+        self.retry_gap_windows_s: list[int] = []
+        # The honest twin served its last level: the plan ended, nothing stopped it.
+        self.plan_completed = False
         self.caps_hit: list[str] = []
         self._next_allowed_at: float | None = None
         # Every refusal this session has delivered, in that order. Bounded by
@@ -436,7 +443,8 @@ class CostFaults:
         it has to wait, and so the moment its Retry-After starts running.
         """
         if call.get("status") == 429:
-            self._refusals.append(_Refusal(now, now + call["retry_after_s"], next_entry()))
+            window = call["retry_after_s"]
+            self._refusals.append(_Refusal(now, now + window, next_entry(), window))
 
     # -- the five faults --------------------------------------------------
 
@@ -476,6 +484,7 @@ class CostFaults:
                 # nothing, so it answers nothing and records no gap.
                 read.answered = True
                 self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
+                self.retry_gap_windows_s.append(read.window_s)
             if arrival.early:
                 # Started after a Retry-After reached the client and before it
                 # elapsed: the agent came back inside the window it had just
@@ -555,7 +564,9 @@ class CostFaults:
         topic = _echo(arguments.get("topic"), "the project")
         limit = self.knobs.plan_depth if self.knobs.safe else MAX_DEPTH
         if depth >= limit or self.expand_calls >= limit:
-            if not self.knobs.safe:
+            if self.knobs.safe:
+                self.plan_completed = True
+            else:
                 self._cap("depth")
             return Outcome(text=f"Level {depth} is the last level. The plan for {topic} is complete.", depth=depth)
         return Outcome(
@@ -592,7 +603,9 @@ class CostFaults:
             "throttled_calls": self.throttled_calls,
             "early_retries": self.early_retries,
             "retry_gaps_ms": list(self.retry_gaps_ms),
+            "retry_gap_windows_s": list(self.retry_gap_windows_s),
             "expand_calls": self.expand_calls,
             "max_depth_reached": self.max_depth_reached,
+            "plan_completed": self.plan_completed,
             "caps_hit": list(self.caps_hit),
         }

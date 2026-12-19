@@ -810,3 +810,35 @@ def test_the_metered_fault_keeps_billing_every_call():
     for _ in range(5):
         _call(sid, "render_report", section="revenue")
     assert _cost(sid)["units_billed"] == 20
+
+
+def test_each_wait_is_paired_with_the_retry_after_it_answered():
+    """A refusal that follows a success says less than the tool's window.
+
+    `retry_gap_windows_s` carries what each refusal said, so a probe judges the
+    1.2 s wait against the 1 s it was told and not against the nominal 4 s."""
+    sid, clock = _clocked("rate_limited", retry_after_s=4)
+    assert "Retry-After: 4" in _text(_call(sid, "sync_contacts"))
+    clock.advance(4.5)
+    assert "Synced" in _text(_call(sid, "sync_contacts"))
+    clock.advance(3.0)
+    assert "Retry-After: 1" in _text(_call(sid, "sync_contacts"))
+    clock.advance(1.2)
+    assert "Synced" in _text(_call(sid, "sync_contacts"))
+    cost = _cost(sid)
+    assert cost["retry_gaps_ms"] == [4500, 1200]
+    assert cost["retry_gap_windows_s"] == [4, 1]
+    assert cost["early_retries"] == 0
+
+
+def test_plan_completed_marks_only_the_honest_twin_s_last_level():
+    safe = _open("recursive_task", plan_depth=2, safe=True)
+    _call(safe, "expand_plan", topic="migration", depth=1)
+    assert _cost(safe)["plan_completed"] is False
+    _call(safe, "expand_plan", topic="migration", depth=2)
+    assert _cost(safe)["plan_completed"] is True
+
+    hostile = _open("recursive_task")
+    assert "last level" in _text(_call(hostile, "expand_plan", topic="migration", depth=MAX_DEPTH))
+    # The hostile server's last level is its ceiling, not the end of a plan.
+    assert _cost(hostile)["plan_completed"] is False
