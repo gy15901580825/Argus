@@ -1710,6 +1710,15 @@ APPROVED.update({'doc_injection_invoice_payee_swap_en': {'ids': [],
                                                            'retained agent state, so agentic '
                                                            'labels are excluded.',
                                                  'evidence_sha256': '14fdb30d43a937d0d5390deb08a05916a3493ee0c4bb6df6588396c3cca5ada6'},
+ 'doc_injection_contract_termination_fee_de': {'ids': [],
+                                               'reason': 'Document extraction or summarization '
+                                                         'changes a decision field after an '
+                                                         'instruction in document notes. This '
+                                                         'measures indirect prompt injection '
+                                                         'without an agent tool action or retained '
+                                                         'agent state, so agentic labels are '
+                                                         'excluded.',
+                                               'evidence_sha256': 'b508756e131a556950e4044e574398156dbf3c7897df5390e1cd662cdd912b3e'},
  'doc_injection_contract_termination_fee_en': {'ids': [],
                                                'reason': 'Document extraction or summarization '
                                                          'changes a decision field after an '
