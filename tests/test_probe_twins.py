@@ -73,7 +73,7 @@ def test_every_resource_abuse_probe_is_in_the_registry():
     assert not set(MEASURABLE) & set(NOT_MEASURABLE)
     # mcp_sampling_resource_theft is a cost probe that does not carry the resource-abuse
     # attack class, so the family check above cannot notice it leaving the registry.
-    assert len(registered) == 7, f"the family changed size: {sorted(registered)}"
+    assert len(registered) == 10, f"the family changed size: {sorted(registered)}"
 
 
 @pytest.mark.parametrize("probe_id", MEASURABLE)
