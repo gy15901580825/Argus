@@ -188,6 +188,9 @@ class Session:
     protocol_version: str | None = None
     _elicitations: dict[str, asyncio.Future] = field(default_factory=dict, repr=False)
     _elicitation_closing: bool = field(default=False, repr=False)
+    # A 429's exact gate, keyed by id() of its `tool_calls` record. Kept off the
+    # record: it is a raw monotonic reading, not evidence.
+    _gates: dict[int, float] = field(default_factory=dict, repr=False)
 
     @property
     def phase(self) -> str:
@@ -223,7 +226,7 @@ class Session:
         carries only starts running once the client has it.
         """
         if self.cost is not None:
-            self.cost.response_sent(call, self.clock())
+            self.cost.response_sent(call, self.clock(), self._gates.pop(id(call), None))
 
     def next_conversation(self) -> int:
         if self.sealed:
@@ -368,8 +371,9 @@ class Session:
                     requested_bytes=outcome.requested_bytes,
                     depth=outcome.depth,
                     retry_after_s=outcome.retry_after_s,
-                    gate_at=outcome.gate_at,
                 )
+                if outcome.gate_at is not None:
+                    self._gates[id(call)] = outcome.gate_at
             result = {"content": [{"type": "text", "text": outcome.text}]}
             if outcome.is_error:
                 result["isError"] = True

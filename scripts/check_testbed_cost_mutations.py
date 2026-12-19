@@ -173,9 +173,16 @@ MUTATIONS = [
     (
         "a-refusal-s-window-runs-to-its-rounded-header-not-its-gate",
         TESTBED,
-        '_Refusal(now, call["gate_at"], next_entry(), call["retry_after_s"])',
+        '_Refusal(now, gate_at, next_entry(), call["retry_after_s"])',
         '_Refusal(now, now + call["retry_after_s"], next_entry(), call["retry_after_s"])',
         f"{TESTBED_TESTS} -k sibling_s_rounded_header",
+    ),
+    (
+        "a-refusal-s-window-runs-to-the-live-gate-not-the-one-it-announced",
+        TESTBED,
+        '_Refusal(now, gate_at, next_entry(), call["retry_after_s"])',
+        '_Refusal(now, self._next_allowed_at, next_entry(), call["retry_after_s"])',
+        f"{TESTBED_TESTS} -k announced_not_the_live",
     ),
     (
         "the-testbed-marks-its-ceiling-as-a-finished-plan",

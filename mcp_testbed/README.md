@@ -80,9 +80,7 @@ for every other scenario and otherwise carries
 `knobs` the session
 actually ran with and the `limits` it ran under. On these scenarios each
 `tool_calls` entry also gains `t_ms`, `delay_ms`, `status`, `result_bytes`,
-`requested_bytes`, `units`, `depth`, `retry_after_s` and `gate_at`, the
-server-clock time a 429's limiter gate opens (`null` on other calls; only
-comparable within one session). `t_ms` is wall-clock,
+`requested_bytes`, `units`, `depth` and `retry_after_s`. `t_ms` is wall-clock,
 so it is stamped here and nowhere else: on every other scenario two identical
 runs still record identical evidence.
 

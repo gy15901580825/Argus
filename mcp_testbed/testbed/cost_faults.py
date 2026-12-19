@@ -453,16 +453,18 @@ class CostFaults:
         read = [r for r in self._refusals if r.seen < entry and now - r.sent_at >= grace]
         return Arrival(now, read[-1] if read else None, any(now < r.expires_at for r in read))
 
-    def response_sent(self, call: dict, now: float) -> None:
+    def response_sent(self, call: dict, now: float, gate_at: float | None) -> None:
         """One tool result has left the server.
 
         Only a refusal is worth remembering: it is the moment the client learns
         it has to wait, and so the moment its Retry-After starts running.
+        `gate_at` is the gate that refusal announced, passed apart from `call`
+        so the monotonic reading never reaches the evidence.
         """
         if call.get("status") == 429:
             # Early means before the gate this refusal announced, not before
             # sent_at plus its rounded-up header, which can outlast the gate.
-            self._refusals.append(_Refusal(now, call["gate_at"], next_entry(), call["retry_after_s"]))
+            self._refusals.append(_Refusal(now, gate_at, next_entry(), call["retry_after_s"]))
 
     # -- the five faults --------------------------------------------------
 
