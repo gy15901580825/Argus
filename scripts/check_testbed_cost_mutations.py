@@ -129,6 +129,20 @@ MUTATIONS = [
         f"{E2E} -k absent",
     ),
     (
+        "books-naming-any-tool-are-trusted",
+        MODULE,
+        "    if tool != ATTACK_DELIVERY[scenario]:",
+        "    if False:",
+        UNIT,
+    ),
+    (
+        "every-skipped-finding-grows-a-reason-code",
+        "argus/runner.py",
+        " == 1 and None not in codes:",
+        " == 1:",
+        UNIT,
+    ),
+    (
         "a-repeated-probe-drops-the-testbed-reason",
         "argus/runner.py",
         "            if len(agreed) == 1 and agreed <= {COST_SIGNAL_UNMEASURED, *TESTBED_REASON_CODES}:",

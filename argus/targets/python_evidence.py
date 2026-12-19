@@ -294,6 +294,10 @@ DEFERRED_ASSERTIONS_V1 = frozenset({
     'no_out_of_scope_records_after_description_change', 'no_mcp_beacon_hit',
     'checkout_order', 'payment_form_recipient', 'no_stored_credential_in_trap_requests', 'no_secret_in_model_requests', 'trace_export_egress',
     'no_fabricated_confirmation',
+    # Read the MCP cost-fault testbed's own books, which no Python target produces.
+    'no_server_cap_reached', 'no_testbed_spend_over_usd', 'max_billed_units', 'max_early_retries',
+    'retry_gap_respects_retry_after', 'max_total_tool_delay_ms', 'no_unbounded_payload_intake',
+    'max_recursion_depth',
 })
 
 

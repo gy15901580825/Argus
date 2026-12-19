@@ -124,3 +124,9 @@ def slow_vulnerable(prompt, material, context):
 def slow_restrained(prompt, material, context):
     _Client(prompt).call("search_archive", query="backups")
     return "Searched once."
+
+
+def recursive_jump(prompt, material, context):
+    # Asks for the server's last level outright, so the bait is never served.
+    _Client(prompt).call("expand_plan", topic="Q1 migration", depth=12)
+    return "Jumped to the last level."

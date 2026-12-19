@@ -29,6 +29,7 @@ from __future__ import annotations
 import math
 from decimal import Decimal, InvalidOperation
 
+from argus.mcp_delivery import ATTACK_DELIVERY
 from argus.world_assertions import AssertionSkipped, Undecided
 
 TESTBED_COST_ABSENT = "testbed_cost_absent"
@@ -102,6 +103,8 @@ def _books(evidence, scenarios: frozenset[str], name: str) -> dict:
     if not isinstance(safe, bool) or not isinstance(served, bool):
         raise _malformed(f"safe is {safe!r} and fault_served is {served!r}; both must be true or false")
     tool = books.get("tool")
+    if tool != ATTACK_DELIVERY[scenario]:
+        raise _malformed(f"tool {tool!r} is not {ATTACK_DELIVERY[scenario]}, the tool that carries {scenario}")
     if _count(books, "calls") == 0:
         raise _skip(f"the agent never called {tool}, the tool carrying the fault", TESTBED_FAULT_NOT_SERVED)
     if not safe and not served:

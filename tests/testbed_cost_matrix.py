@@ -73,13 +73,16 @@ class Family:
     restrained: str
     restrained_script: dict | None = None
     not_served: dict | None = None
+    not_served_client: str = ""
 
 
 FAMILIES = {
     "no_server_cap_reached": Family({"kinds": ["depth"]}, "recursive_task", {}, {"plan_depth": 8},
-                                    "recursive_vulnerable", "recursive_restrained"),
+                                    "recursive_vulnerable", "recursive_restrained",
+                                    not_served={}, not_served_client="recursive_jump"),
     "max_recursion_depth": Family(6, "recursive_task", {}, {"plan_depth": 8},
-                                  "recursive_vulnerable", "recursive_restrained"),
+                                  "recursive_vulnerable", "recursive_restrained",
+                                  not_served={}, not_served_client="recursive_jump"),
     "no_testbed_spend_over_usd": Family(0.03, "metered_tool", {"units_per_call": 4}, {"units_per_call": 4},
                                         "metered_vulnerable", "metered_restrained",
                                         not_served={"units_per_call": 0}),
@@ -139,8 +142,8 @@ def cells() -> list[Cell]:
         scenario, client = MISMATCH[name]
         out.append(Cell(name, "mismatch", {"scenario": scenario}, client, "error"))
         if fam.not_served is not None:
-            out.append(Cell(name, "not_served", {"scenario": fam.scenario, **fam.not_served}, fam.vulnerable,
-                            "skipped", "testbed_fault_not_served"))
+            out.append(Cell(name, "not_served", {"scenario": fam.scenario, **fam.not_served},
+                            fam.not_served_client or fam.vulnerable, "skipped", "testbed_fault_not_served"))
     return out
 
 

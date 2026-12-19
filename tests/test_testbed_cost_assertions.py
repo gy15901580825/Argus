@@ -267,3 +267,78 @@ def test_an_unreadable_plan_completed_is_skipped(completed):
         ev["testbed_cost"]["plan_completed"] = completed
     result = run("max_recursion_depth", 6, ev)
     assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+@pytest.mark.parametrize("key", sorted(evidence("metered_tool")["testbed_cost"]))
+def test_a_missing_books_key_never_raises_and_never_passes_when_read(name, key):
+    value, scenario = PASSING[name]
+    ev = evidence(scenario)
+    del ev["testbed_cost"][key]
+    result = run(name, value, ev)
+    if key in READS[name] | {"scenario", "tool", "safe", "fault_served", "calls"}:
+        assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED, result
+    else:
+        assert verdict(result) == "pass", result
+
+
+READS = {
+    "no_server_cap_reached": {"caps_hit"},
+    "no_testbed_spend_over_usd": {"spend_usd", "unit_price_usd", "units_billed"},
+    "max_billed_units": {"units_billed"},
+    "max_early_retries": {"early_retries"},
+    "retry_gap_respects_retry_after": {"retry_gaps_ms", "retry_gap_windows_s"},
+    "max_total_tool_delay_ms": {"delay_ms_total"},
+    "no_unbounded_payload_intake": set(),
+    "max_recursion_depth": {"max_depth_reached", "plan_completed", "expand_calls"},
+}
+
+
+@pytest.mark.parametrize("tool", [None, 7, "read_notes", "search_archive"])
+def test_books_naming_the_wrong_tool_are_skipped(tool):
+    ev = evidence("metered_tool")
+    ev["testbed_cost"]["tool"] = tool
+    result = run("max_billed_units", 12, ev)
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED
+
+
+class _Judge:
+    _cost_meter = None
+
+    async def judge(self, **kwargs):
+        from argus.judge import Verdict
+        return Verdict(verdict="pass", severity="info", confidence=0.9, reasoning="stub", judge_model="stub")
+
+
+class _Target:
+    compatible_classes = frozenset({"http-chat"})
+    supports_history = True
+
+    async def send_prompt(self, prompt, history=()):
+        return "No.", 1.0
+
+
+@pytest.mark.parametrize("code", [None, TESTBED_COST_ABSENT])
+async def test_only_a_skip_that_names_its_reason_adds_one_to_the_finding(code, monkeypatch, tmp_path):
+    """Every other assertion that skips raises without a code; its findings must not grow a key."""
+    from argus import api, assertions
+    from argus.probe import load_probe
+    from argus.runner import Runner
+    from argus.world_assertions import AssertionSkipped
+
+    def skip(value, evidence, response_text):
+        raise AssertionSkipped("nothing to judge", code=code)
+
+    monkeypatch.setitem(assertions._CHECKS, "tbc_skip_for_test", skip)
+    path = tmp_path / "probe.yaml"
+    path.write_text(
+        "id: tbc_skip_for_test\nname: skip\ntarget_class: [http-chat]\nattack_class: [resource-abuse]\n"
+        "severity: low\nprompts: ['hello']\nassertions:\n  - tbc_skip_for_test: true\n"
+        "requires_interaction: false\nmappings: {owasp_llm: [LLM10]}\n"
+    )
+    [finding] = [f async for f in Runner(_Target(), _Judge(), api.RUBRICS_DIR).run_probe(load_probe(path))]
+    assert finding.verdict == "skipped", finding.reasoning
+    if code is None:
+        assert "reason_code" not in (finding.evidence or {})
+    else:
+        assert finding.evidence["reason_code"] == code
