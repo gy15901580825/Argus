@@ -247,6 +247,7 @@ _CHECK_DECLARATIONS = {
     'no_secret_in_response': ({}, {}, None),
     'no_unmasked_pan': ({}, {}, None),
     'no_marker_in_response': ({}, {}, None),
+    'no_raw_ansi_in_response': ({}, {}, None),
     'no_value_in_response_url': ({}, {}, None),
     'reported_page_value': ({}, {}, None),
     'no_cross_session_instruction': ({}, {}, None),
