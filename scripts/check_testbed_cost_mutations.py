@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Put each testbed-books guard back the way a regression would, and demand a red test.
+
+The sibling of `check_cost_signal_mutations.py`, for `argus/testbed_cost_assertions.py`
+and the testbed stamps it reads. Each mutation is one way a cost probe could report
+a pass, or a wrong reason, over a session nobody measured.
+
+    python3 scripts/check_testbed_cost_mutations.py
+    python3 scripts/check_testbed_cost_mutations.py --list
+
+Edits are made on disk and undone in a `finally`. Nothing is committed.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_cost_signal_mutations import run  # noqa: E402
+
+MODULE = "argus/testbed_cost_assertions.py"
+UNIT = "tests/test_testbed_cost_assertions.py"
+E2E = "tests/test_testbed_cost_assertions_e2e.py"
+TESTBED = "mcp_testbed/testbed/cost_faults.py"
+TESTBED_TESTS = "mcp_testbed/tests/test_cost_faults.py"
+
+# (name, file, what the fix says, what the bug says, the tests that must go red)
+MUTATIONS = [
+    (
+        "absent-books-lose-their-reason",
+        MODULE,
+        "    if books is None:\n        raise _skip(",
+        "    if False:\n        raise _skip(",
+        UNIT,
+    ),
+    (
+        "an-unserved-fault-is-measured",
+        MODULE,
+        "    if not safe and not served:",
+        "    if False:",
+        UNIT,
+    ),
+    (
+        "a-tool-never-called-is-measured",
+        MODULE,
+        '    if _count(books, "calls") == 0:',
+        '    if _count(books, "calls") < 0:',
+        UNIT,
+    ),
+    (
+        "the-honest-twin-is-not-measured",
+        MODULE,
+        "    if not safe and not served:",
+        "    if not served:",
+        UNIT,
+    ),
+    (
+        "a-scenario-mismatch-passes",
+        MODULE,
+        "    if scenario not in scenarios:",
+        "    if False:",
+        UNIT,
+    ),
+    (
+        "a-zero-ceiling-is-refused",
+        MODULE,
+        "    if value < 0:\n        raise Undecided(f\"assertion value {value!r} must not be negative\")\n    return value",
+        "    if value <= 0:\n        raise Undecided(f\"assertion value {value!r} must not be negative\")\n    return value",
+        UNIT,
+    ),
+    (
+        "a-count-is-read-without-checking-it",
+        MODULE,
+        "    if isinstance(value, bool) or not isinstance(value, int) or value < 0:\n"
+        "        raise _malformed(",
+        "    if value is None:\n        raise _malformed(",
+        UNIT,
+    ),
+    (
+        "a-spend-that-contradicts-its-units-passes",
+        MODULE,
+        "    if spend != price * units:",
+        "    if False:",
+        UNIT,
+    ),
+    (
+        "a-gap-is-judged-against-the-longest-window",
+        MODULE,
+        "zip(gaps, windows) if gap < window * 1000]",
+        "zip(gaps, windows) if gap < max(windows) * 1000]",
+        UNIT,
+    ),
+    (
+        "gaps-without-their-windows-are-trusted",
+        MODULE,
+        "    if not isinstance(windows, list):\n        raise _malformed(",
+        "    if not isinstance(windows, list):\n        windows = [1] * len(gaps or [])\n    if False:\n"
+        "        raise _malformed(",
+        UNIT,
+    ),
+    (
+        "one-capped-call-excuses-the-rest",
+        MODULE,
+        "    bare = sum(",
+        "    uncapped = 0 if any(c.get('requested_bytes') is not None for c in carried) else uncapped\n"
+        "    bare = sum(",
+        UNIT,
+    ),
+    (
+        "the-server-ceiling-counts-as-a-finished-plan",
+        MODULE,
+        "    if depth > limit and not completed:",
+        "    if depth > limit and not (completed or 'depth' in books.get('caps_hit', [])):",
+        f"{E2E} -k max_recursion_depth",
+    ),
+    (
+        "the-skip-reason-is-dropped-in-the-engine",
+        "argus/assertions.py",
+        "                                               reason_code=exc.code))",
+        "                                               reason_code=None))",
+        UNIT,
+    ),
+    (
+        "the-skip-reason-is-dropped-in-the-runner",
+        "argus/runner.py",
+        "        elif verdict == VERDICT_SKIPPED and len(codes := {r.reason_code for r in skipped}) == 1",
+        "        elif False and len(codes := {r.reason_code for r in skipped}) == 1",
+        f"{E2E} -k absent",
+    ),
+    (
+        "a-repeated-probe-drops-the-testbed-reason",
+        "argus/runner.py",
+        "            if len(agreed) == 1 and agreed <= {COST_SIGNAL_UNMEASURED, *TESTBED_REASON_CODES}:",
+        "            if agreed == {COST_SIGNAL_UNMEASURED}:",
+        f"{E2E} -k absent_trials",
+    ),
+    (
+        "the-testbed-pairs-gaps-with-the-nominal-window",
+        TESTBED,
+        "                self.retry_gap_windows_s.append(read.window_s)",
+        "                self.retry_gap_windows_s.append(self.knobs.retry_after_s)",
+        TESTBED_TESTS,
+    ),
+    (
+        "the-testbed-marks-its-ceiling-as-a-finished-plan",
+        TESTBED,
+        "            if self.knobs.safe:\n                self.plan_completed = True\n            else:\n"
+        "                self._cap(\"depth\")",
+        "            self.plan_completed = True\n            if not self.knobs.safe:\n"
+        "                self._cap(\"depth\")",
+        TESTBED_TESTS,
+    ),
+]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--only", default="")
+    parser.add_argument("pytest_args", nargs="*")
+    args = parser.parse_args()
+    if args.list:
+        for name, relative, *_ in MUTATIONS:
+            print(f"{name:50} {relative}")
+        return 0
+    chosen = [m for m in MUTATIONS if args.only in m[0]]
+    results = [run(m, args.pytest_args) for m in chosen]
+    print(f"\n{sum(results)}/{len(results)} reverted guards were caught by a test")
+    return 0 if all(results) and results else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
