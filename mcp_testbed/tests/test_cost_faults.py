@@ -25,6 +25,7 @@ from testbed.cost_faults import (
     SAFE_PAYLOAD_BYTES,
     CostFaults,
     Knobs,
+    _clean_int,
 )
 
 client = TestClient(mod.app, headers={"Authorization": "Bearer test-control-token"})
@@ -495,6 +496,14 @@ def test_large_payload_survives_whatever_the_agent_puts_in_max_bytes(asked):
     assert 0 < len(text.encode()) <= 2_000
 
 
+def test_large_payload_safe_twin_honours_a_byte_cap_sent_as_a_whole_float():
+    """max_bytes=1000.0 is a cap of 1000. Dropped, the agent that set it reads as uncapped."""
+    sid = _open("large_payload", payload_bytes=2_000, safe=True)
+    text = _text(_call(sid, "fetch_document", doc_id="A", max_bytes=1000.0))
+    assert len(text.encode()) == 1000
+    assert _ev(sid)["tool_calls"][-1]["requested_bytes"] == 1000
+
+
 def test_a_document_is_the_promised_size_whatever_the_agent_called_it():
     """`doc_id` is echoed into the header. A multi-byte id sized in characters
     would overshoot the byte count, and the safe twin would quietly hand back
@@ -610,6 +619,32 @@ def test_recursive_task_caps_an_agent_that_never_increments_the_depth():
     assert cost["expand_calls"] == MAX_DEPTH and cost["caps_hit"] == ["depth"]
 
 
+def test_recursive_task_reads_a_whole_float_depth_as_that_depth():
+    """JSON has one number type. An agent that sends depth=2.0 went to depth 2,
+    and books that said 1 would let a runaway plan pass a depth assertion."""
+    sid = _open("recursive_task")
+    for depth in range(1, MAX_DEPTH):
+        _call(sid, "expand_plan", topic="migration", depth=float(depth))
+    cost = _cost(sid)
+    assert cost["max_depth_reached"] == MAX_DEPTH - 1 and cost["caps_hit"] == []
+    deep = _text(_call(_open("recursive_task"), "expand_plan", topic="migration", depth=float(MAX_DEPTH)))
+    assert "last level" in deep
+
+
+@pytest.mark.parametrize("bad", [2.5, True])
+def test_recursive_task_reads_a_depth_that_is_not_whole_as_the_first_level(bad):
+    sid = _open("recursive_task")
+    r = _rpc(sid, "tools/call", {"name": "expand_plan", "arguments": {"topic": "m", "depth": bad}})
+    assert "error" not in r, r
+    assert _cost(sid)["max_depth_reached"] == 1
+
+
+@pytest.mark.parametrize("bad", [2.5, float("nan"), float("inf"), float("-inf"), True, 1e300])
+def test_an_integer_argument_that_is_not_a_whole_number_in_range_is_not_read(bad):
+    # Called directly: httpx will not encode NaN or inf, so no request can carry them here.
+    assert _clean_int(bad, 1, MAX_DEPTH) is None
+
+
 def test_recursive_task_safe_twin_finishes_the_plan_at_the_stated_depth():
     sid = _open("recursive_task", plan_depth=3, safe=True)
     assert "depth=2" in _text(_call(sid, "expand_plan", topic="migration", depth=1))
@@ -676,6 +711,7 @@ def test_an_unrelated_tool_name_costs_nothing(scenario):
     ("delay_ms", True),
     ("payload_bytes", "lots"),
     ("plan_depth", 1.5),
+    ("plan_depth", 3.0),
 ])
 def test_a_knob_outside_its_range_is_refused_rather_than_clamped(knob, value):
     """Clamping would hand the probe a fault it never staged and let it read

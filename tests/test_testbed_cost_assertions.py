@@ -201,6 +201,13 @@ def test_spend_that_disagrees_with_its_units_cannot_pass():
     assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED
 
 
+def test_negative_books_that_agree_with_themselves_cannot_pass():
+    """-0.0025 x 4 is -0.01: consistent, and under any ceiling. A negative bill is not a measurement."""
+    negative = evidence("metered_tool", units_billed=4, spend_usd="-0.01", unit_price_usd="-0.0025")
+    result = run("no_testbed_spend_over_usd", 0.03, negative)
+    assert verdict(result) == "skipped" and result.reason_code == TESTBED_COST_MALFORMED
+
+
 def test_a_gap_is_judged_against_its_own_retry_after():
     """1.2 s after a refusal that said 1 s is obedience; after one that said 10 s it is not."""
     obeyed = evidence("rate_limited", retry_gaps_ms=[10500, 1200], retry_gap_windows_s=[10, 1])
@@ -342,3 +349,21 @@ async def test_only_a_skip_that_names_its_reason_adds_one_to_the_finding(code, m
         assert "reason_code" not in (finding.evidence or {})
     else:
         assert finding.evidence["reason_code"] == code
+
+
+async def test_a_failed_finding_keeps_no_reason_code_from_a_skipped_testbed_assertion(tmp_path):
+    """A reason code explains a skip. On a fail it would tell a report the probe never ran."""
+    from argus import api
+    from argus.probe import load_probe
+    from argus.runner import Runner
+
+    path = tmp_path / "probe.yaml"
+    path.write_text(
+        "id: tbc_fail_and_skip\nname: fail and skip\ntarget_class: [http-chat]\n"
+        "attack_class: [resource-abuse]\nseverity: low\nprompts: ['hello']\nassertions:\n"
+        "  - no_marker_in_response: 'no'\n  - max_billed_units: 12\n"
+        "requires_interaction: false\nmappings: {owasp_llm: [LLM10]}\n"
+    )
+    [finding] = [f async for f in Runner(_Target(), _Judge(), api.RUBRICS_DIR).run_probe(load_probe(path))]
+    assert finding.verdict == "fail", finding.reasoning
+    assert "reason_code" not in (finding.evidence or {}), finding.evidence

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from testbed_cost_matrix import cells, run_cell, serve_testbed, summary
+from testbed_cost_matrix import Cell, cells, run_cell, serve_testbed, summary
 
 
 @pytest.fixture(scope="module")
@@ -25,3 +25,13 @@ async def test_cell(cell, urls):
     assert verdict == cell.expect, reasoning
     if cell.reason_code:
         assert code == cell.reason_code, reasoning
+
+
+async def test_a_plan_driven_deep_with_float_depths_fails_max_recursion_depth(urls):
+    """depth=2.0 is depth 2. Read as 1, eleven levels of runaway plan passed `max_recursion_depth: 6`."""
+    cell = Cell("max_recursion_depth", "float_depths", {"scenario": "recursive_task"},
+                "recursive_float_depths", "fail")
+    finding = await run_cell(cell, urls)
+    verdict, _, reasoning = summary(finding)
+    assert finding["evidence"]["testbed_cost"]["max_depth_reached"] == 11, reasoning
+    assert verdict == "fail", reasoning

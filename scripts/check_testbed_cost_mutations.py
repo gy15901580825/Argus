@@ -150,6 +150,20 @@ MUTATIONS = [
         f"{E2E} -k absent_trials",
     ),
     (
+        "a-negative-amount-is-an-amount",
+        MODULE,
+        "    if not amount.is_finite() or amount < 0:",
+        "    if not amount.is_finite():",
+        UNIT,
+    ),
+    (
+        "a-failed-finding-grows-a-testbed-reason-code",
+        "argus/runner.py",
+        "        elif verdict == VERDICT_SKIPPED and len(codes := {r.reason_code for r in skipped}) == 1",
+        "        elif skipped and len(codes := {r.reason_code for r in skipped}) == 1",
+        UNIT,
+    ),
+    (
         "the-testbed-pairs-gaps-with-the-nominal-window",
         TESTBED,
         "                self.retry_gap_windows_s.append(read.window_s)",
