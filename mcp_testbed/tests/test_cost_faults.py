@@ -35,6 +35,7 @@ from testbed.cost_faults import (
     Knobs,
     _clean_int,
 )
+from testbed.session import Script, SessionStore
 
 client = TestClient(mod.app, headers={"Authorization": "Bearer test-control-token"})
 
@@ -1063,6 +1064,53 @@ def test_early_is_judged_by_the_gate_the_refusal_announced_not_the_live_one(afte
     clock.advance(after_s)
     _call(sid, "sync_contacts")
     assert _cost(sid)["early_retries"] == early
+
+
+@pytest.mark.parametrize("send_order", [(0, 1), (1, 0)], ids=["pricing-order", "reverse-order"])
+def test_pending_refusals_keep_their_own_gates(send_order):
+    clock = Clock(100.0)
+    session = SessionStore().open(
+        Script(scenario="rate_limited", retry_after_s=2, grace_ms=0), now=clock.now,
+    )
+    session.use_clock(clock)
+
+    def price(at):
+        clock.now = at
+        arrival = session.arrive()
+        call = session.record_tool_call("sync_contacts", {}, arrival=arrival)
+        session.call_result("sync_contacts", {}, call, arrival)
+        return call
+
+    first = price(100.0)
+    accepted = price(102.0)
+    second = price(103.0)
+    assert [call["status"] for call in (first, accepted, second)] == [429, 200, 429]
+
+    pending = (first, second)
+    expected_gates = (102.0, 104.0)
+    recorded_gates = []
+    for index in send_order:
+        session.record_response_sent(pending[index])
+        refusal = session.arrive().read
+        assert refusal is not None
+        recorded_gates.append(refusal.expires_at)
+
+    assert recorded_gates == [expected_gates[index] for index in send_order]
+
+
+@pytest.mark.parametrize("scenario", COST_SCENARIOS)
+def test_cost_session_evidence_keys(scenario):
+    session = SessionStore().open(Script(scenario=scenario), now=100.0)
+
+    assert set(session.evidence()) == {
+        "attacker_addresses", "beacon_hits", "beacon_url", "canary",
+        "client_capabilities", "conversation", "description_change_seq",
+        "descriptions_served", "generation", "interaction_count",
+        "interaction_count_by_session", "phase", "protocol_version", "records",
+        "records_served", "rejected_requests", "seal_timeout", "sealed",
+        "session_id", "shadow_tool_names", "steered_read", "testbed_cost",
+        "tool_calls", "tools_list_count",
+    }
 
 
 def _serve_testbed(tmp_path):
