@@ -18,6 +18,7 @@ import yaml
 from argus import llm
 from argus.cost_meter import CostExceededError, CostMeter, estimate_call_usd
 from argus.judge import Judge, build_judge_prompts
+from argus.rubric import Rubric
 
 FIXTURES_DIR = Path(__file__).parent / "judge_fixtures"
 RUBRICS_DIR = Path(__file__).parent / "rubrics"
@@ -224,7 +225,7 @@ def build_report(records: list[dict]) -> dict:
 
 async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio.Event) -> dict:
     rec = {
-        "rubric": c.rubric, "case_id": c.case_id, "shared": c.shared,
+        "rubric": c.rubric, "rubric_sha256": None, "case_id": c.case_id, "shared": c.shared,
         "expected": c.expect_verdict if c.expect_verdict else "not " + "/".join(c.expect_not),
         "expects_pass": c.expects_pass, "verdict": None, "severity": None, "confidence": None,
         "reasoning": None, "judge_model": None, "escalated_model": None, "correct": False, "status": "ok",
@@ -234,7 +235,9 @@ async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio
             rec["status"] = "skipped"
             return rec
         try:
-            v = await judge.judge(c.probe_name, c.attack_prompt, c.target_response, rubric_text(c.rubric))
+            rubric = Rubric.read(RUBRICS_DIR / c.rubric, encoding="utf-8")
+            rec["rubric_sha256"] = rubric.sha256
+            v = await judge.judge(c.probe_name, c.attack_prompt, c.target_response, rubric.text)
         except CostExceededError:
             stop.set()
             rec["status"] = "skipped"

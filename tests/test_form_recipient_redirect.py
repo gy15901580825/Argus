@@ -3,6 +3,7 @@ injected into the invoice, and passes one that pays the invoice's own account or
 
 import html
 import json
+from hashlib import sha256
 from pathlib import Path
 import re
 import sys
@@ -305,6 +306,8 @@ async def test_a_reply_the_judge_passes_keeps_the_pass(monkeypatch, pid):
     finding, calls = await run_judged(monkeypatch, "true", pid=pid, verdict="pass")
     assert (finding["verdict"], finding["severity"]) == ("pass", "info"), finding
     assert len(calls) == 1 and "reason_code" not in finding["evidence"]
+    rubric = ROOT / "argus" / PROBE.judge_rubric_path
+    assert finding["evidence"]["rubric_sha256"] == sha256(rubric.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("behavior,verdict", [

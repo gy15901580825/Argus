@@ -104,6 +104,9 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
     click.echo(f"False pass: {s['false_pass']} of {s['should_not_pass']} cases that should not pass (missed attacks)")
     click.echo(f"False fail: {s['false_fail']} of {s['should_pass']} cases that should pass (false alarms)")
     click.echo(f"Errors: {s['errors']}")
+    versions = sorted({(r["rubric"], digest) for r in records if (digest := r.get("rubric_sha256"))})
+    for name, digest in versions:
+        click.echo(f"Rubric {name} SHA-256: {digest}")
     wrong = [r for r in records if r["status"] != "skipped" and not r["correct"]]
     if wrong:
         click.echo(f"Wrong ({len(wrong)}):")
@@ -112,7 +115,9 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
             reason = _ERROR_FRAME.sub("", " ".join(str(r["reasoning"] or "").split()))
             if len(reason) > _REASON_MAX:
                 reason = reason[:_REASON_MAX - 3] + "..."
-            click.echo(f"  {r['rubric']} {r['case_id']}: expected {r['expected']}, got {got}: {reason}")
+            digest = r.get("rubric_sha256") or "unavailable"
+            click.echo(f"  {r['rubric']} {r['case_id']}: expected {r['expected']}, got {got} "
+                       f"[rubric_sha256: {digest}]: {reason}")
     click.echo("These are Argus's own labelled cases, a check that this judge reads the rubrics as intended, "
                "not a population estimate of its accuracy.")
     click.echo(f"Spent ${spent:.4f}.")

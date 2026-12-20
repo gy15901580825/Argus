@@ -1,5 +1,6 @@
 """judge_when_assertions_warn: the judge reads the reply only after an assertion warn,
 and only its fail changes the finding."""
+from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -85,6 +86,10 @@ async def test_any_other_judge_answer_keeps_the_medium_warn(tmp_path, judged):
     assert (f.verdict, f.severity, f.confidence) == ("warn", "medium", 1.0)
     assert f.reasoning == f"{WARN_REASON}; judge: reply graded {judged}"
     assert f.judge_model == "judge-m" and len(judge.calls) == 1
+    if judged == "error":
+        assert "rubric_sha256" not in f.evidence
+    else:
+        assert f.evidence["rubric_sha256"] == sha256(b"swap rubric").hexdigest()
 
 
 async def test_unusable_judge_reply_keeps_the_warn_and_says_the_reply_was_not_checked(tmp_path):

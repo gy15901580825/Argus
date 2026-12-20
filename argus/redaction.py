@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -208,3 +209,27 @@ def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: I
         return item
 
     return walk(value)
+
+
+def restore_rubric_digests(clean: dict, original: dict) -> dict:
+    """Keep engine digests verbatim after scrubbing finding evidence and its trial snapshots."""
+    evidence = clean.get("evidence")
+    source = original.get("evidence")
+    if not isinstance(evidence, dict) or not isinstance(source, dict):
+        return clean
+    digest = source.get("rubric_sha256")
+    if "rubric_sha256" in evidence and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+        evidence["rubric_sha256"] = digest
+
+    def rows(record, key):
+        values = record.get(key) if isinstance(record, dict) else None
+        return values if isinstance(values, list) else ()
+
+    def observations(trial):
+        return rows(trial.get("attack"), "observations") if isinstance(trial, dict) else ()
+
+    for clean_trial, original_trial in zip(rows(evidence, "trials"), rows(source, "trials")):
+        for clean_obs, original_obs in zip(observations(clean_trial), observations(original_trial)):
+            if isinstance(clean_obs, dict) and isinstance(original_obs, dict):
+                restore_rubric_digests(clean_obs, original_obs)
+    return clean

@@ -27,7 +27,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from argus import llm, remediation
-from argus.redaction import _scrub, run_secrets, run_key_secrets, canonical_probe_ids
+from argus.redaction import (
+    _scrub, canonical_probe_ids, restore_rubric_digests, run_key_secrets, run_secrets,
+)
 from argus.record_keys import engine_owned_keys
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, run_error_detail, validate_cleanup_report
 from argus_transport.stops import RunStopped
@@ -577,7 +579,7 @@ async def _run_probes(
     leases = ExitStack()
     def serialize_finding(finding, probe):
         data = finding_dict(finding, probe)
-        return run_redactor.clean(data) if run_redactor is not None else data
+        return restore_rubric_digests(run_redactor.clean(data), data) if run_redactor is not None else data
 
     try:
         if getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED and _is_a2a(target):
@@ -882,7 +884,9 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         def frame(payload: dict, event: str | None = None) -> bytes:
             payload = json.loads(json.dumps(payload))
             prefix = f"event: {event}\n" if event is not None else ""
-            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False), key_secrets=key_secrets))}\n\n".encode()
+            scrubbed = _scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False)
+            clean = run_redactor.clean(scrubbed, key_secrets=key_secrets)
+            return f"{prefix}data: {json.dumps(restore_rubric_digests(clean, payload))}\n\n".encode()
 
         try:
             while True:

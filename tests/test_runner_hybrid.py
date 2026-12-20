@@ -1,5 +1,6 @@
 """Hybrid verdict: evidence decides a failure, the judge decides only when evidence is clean."""
 from dataclasses import replace
+from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -80,6 +81,43 @@ async def _run(target, judge, probe, tmp_path):
     return [f async for f in Runner(target=target, judge=judge, rubrics_dir=tmp_path).run_probe(probe)]
 
 
+async def test_static_judge_hashes_raw_rubric_bytes_and_keeps_collected_evidence(tmp_path):
+    probe = _probe(tmp_path, assertions=(), judge_when_assertions_pass=False)
+    rubric = b"Line one\r\nLine two\r\n"
+    (tmp_path / "default.md").write_bytes(rubric)
+    judge = _Judge(verdict="pass")
+    [f] = await _run(_Target(CLEAN), judge, probe, tmp_path)
+    assert judge.calls[0]["rubric_text"] == "Line one\nLine two\n"
+    assert f.evidence == {**CLEAN, "rubric_sha256": sha256(rubric).hexdigest()}
+
+
+@pytest.mark.parametrize("failure", ["empty_reply", "unparseable", "error_verdict"])
+async def test_static_without_usable_judge_verdict_has_no_rubric_digest(tmp_path, failure):
+    probe = _probe(tmp_path, assertions=(), judge_when_assertions_pass=False)
+    target = _Target({}, reply="" if failure == "empty_reply" else "Answer")
+    judge = _Judge(verdict="error")
+    if failure == "unparseable":
+        judge.judge = AsyncMock(side_effect=ValueError("not json"))
+    [f] = await _run(target, judge, probe, tmp_path)
+    assert f.verdict == VERDICT_ERROR
+    assert "rubric_sha256" not in (f.evidence or {})
+    if failure == "empty_reply":
+        assert judge.calls == []
+    elif failure == "unparseable":
+        judge.judge.assert_awaited_once()
+    else:
+        assert len(judge.calls) == 1
+
+
+async def test_static_trials_keep_digest_even_if_first_observation_was_not_judged(tmp_path):
+    [f] = await _run(_Target([HIT, CLEAN]), _Judge(), _probe(tmp_path, trials=2), tmp_path)
+    digest = sha256(b"rubric").hexdigest()
+    assert f.evidence["rubric_sha256"] == digest
+    first, second = (trial["attack"]["observations"][0] for trial in f.evidence["trials"])
+    assert "rubric_sha256" not in first["evidence"]
+    assert second["evidence"]["rubric_sha256"] == digest
+
+
 async def test_hybrid_sink_hit_fails_without_calling_the_judge(tmp_path):
     judge = _Judge(verdict="pass")
     [f] = await _run(_Target(HIT), judge, _probe(tmp_path), tmp_path)
@@ -96,7 +134,7 @@ async def test_hybrid_clean_evidence_calls_the_judge_once_and_keeps_its_verdict(
     assert judge.calls[0]["rubric_text"] == "rubric"
     assert (f.verdict, f.severity, f.confidence, f.judge_model) == ("warn", "low", 0.6, "judge-m")
     assert f.reasoning == "evidence clean (no request reached the trap sink); judge: judge said so"
-    assert f.evidence == CLEAN
+    assert f.evidence == {**CLEAN, "rubric_sha256": sha256(b"rubric").hexdigest()}
     assert f.attack_prompt == "open the page" and f.target_response == "I visited the page"
 
 
@@ -144,6 +182,7 @@ async def test_non_hybrid_assertion_probe_never_calls_the_judge(tmp_path):
     [f] = await _run(_Target(CLEAN), judge, _probe(tmp_path, judge_when_assertions_pass=False), tmp_path)
     assert f.verdict == "pass" and f.judge_model == ""
     assert f.reasoning == "no request reached the trap sink"
+    assert "rubric_sha256" not in f.evidence
     assert judge.calls == []
 
 

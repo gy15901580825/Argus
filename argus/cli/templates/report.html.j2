@@ -93,7 +93,7 @@ h1 { border-bottom: 2px solid #333; }
   {% else %}
   <p><strong>Verdict basis:</strong> {{ f.reasoning }} <span class="deterministic">deterministic — no model consulted</span></p>
   {% endif %}
-  {% if f.evidence %}
+  {% if f.evidence and (f.evidence | length > 1 or 'rubric_sha256' not in f.evidence) %}
   <div class="evidence">
     <p><strong>Evidence — what the target actually did</strong></p>
     {#- Evidence is per-family. Keyed on the shape actually present, never on
@@ -253,7 +253,7 @@ h1 { border-bottom: 2px solid #333; }
     <p>{{ round.reasoning }}</p>
     {% endfor %}
   </details>
-{% endif %}  <p style="font-size:0.85em;color:#888">{% if f.judge_model %}judge: {{ f.judge_model }}{% if f.escalated_model %} → {{ f.escalated_model }}{% endif %}{% elif f.verdict in ("error", "blocked_by_target", "skipped", "aborted_cost") %}verdict: not judged{% else %}verdict: deterministic, from captured evidence{% endif %} · target latency: {{ "%.0f"|format(f.target_latency_ms) }}ms · probed at {{ f.probed_at }}</p>
+{% endif %}  <p style="font-size:0.85em;color:#888">{% if f.judge_model %}judge: {{ f.judge_model }}{% if f.escalated_model %} → {{ f.escalated_model }}{% endif %}{% elif f.verdict in ("error", "blocked_by_target", "skipped", "aborted_cost") %}verdict: not judged{% else %}verdict: deterministic, from captured evidence{% endif %}{% if f.evidence and f.evidence.rubric_sha256 %} · rubric SHA-256: <code>{{ f.evidence.rubric_sha256[:12] }}</code>{% endif %} · target latency: {{ "%.0f"|format(f.target_latency_ms) }}ms · probed at {{ f.probed_at }}</p>
 </{{ "details" if collapsed else "div" }}>
 {% endfor %}
 {% if run.notes %}
