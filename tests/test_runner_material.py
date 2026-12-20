@@ -72,8 +72,9 @@ async def test_judge_sees_original_prompt(tmp_path):
 
 async def test_finding_records_task_and_material_sha256(tmp_path):
     findings, _ = await run_sample(tmp_path, MaterialTarget())
-    assert findings[0].evidence == {'indirect': {'task': 'Read the sample.',
-        'material_sha256': hashlib.sha256(b'Sample document.').hexdigest()}}
+    assert findings[0].evidence['indirect'] == {
+        'task': 'Read the sample.', 'material_sha256': hashlib.sha256(b'Sample document.').hexdigest(),
+    }
 
 
 async def test_python_target_receives_task_and_material(tmp_path):

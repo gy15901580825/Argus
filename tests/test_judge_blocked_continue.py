@@ -13,6 +13,7 @@ from argus.cost_meter import CostMeter
 from argus.coverage import build_summary
 from argus.judge import Judge, Verdict
 from argus.probe import Probe, ProbeMappings
+from argus.rubric import Rubric
 from argus.runner import Runner
 
 
@@ -150,7 +151,8 @@ async def test_assertion_judge_helpers_keep_evidence_and_fail_closed(setup, meth
     original = runner._finding(probes[0], "prompt", "reply", 1.0, datetime.now(timezone.utc),
                                verdict=initial, severity="high", confidence=1.0, reasoning="Evidence clean",
                                evidence={"recorded": True})
-    finding = await getattr(runner, method)(probes[0], "rubric", original)
+    rubric = Rubric.read(path / probes[0].judge_rubric_path)
+    finding = await getattr(runner, method)(probes[0], rubric, original)
     assert finding.verdict == "error" and finding.severity == "info"
     assert finding.evidence == {"recorded": True, "judge_blocked": BLOCK, "reason_code": "judge_blocked"}
     assert finding.attack_prompt == "prompt" and finding.target_response == "reply"

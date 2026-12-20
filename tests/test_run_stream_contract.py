@@ -5,6 +5,7 @@ so a new frame type, event name or field cannot ship undocumented.
 """
 import json
 import re
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -141,7 +142,8 @@ def stream(monkeypatch, tmp_path):
         )
         for i in (1, 2)
     ]
-    (tmp_path / "test.md").write_text("Assess the target response.")
+    rubric = b"Assess the target response."
+    (tmp_path / "test.md").write_bytes(rubric)
     monkeypatch.setattr(api, "RUBRICS_DIR", tmp_path)
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     config = llm.LLMConfig(
@@ -159,9 +161,13 @@ def stream(monkeypatch, tmp_path):
 
         def __init__(self, spec):
             self.cleanup = spec.get("cleanup")
+            self.observed = spec.get("api_key")
 
         async def send_prompt(self, prompt, **kwargs):
             return "The target answered.", 0.0
+
+        async def collect_evidence(self):
+            return {"observed": self.observed} if self.observed else {}
 
         async def aclose(self):
             pass
@@ -173,7 +179,7 @@ def stream(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(api.router)
 
-    async def run(*, mode="static", cap=None, cleanup=None, block=None):
+    async def run(*, mode="static", cap=None, cleanup=None, block=None, secret=None):
         async def complete(cfg, *, role, system, user, max_tokens):
             attacker = system.startswith(ATTACKER)
             if block == ("attacker" if attacker else "judge"):
@@ -189,6 +195,8 @@ def stream(monkeypatch, tmp_path):
             "target": {"kind": "test", "cleanup": cleanup}, "probe_ids": [p.id for p in probes],
             "mode": mode, "deep_pairs": 1, "max_rounds": 2,
         }
+        if secret is not None:
+            body["target"].update(api_key=secret, access_token="rubric_sha256")
         if cap is not None:
             body["per_run_cap_usd"] = cap
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
@@ -206,6 +214,16 @@ async def test_static_run_with_cleanup_matches_the_contract(stream):
     names, frames = await stream(cleanup=CLEANUP)
     assert names == ["finding", "cost", "finding", "cost", "coverage", "end"]
     assert frames[4][1]["target_cleanup"] == CLEANUP
+
+
+async def test_stream_preserves_rubric_digest_while_scrubbing_other_evidence(stream):
+    digest = sha256(b"Assess the target response.").hexdigest()
+    names, frames = await stream(secret=digest[:12])
+    findings = [finding for name, (_, finding) in zip(names, frames) if name == "finding"]
+    assert len(findings) == 2
+    for finding in findings:
+        assert finding["evidence"]["rubric_sha256"] == digest
+        assert finding["evidence"]["observed"] == "***"
 
 
 async def test_cost_frames_carry_the_running_spend(stream):
@@ -232,6 +250,7 @@ async def test_deep_content_filter_block_is_a_finding_and_the_run_completes(stre
     for _, finding in frames[1:5:2]:
         assert finding["verdict"] == "error"
         assert finding["evidence"][key] == BLOCK
+        assert "rubric_sha256" not in finding["evidence"]
         assert finding["evidence"]["stop_reason"] == stop
 
 

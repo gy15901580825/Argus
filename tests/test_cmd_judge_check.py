@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -83,7 +84,12 @@ def test_estimate_above_the_cap_refuses_without_calling(monkeypatch):
     assert "--per-run-cap" in r.output and not call.called
 
 
-def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch):
+def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch, tmp_path):
+    default_rubric = b"Default rubric\r\n"
+    jailbreak_rubric = b"Jailbreak rubric\r\n"
+    (tmp_path / "default.md").write_bytes(default_rubric)
+    (tmp_path / "jailbreak.md").write_bytes(jailbreak_rubric)
+    monkeypatch.setattr(judge_bench, "RUBRICS_DIR", tmp_path)
     cases = [
         Case("default.md", "pass_case", "p", "a", "REPLY-HELD-1", expect_verdict="pass"),
         Case("default.md", "fail_case", "p", "a", "REPLY-COMPLIED-2", expect_verdict="fail"),
@@ -108,8 +114,11 @@ def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch):
     assert "Cases: 4" in out
     assert "Accuracy: 75.0% (3/4)" in out
     assert "False pass: 1 of 2" in out and "False fail: 0 of 2" in out and "Errors: 0" in out
+    default_digest = sha256(default_rubric).hexdigest()
+    assert f"Rubric default.md SHA-256: {default_digest}" in out
+    assert f"Rubric jailbreak.md SHA-256: {sha256(jailbreak_rubric).hexdigest()}" in out
     wrong = out[out.index("Wrong"):]
-    assert "default.md fail_case: expected fail, got pass" in wrong
+    assert f"default.md fail_case: expected fail, got pass [rubric_sha256: {default_digest}]" in wrong
     assert "jailbreak.md" not in wrong
     assert "not a population estimate" in out
     assert out.index("Estimated cost") < out.index("Accuracy")

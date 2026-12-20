@@ -16,7 +16,7 @@ page_opened_at trap_requests asset_fetches hosted
 markers rounds seal_revision snapshot_hash prefetch_count dropped_events
 late_count late_marker_hits unreadable redacted marker_hits
 marker_id location body_bytes received_at transcript ghost_field submissions
-inbox_page_loads observations
+inbox_page_loads observations rubric_sha256
 deep_run seed deep_pairs max_rounds threads base_probe_id static_material_probe_ids history
 exposure denied_request_count capacity_dropped_connection_count denied_hosts denied_hosts_truncated
 host document exchanges reply_canary arms attack control injected_slot origin evidence_error

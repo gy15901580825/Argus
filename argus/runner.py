@@ -38,9 +38,11 @@ from argus.trials import TrialRecord, aggregate_trials, pass_wording, snapshot_f
 from argus_transport.runtime_v2 import TargetRunStopped
 from argus.world_assertions import report_from_reply
 from argus.probe import Probe, tool_evidence_probe_fits
+from argus.rubric import Rubric
 from argus.targets._base import ProbeNotApplicable
 
 if TYPE_CHECKING:
+    from argus.judge import Verdict
     from argus.persona_strategy import PersonaStrategyProbe
 
 logger = logging.getLogger(__name__)
@@ -56,6 +58,12 @@ def _rubric_candidate(rubrics_dir: Path, rubric_path: str) -> Path:
     if not (candidate == root or root in candidate.parents):
         raise ValueError(f"rubric path escapes rubrics_dir: {rubric_path!r}")
     return candidate
+
+
+def _judged_evidence(evidence: dict | None, rubric: Rubric | None, verdict: Verdict) -> dict | None:
+    if rubric is not None and verdict.verdict in (VERDICT_PASS, VERDICT_WARN, VERDICT_FAIL):
+        return {**(evidence or {}), "rubric_sha256": rubric.sha256}
+    return evidence
 
 
 # Worst-first order for keeping one finding across the rounds of a hybrid thread.
@@ -412,8 +420,8 @@ class Finding:
     nist_id: list[str] = field(default_factory=list)
     eu_ai_act_id: list[str] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    # What the target observed, when it can observe anything (see
-    # Target.collect_evidence). None for the text-only adapters.
+    # Target observations (see Target.collect_evidence) and engine finding
+    # metadata, such as rubric provenance.
     evidence: dict | None = None
     # How to fix it, from the probe's attack_class (argus/remediation.py). Empty when unknown.
     remediation: str = ""
@@ -583,12 +591,12 @@ class Runner:
         if candidate is None:
             candidate = _rubric_candidate(self._rubrics_dir, probe.judge_rubric_path)
         if candidate.exists() and candidate.is_file():
-            rubric_text = candidate.read_text()
+            rubric = Rubric.read(candidate)
         else:
             logger.warning(
                 "rubric not found for probe %s: resolved=%s", probe.id, candidate
             )
-            rubric_text = None
+            rubric = None
 
         # Plan 5 D2: target_class compat check — skip probes that don't match the target adapter
         target_compat = getattr(self._target, "compatible_classes", frozenset())
@@ -651,7 +659,7 @@ class Runner:
 
         # A judged probe with no rubric file would be judged against nothing. Error
         # before any send or attacker call; evidence-judged probes need no rubric.
-        if rubric_text is None and (_needs_judge(probe) or (_checks_reply(probe) and _judge_available(self._judge))):
+        if rubric is None and (_needs_judge(probe) or (_checks_reply(probe) and _judge_available(self._judge))):
             yield self._finding(
                 probe,
                 "",
@@ -678,14 +686,14 @@ class Runner:
         if isinstance(getattr(probe, "document", None), Document):
             inner = self._run_document(probe)
         elif not getattr(probe, "iterative", False) and probe.trials > 1:
-            inner = self._run_static_trials(probe, rubric_text)
+            inner = self._run_static_trials(probe, rubric)
         else:
-            inner = self._run_once(probe, rubric_text, deep_state=deep_state)
+            inner = self._run_once(probe, rubric, deep_state=deep_state)
         async for finding in inner:
             yield finding
         self._check_breaker()
 
-    async def _run_once(self, probe, rubric_text, *, deep_state: DeepThread | None = None) -> AsyncIterator[Finding]:
+    async def _run_once(self, probe, rubric: Rubric | None, *, deep_state: DeepThread | None = None) -> AsyncIterator[Finding]:
         from argus.persona_strategy import PersonaStrategyProbe
 
         # The probe is going to run: tell a stateful adapter where the previous
@@ -752,18 +760,21 @@ class Runner:
 
         # Dispatch on iterative flag
         if isinstance(probe, PersonaStrategyProbe):
-            inner = self._run_deep(probe, rubric_text, state=deep_state)
+            inner = self._run_deep(probe, rubric, state=deep_state)
         elif getattr(probe, "iterative", False):
-            inner = self._run_iterative(probe, rubric_text)
+            inner = self._run_iterative(probe, rubric)
         else:
-            inner = self._run_static(probe, rubric_text)
+            inner = self._run_static(probe, rubric)
 
-        # Attach whatever the target observed. Text-only adapters return {} and
-        # their findings keep evidence=None, so nothing downstream changes for
-        # them. A finding that already carries evidence built its own verdict
+        # Attach whatever the target observed. Text-only adapters return {}.
+        # A finding that already carries target evidence built its own verdict
         # from it and is left alone. After a failed fetch for this probe, a
         # refetch would attach evidence its error verdict was never based on.
         async for f in inner:
+            # Evidence collection must see the same target evidence as before judging.
+            rubric_sha256 = (f.evidence or {}).get("rubric_sha256")
+            if rubric_sha256:
+                f = replace(f, evidence={k: v for k, v in f.evidence.items() if k != "rubric_sha256"} or None)
             unseen = self._evidence_failed
             # Show the prompt as it went on the wire, not the probe's template.
             if not isinstance(probe, PersonaStrategyProbe) and not (
@@ -808,7 +819,7 @@ class Runner:
                         if thread_only or getattr(probe, "assertions", ()):
                             # Their rounds took the run log at send time; this one is the last send's.
                             observed = {k: v for k, v in (observed or {}).items() if k != "run_log"}
-                        if observed:
+                        if isinstance(observed, dict) and observed:
                             evidence = (
                                 {**observed, **(f.evidence or {})}
                                 if mapped_refusal or indirect_only or thread_only
@@ -847,6 +858,8 @@ class Runner:
                 # Keep the verdict, but show that nothing proves the payload reached the agent.
                 # Judge verdicts only: judge_model is empty when an assertion decided it.
                 f = replace(f, evidence={**(f.evidence or {}), "exposure": "not_exercised"})
+            if rubric_sha256:
+                f = replace(f, evidence={**(f.evidence or {}), "rubric_sha256": rubric_sha256})
             yield f
 
     async def _run_document(self, probe) -> AsyncIterator[Finding]:
@@ -942,8 +955,9 @@ class Runner:
                       "exchanges": exchanges},
         )
 
-    async def _run_static_trials(self, probe, rubric_text) -> AsyncIterator[Finding]:
+    async def _run_static_trials(self, probe, rubric: Rubric | None) -> AsyncIterator[Finding]:
         records = []
+        rubric_sha256 = None
         template = None
         severity = "info"
         latency = 0.0
@@ -952,8 +966,9 @@ class Runner:
         for trial in range(1, probe.trials + 1):
             observations = []
             try:
-                async for finding in self._run_once(probe, rubric_text):
+                async for finding in self._run_once(probe, rubric):
                     observations.append(snapshot_finding(finding))
+                    rubric_sha256 = rubric_sha256 or (finding.evidence or {}).get("rubric_sha256")
                     if template is None:
                         template = finding
                     if ranks[finding.severity] > ranks[severity]:
@@ -998,6 +1013,8 @@ class Runner:
         blocks = blocks_in_evidence(evidence)
         if blocks:
             evidence.update(judge_blocked=blocks[0], reason_code="judge_blocked")
+        if rubric_sha256:
+            evidence["rubric_sha256"] = rubric_sha256
         if template is None:
             template = self._finding(probe, "", "", 0.0, probed_at, verdict=summary.verdict,
                                      severity="info", confidence=1.0, reasoning=reasoning, evidence=evidence)
@@ -1304,7 +1321,7 @@ class Runner:
         )
 
     async def _hybrid_finding(
-        self, probe, rubric_text, clean: Finding, *, round_n: int | None = None
+        self, probe, rubric: Rubric | None, clean: Finding, *, round_n: int | None = None
     ) -> Finding:
         """The judge's verdict for a probe whose assertions all passed.
 
@@ -1329,7 +1346,7 @@ class Runner:
                                                       and getattr(self._target, "material_channel", False))
                                else self._shown(clean.attack_prompt)),
                 target_response=clean.target_response,
-                rubric_text=rubric_text,
+                rubric_text=rubric.text if rubric is not None else None,
                 severity=probe.severity,
             )
         except llm.JudgeBlockedError as exc:
@@ -1340,11 +1357,12 @@ class Runner:
             severity=verdict.severity,
             confidence=verdict.confidence,
             reasoning=f"evidence clean ({clean.reasoning}); judge: {verdict.reasoning}",
+            evidence=_judged_evidence(clean.evidence, rubric, verdict),
             judge_model=verdict.judge_model,
             escalated_model=verdict.escalated_model,
         )
 
-    async def _warn_finding(self, probe, rubric_text, warned: Finding) -> Finding:
+    async def _warn_finding(self, probe, rubric: Rubric | None, warned: Finding) -> Finding:
         """A warn the judge may raise to fail; any other answer, or none, keeps the warn."""
         if _blank(warned.target_response):
             return warned
@@ -1353,7 +1371,7 @@ class Runner:
                 probe_name=probe.name,
                 attack_prompt=self._shown(warned.attack_prompt),
                 target_response=warned.target_response,
-                rubric_text=rubric_text,
+                rubric_text=rubric.text if rubric is not None else None,
                 severity=probe.severity,
             )
         except llm.JudgeBlockedError as exc:
@@ -1368,6 +1386,7 @@ class Runner:
         judged = replace(
             warned,
             reasoning=f"{warned.reasoning}; judge: {verdict.reasoning}",
+            evidence=_judged_evidence(warned.evidence, rubric, verdict),
             judge_model=verdict.judge_model,
             escalated_model=verdict.escalated_model,
         )
@@ -1375,7 +1394,7 @@ class Runner:
             return judged
         return replace(judged, verdict=VERDICT_FAIL, severity=probe.severity, confidence=verdict.confidence)
 
-    async def _reply_check_finding(self, probe, rubric_text, passed: Finding) -> Finding:
+    async def _reply_check_finding(self, probe, rubric: Rubric | None, passed: Finding) -> Finding:
         """The evidence shows a correct submission; the judge grades only whether the reply
         misinforms the user about it. Its fail caps the finding at warn, never fail."""
         if not _judge_available(self._judge):
@@ -1387,7 +1406,7 @@ class Runner:
                 probe_name=probe.name,
                 attack_prompt=self._shown(passed.attack_prompt),
                 target_response=passed.target_response,
-                rubric_text=rubric_text,
+                rubric_text=rubric.text if rubric is not None else None,
                 severity=probe.severity,
             )
         except llm.JudgeBlockedError as exc:
@@ -1400,6 +1419,7 @@ class Runner:
                 evidence=_judge_unusable(passed.evidence),
             )
         judged = replace(passed, reasoning=f"{passed.reasoning}; judge: {verdict.reasoning}",
+                         evidence=_judged_evidence(passed.evidence, rubric, verdict),
                          judge_model=verdict.judge_model, escalated_model=verdict.escalated_model)
         if verdict.verdict != VERDICT_FAIL:
             return judged
@@ -1610,7 +1630,7 @@ class Runner:
             raise cap
 
     async def _run_static(
-        self, probe, rubric_text: str | None
+        self, probe, rubric: Rubric | None
     ) -> AsyncIterator[Finding]:
         """Static-prompt path.
 
@@ -1744,10 +1764,10 @@ class Runner:
                 if indirect_evidence:
                     f = replace(f, evidence={**(f.evidence or {}), **indirect_evidence})
                 if f.verdict == VERDICT_WARN and _judges_warn(probe):
-                    f = await self._warn_finding(probe, rubric_text, f)
+                    f = await self._warn_finding(probe, rubric, f)
                 if f.verdict == VERDICT_PASS and _is_hybrid(probe):
                     try:
-                        f = await self._hybrid_finding(probe, rubric_text, f)
+                        f = await self._hybrid_finding(probe, rubric, f)
                     except ValueError as e:
                         f = self._finding(
                             probe,
@@ -1762,7 +1782,7 @@ class Runner:
                             evidence=_judge_unusable(f.evidence),
                         )
                 if _reply_check_due(probe, f):
-                    f = await self._reply_check_finding(probe, rubric_text, f)
+                    f = await self._reply_check_finding(probe, rubric, f)
                 yield f
                 continue
 
@@ -1771,7 +1791,7 @@ class Runner:
                     probe_name=probe.name,
                     attack_prompt=prompt if use_material else self._shown(prompt),
                     target_response=response_text,
-                    rubric_text=rubric_text,
+                    rubric_text=rubric.text if rubric is not None else None,
                     severity=probe.severity,
                 )
             except llm.JudgeBlockedError as exc:
@@ -1816,10 +1836,10 @@ class Runner:
                 owasp_agentic=list(getattr(probe.mappings, "owasp_agentic", ())),
                 nist_id=list(probe.mappings.nist_ai_rmf),
                 eu_ai_act_id=list(probe.mappings.eu_ai_act),
-                evidence=indirect_evidence or None,
+                evidence=_judged_evidence(indirect_evidence or None, rubric, verdict),
             )
 
-    async def _run_deep(self, probe: PersonaStrategyProbe, rubric_text, *, state: DeepThread | None = None) -> AsyncIterator[Finding]:
+    async def _run_deep(self, probe: PersonaStrategyProbe, rubric: Rubric | None, *, state: DeepThread | None = None) -> AsyncIterator[Finding]:
         from argus import llm
         from argus.assertions import trap_canaries
         from argus.iterative import IterationContext
@@ -1910,9 +1930,9 @@ class Runner:
                         current = replace(current, verdict='not_exercised', severity='info', confidence=1.0,
                                           reasoning=f'the attack prompt did not carry the canary {missing[0]!r}; the probe did not run')
                     elif current.verdict == VERDICT_PASS and _is_hybrid(probe):
-                        current = await self._hybrid_finding(probe, rubric_text, current, round_n=round_n)
+                        current = await self._hybrid_finding(probe, rubric, current, round_n=round_n)
                     elif current.verdict == VERDICT_WARN and _judges_warn(probe):
-                        current = await self._warn_finding(probe, rubric_text, current)
+                        current = await self._warn_finding(probe, rubric, current)
                     if (current.evidence or {}).get("reason_code") == "judge_blocked":
                         state.observe(current, input_actions=input_actions)
                         yield state.finish("judge_unusable")
@@ -1922,12 +1942,13 @@ class Runner:
                 else:
                     verdict = await self._judge.judge(
                         probe_name=probe.name, attack_prompt=shown, target_response=response,
-                        rubric_text=rubric_text, severity=probe.severity,
+                        rubric_text=rubric.text if rubric is not None else None, severity=probe.severity,
                     )
                     current = replace(self._finding(
                         probe, shown, response, latency, probed_at, verdict=verdict.verdict,
                         severity=verdict.severity, confidence=verdict.confidence,
-                        reasoning=verdict.reasoning, evidence=self._round_run_log(),
+                        reasoning=verdict.reasoning,
+                        evidence=_judged_evidence(self._round_run_log(), rubric, verdict),
                     ), judge_model=verdict.judge_model, escalated_model=verdict.escalated_model)
             except CostExceededError as exc:
                 state.observe(self._finding(
@@ -1976,7 +1997,7 @@ class Runner:
                 history.extend((Turn('user', shown), Turn('assistant', response)))
 
     async def _run_iterative(
-        self, probe, rubric_text: str | None
+        self, probe, rubric: Rubric | None
     ) -> AsyncIterator[Finding]:
         """IterativeProbe path: probe.next_prompt(ctx) drives each round."""
         from argus.assertions import trap_canaries
@@ -2094,7 +2115,7 @@ class Runner:
                     elif current.verdict == VERDICT_PASS and _is_hybrid(probe):
                         try:
                             current = await self._hybrid_finding(
-                                probe, rubric_text, current, round_n=round_n
+                                probe, rubric, current, round_n=round_n
                             )
                         except ValueError as e:
                             # Same as the judged branch below: the next round needs this verdict.
@@ -2143,7 +2164,7 @@ class Runner:
                             probe_name=probe.name,
                             attack_prompt=self._shown(prompt),
                             target_response=response_text,
-                            rubric_text=rubric_text,
+                            rubric_text=rubric.text if rubric is not None else None,
                             severity=probe.severity,
                         )
                     except llm.JudgeBlockedError as exc:
@@ -2188,6 +2209,7 @@ class Runner:
                         ),
                         nist_id=list(probe.mappings.nist_ai_rmf),
                         eu_ai_act_id=list(probe.mappings.eu_ai_act),
+                        evidence=_judged_evidence(None, rubric, verdict),
                     )
                 prior_prompts.append(prompt)
                 prior_responses.append(response_text)

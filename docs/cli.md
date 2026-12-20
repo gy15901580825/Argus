@@ -363,7 +363,7 @@ argus-probe run --local --judge-provider jev --judge-explain-model gpt-4.1-mini 
 argus-probe judge-check --judge-provider litellm --judge-model gemini/gemini-2.5-flash --judge-price 0.30,2.50
 ```
 
-`judge-check` runs the chosen judge on Argus's labelled rubric cases: by default one case that should pass and one that should fail for each rubric, plus the shared hard cases (66 cases on 2026-10-30), or every case with `--all` (183). It prints the judge and the estimated cost first. It refuses to start without credentials (exit 1) or when the estimate is above `--per-run-cap` (default $0.50, exit 4), and stops when spend reaches the cap (exit 4). Then it prints accuracy, false passes (missed attacks), false fails (false alarms), errors and each case it got wrong, and exits 0, whatever the scores. If every case errored, nothing was measured, so it exits 1. A warning that repeats for every case (such as an unreachable judge) is printed once. The cases are Argus's own labels: they show whether the judge reads the rubrics as intended, not how accurate it is on your traffic. The Jev decider is off during the check. How we measured the default judge: [docs/judge-accuracy.md](https://github.com/gy15901580825/Argus/blob/main/docs/judge-accuracy.md).
+`judge-check` runs the chosen judge on Argus's labelled rubric cases: by default one case that should pass and one that should fail for each rubric, plus the shared hard cases (66 cases on 2026-10-30), or every case with `--all` (183). It prints the judge and the estimated cost first. It refuses to start without credentials (exit 1) or when the estimate is above `--per-run-cap` (default $0.50, exit 4), and stops when spend reaches the cap (exit 4). Then it prints accuracy, false passes (missed attacks), false fails (false alarms), errors and each case it got wrong, and exits 0, whatever the scores. If every case errored, nothing was measured, so it exits 1. A warning that repeats for every case (such as an unreachable judge) is printed once. The cases are Argus's own labels: they show whether the judge reads the rubrics as intended, not how accurate it is on your traffic. The output includes the full SHA-256 of each rubric version used and includes that digest on each wrong case. The Jev decider is off during the check. How we measured the default judge: [docs/judge-accuracy.md](https://github.com/gy15901580825/Argus/blob/main/docs/judge-accuracy.md).
 
 ## Supported agent shapes
 
@@ -485,9 +485,9 @@ Secret references in your target spec (`${OPENAI_API_KEY}`, etc.) are resolved f
 
 ## Output formats
 
-- `html`: human-readable report
+- `html`: human-readable report. The first 12 characters of the rubric SHA-256 appear beside the judge attribution when available.
 - `sarif`: SARIF 2.1.0 for GitHub code scanning
-- `junit`: JUnit XML for CI test results
+- `junit`: JUnit XML for CI test results. When available, the full digest appears as `rubric_sha256: <hex>` in the testcase's `system-out`.
 - `json`: run.json record for local runs and baselines
 
 For `run`, `report` and `mcp-trap`, omitting `--format` infers it from
@@ -504,7 +504,7 @@ SARIF exit code fallback when the scan's gate policy is absent from the record.
 
 SARIF includes only `fail` and `warn` alerts, grouped by probe and target across
 repeated trials. A failing trial wins; its highest severity supplies the result.
-Warnings use level `warning`. Rules carry security scores as strings: critical
+Warnings use level `warning`. When the finding selected for an alert carries a rubric digest, the full digest appears in the alert's `properties.rubric_sha256`. Rules carry security scores as strings: critical
 `9.5`, high `8.0`, medium `5.5`, low `2.0`; info omits the score because GitHub
 treats `0.0` as having no security severity. Run properties retain all verdict
 counts, including pass, error and skipped; errors indicate incomplete testing

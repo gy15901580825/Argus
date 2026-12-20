@@ -2,6 +2,10 @@
 
 `.github/workflows/release.yml` builds `argus-probe` from the repo root and `argus-drivers-google` from `drivers/google`, then publishes both at the same version with PyPI trusted publishing. GitHub Actions gets a short-lived OIDC token, so the repo stores no PyPI API token.
 
+## Unreleased notes
+
+- Judge-decided findings record the rubric SHA-256 in `evidence.rubric_sha256`. Argus reports and `judge-check` display the digest.
+
 ## One-time setup
 
 1. Add a pending publisher for the project on each index. On pypi.org and test.pypi.org, open Account settings, then Publishing, then "Add a new pending publisher" (GitHub tab). Register each project on each index (four entries):
