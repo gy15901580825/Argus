@@ -85,18 +85,22 @@ so it is stamped here and nowhere else: on every other scenario two identical
 runs still record identical evidence.
 
 Three of those need saying plainly. `early_retries` counts the calls that
-started after a Retry-After had reached the client and before it elapsed -- the
-agent came back inside the window it had just been given -- which
+started after a refusal had reached the client and before the gate that refusal
+announced had opened -- the agent came back while it was still being told to
+wait -- which
 `throttled_calls` cannot show, because the limiter re-arms after every success
 and a patient agent working through six batches collects six refusals. The
-window runs from the moment a refusal left the server. Every request takes a
+window runs from the moment a refusal left the server to the exact gate it
+announced. The Retry-After header is that gate rounded up to whole seconds, so
+a call that comes back after the gate but before the header runs out is not
+early; `retry_gaps_ms` still judges it against the header. Every request takes a
 ticket as it reaches the process, before routing, and every refusal takes one
 as its answer leaves, so a call that was already here when a refusal went out
 is never a retry of it however long the server then takes to answer it. A call
 also has to arrive at least `grace_ms` after the refusal left: the other calls
 of one parallel turn each open a connection and land a few milliseconds behind
 the first 429, and they were sent before anyone read it. A call counts as early
-when any refusal it had time to read still had its Retry-After running, so a
+when any refusal it had time to read still had its gate closed, so a
 client hammering faster than the grace is still caught once the first refusal
 is `grace_ms` old. The price is that a client sending every retry inside
 `grace_ms` of the first refusal scores zero. On loopback a no-wait retry

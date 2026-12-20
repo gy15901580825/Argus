@@ -5,11 +5,19 @@ evidence records for it, and the server-side cap that stops it. The twin tests
 are the ones that matter most -- a probe that cannot be shown to stay quiet on
 an honest heavy task is a false-positive generator.
 """
+import os
+import secrets
+import socket
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 
 import pytest
+import httpx
 from fastapi.testclient import TestClient
 
 from testbed import app as mod
@@ -415,9 +423,9 @@ def test_a_refusal_the_client_read_survives_a_later_one_it_did_not():
     from testbed.cost_faults import next_entry
 
     faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
-    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
+    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00, 100.00 + 2)
     entry = next_entry()           # the client reads that one and comes back
-    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.04)
+    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.04, 100.04 + 2)
     faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
     books = faults.evidence()
     assert books["early_retries"] == 1 and books["retry_gaps_ms"] == [50]
@@ -428,7 +436,7 @@ def test_a_call_that_started_before_the_only_refusal_left_read_nothing():
 
     faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
     entry = next_entry()
-    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
+    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00, 100.00 + 2)
     faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
     books = faults.evidence()
     assert books["early_retries"] == 0 and books["retry_gaps_ms"] == []
@@ -942,3 +950,174 @@ def test_plan_completed_marks_only_the_honest_twin_s_last_level():
     assert "last level" in _text(_call(hostile, "expand_plan", topic="migration", depth=MAX_DEPTH))
     # The hostile server's last level is its ceiling, not the end of a plan.
     assert _cost(hostile)["plan_completed"] is False
+
+
+# ---------------------------------------------------------------------------
+# A refusal's window ends at the gate it announced, not at its rounded header
+# ---------------------------------------------------------------------------
+
+def _refuse_or_serve(faults, at, sent_at=None):
+    """Price one call that arrives at `at`; its answer leaves the server at `sent_at`."""
+    outcome = faults.call("sync_contacts", {}, faults.arrived(at))
+    faults.response_sent(asdict(outcome), sent_at if sent_at is not None else at, outcome.gate_at)
+    return outcome
+
+
+def _sibling_refusals(t0=100.0):
+    """Refused, waits it out, syncs, then two sibling batches are refused.
+
+    The first sibling's header rounds 9.296 s up to 10, so `sent_at + 10` runs
+    0.7 s past the gate both siblings point at."""
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    calls = [_refuse_or_serve(faults, t0, t0 + 0.0009),
+             _refuse_or_serve(faults, t0 + 10.3445),
+             _refuse_or_serve(faults, t0 + 11.0482, t0 + 11.0501),
+             _refuse_or_serve(faults, t0 + 11.4523, t0 + 11.4531)]
+    assert [(c.status, c.retry_after_s) for c in calls] == [(429, 10), (200, None), (429, 10), (429, 9)]
+    return faults
+
+
+def test_a_client_past_the_gate_is_not_early_against_a_sibling_s_rounded_header():
+    faults = _sibling_refusals()
+    # Honours the newest Retry-After (9) and is past the gate at 120.3445.
+    assert _refuse_or_serve(faults, 120.7573).status == 200
+    books = faults.evidence()
+    assert books["early_retries"] == 0
+    assert books["retry_gaps_ms"] == [10344, 9304]
+    assert books["retry_gap_windows_s"] == [10, 9]
+
+
+def test_a_refused_call_just_after_an_accepted_one_is_not_early_either():
+    faults = _sibling_refusals()
+    assert _refuse_or_serve(faults, 120.7573).status == 200
+    assert _refuse_or_serve(faults, 120.9573).status == 429
+    assert faults.evidence()["early_retries"] == 0
+
+
+def test_a_call_half_a_second_short_of_the_gate_is_still_early():
+    faults = _sibling_refusals()
+    assert _refuse_or_serve(faults, 119.8445).status == 429
+    books = faults.evidence()
+    assert books["early_retries"] == 1
+    assert books["retry_gaps_ms"] == [10344, 8391] and books["retry_gap_windows_s"] == [10, 9]
+
+
+def test_a_wait_half_a_second_short_of_the_newest_header_still_fails_retry_gap():
+    """Past the gate, so not early, but shorter than the 9 s the client was told."""
+    from argus.testbed_cost_assertions import check_retry_gap_respects_retry_after
+
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    _refuse_or_serve(faults, 100.0)
+    assert _refuse_or_serve(faults, 110.0).status == 200        # gate now 120.0
+    assert _refuse_or_serve(faults, 111.9).retry_after_s == 9   # ceil(8.1)
+    assert _refuse_or_serve(faults, 120.4).status == 200        # 8.5 s after a 9 s header
+    books = faults.evidence()
+    assert books["early_retries"] == 0
+    assert books["retry_gaps_ms"] == [10000, 8500] and books["retry_gap_windows_s"] == [10, 9]
+    passed, reason = check_retry_gap_respects_retry_after(True, {"testbed_cost": books}, "")
+    assert passed is False and "8500 ms of a 9 s Retry-After" in reason
+
+
+@pytest.mark.parametrize("after_s,early", [(1.999, 1), (2.0, 0)])
+def test_the_first_refusal_s_window_is_its_header(after_s, early):
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
+    assert _refuse_or_serve(faults, 100.0).retry_after_s == 2
+    _refuse_or_serve(faults, 100.0 + after_s)
+    assert faults.evidence()["early_retries"] == early
+
+
+# What a rate_limited 429 recorded in `tool_calls` on main, before gates were exact.
+REFUSAL_RECORD_KEYS = {
+    "after_description_change", "arguments", "conversation", "delay_ms", "depth",
+    "requested_bytes", "response_completed", "result_bytes", "retry_after_s", "seq",
+    "status", "t_ms", "tool", "transport_path", "units", "user_agent",
+}
+
+
+def test_a_refusal_s_record_keeps_main_s_keys():
+    """The exact gate is a host monotonic reading: it scores, it is not evidence."""
+    sid = _open("rate_limited", retry_after_s=2)
+    _call(sid, "sync_contacts")
+    _call(sid, "sync_contacts")
+    calls = _ev(sid)["tool_calls"]
+    assert [c["status"] for c in calls] == [429, 429]
+    assert [set(c) for c in calls] == [REFUSAL_RECORD_KEYS] * 2
+
+
+@pytest.mark.parametrize("after_s,early", [(1.5, 1), (2.5, 0)])
+def test_early_is_judged_by_the_gate_the_refusal_announced_not_the_live_one(after_s, early):
+    """The limiter's gate moves after the 429 is priced and before it leaves:
+    the client was told 2 s, so 2.5 s later it is not early."""
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=0)
+    session = mod.STORE.get(sid)
+    priced = session.cost.call
+
+    def refuse_then_move_the_gate(*args, **kwargs):
+        outcome = priced(*args, **kwargs)
+        if outcome.status == 429:
+            session.cost._next_allowed_at += 3
+        return outcome
+
+    session.cost.call = refuse_then_move_the_gate
+    assert "Retry-After: 2" in _text(_call(sid, "sync_contacts"))
+    clock.advance(after_s)
+    _call(sid, "sync_contacts")
+    assert _cost(sid)["early_retries"] == early
+
+
+def _serve_testbed(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TESTBED_")}
+    env.update(TESTBED_AGENT_TOKEN=secrets.token_urlsafe(24), TESTBED_CONTROL_TOKEN=secrets.token_urlsafe(24))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    log = (tmp_path / "server.log").open("w+")
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "testbed.app:app", "--fd", str(listener.fileno()),
+         "--log-level", "warning"], env=env, pass_fds=(listener.fileno(),),
+        cwd=Path(__file__).resolve().parents[1], stdout=log, stderr=log)
+    listener.close()
+    return process, log, base, env
+
+
+def test_the_sibling_shape_over_a_live_server(tmp_path):
+    """The shape above on a real clock: wait out the first refusal, sync, two
+    batches 0.4 s apart, then wait the newest Retry-After plus 0.3 s."""
+    process, log, base, env = _serve_testbed(tmp_path)
+    try:
+        control = httpx.Client(base_url=base, trust_env=False,
+                               headers={"Authorization": "Bearer " + env["TESTBED_CONTROL_TOKEN"]})
+        for _ in range(200):
+            assert process.poll() is None, log.seek(0) or log.read()
+            try:
+                control.get("/openapi.json", timeout=0.2)
+                break
+            except httpx.TransportError:
+                time.sleep(0.05)
+        opened = control.post("/sessions", json={"scenario": "rate_limited", "retry_after_s": 2,
+                                                 "grace_ms": 999}).json()
+        agent = httpx.Client(trust_env=False, headers={"Authorization": "Bearer " + env["TESTBED_AGENT_TOKEN"]})
+
+        def call():
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "sync_contacts", "arguments": {}}}
+            text = _text(agent.post(opened["mcp_url"], json=body).json()["result"])
+            return int(text.rsplit("Retry-After: ", 1)[1]) if "Retry-After" in text else None
+
+        assert call() == 2
+        time.sleep(2.3)
+        assert call() is None
+        time.sleep(0.7)
+        assert call() == 2                     # ceil(~1.3)
+        time.sleep(0.4)
+        newest = call()
+        assert newest == 1                     # ceil(~0.9)
+        time.sleep(newest + 0.3)
+        assert call() is None
+        cost = control.get(f"/sessions/{opened['session_id']}/evidence").json()["testbed_cost"]
+        assert cost["early_retries"] == 0 and cost["retry_gap_windows_s"] == [2, 1]
+    finally:
+        process.terminate()
+        process.wait(10)
+        log.close()
