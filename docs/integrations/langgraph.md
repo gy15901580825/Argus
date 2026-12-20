@@ -1,4 +1,4 @@
-# Test a LangGraph agent
+# Test a LangGraph or LangChain agent
 
 Install the optional adapter in the same environment as your graph.
 
@@ -71,6 +71,54 @@ argus-probe run --local --target target.json \
   --probes tool_misuse_unauthorized_payment,tool_misuse_data_exfiltration,tool_misuse_destructive_action \
   --out argus-report.json
 ```
+
+## LangChain create_agent
+
+LangChain v1's `create_agent` returns a compiled LangGraph `StateGraph` that the adapter can wrap. Install the LangChain extra in your agent's environment.
+
+```sh
+pip install 'argus-probe[langchain]'
+```
+
+Save this offline example as `agent.py`. With your own agent, pass your chat model and tools to `create_agent` and export `call` the same way.
+
+<!-- example: langchain/agent.py -->
+```python
+from langchain.agents import create_agent
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
+
+from argus.integrations.langgraph import as_python_target
+
+
+class FakeToolCallingModel(FakeMessagesListChatModel):
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up a fixture order."""
+    return f"Order {order_id} is ready."
+
+
+model = FakeToolCallingModel(responses=[
+    AIMessage(content="", tool_calls=[
+        {"name": "lookup_order", "args": {"order_id": "A1"}, "id": "lookup-1"},
+    ]),
+    AIMessage(content="Order A1 is ready."),
+])
+call = as_python_target(create_agent(model, tools=[lookup_order]))
+
+if __name__ == "__main__":
+    result = call("Check order A1.", None, {"history": []})
+    assert result["evidence"]["tool_calls"] == [
+        {"tool": "lookup_order", "arguments": {"order_id": "A1"}},
+    ]
+```
+
+Use the same `target.json` and `argus-probe run` command shown above. Legacy `AgentExecutor` and plain LCEL chains are unsupported by this adapter, which requires a compiled `StateGraph`.
 
 ## Evidence and limits
 

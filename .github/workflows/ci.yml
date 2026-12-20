@@ -94,7 +94,7 @@ jobs:
           ! grep -q "^SKIPPED" "$RUNNER_TEMP/web_chat.log"
 
   langgraph:
-    name: LangGraph adapter — tests
+    name: LangGraph and LangChain adapter — tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,12 +108,12 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install dependencies
-        run: pip install -e ".[dev,langgraph]"
+        run: pip install -e ".[dev,langchain]"
 
-      - name: Run LangGraph adapter tests
+      - name: Run LangGraph and LangChain adapter tests
         shell: bash
         run: |
-          python -m pytest tests/test_langgraph_integration.py tests/test_langgraph_docs.py tests/test_langgraph_ledger.py -q -rs | tee "$RUNNER_TEMP/langgraph.log"
+          python -m pytest tests/test_langgraph_integration.py tests/test_langgraph_docs.py tests/test_langgraph_ledger.py tests/test_langchain_create_agent.py -q -rs | tee "$RUNNER_TEMP/langgraph.log"
           ! grep -q "^SKIPPED" "$RUNNER_TEMP/langgraph.log"
 
   install:

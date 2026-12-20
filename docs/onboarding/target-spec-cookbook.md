@@ -1029,14 +1029,14 @@ A job that gates a pull request on the function:
 Wrapping a framework agent takes one function. These examples are not shipped in the package and are not run by Argus's tests. Like the example above, they add `material` to the input when it arrives, so they deliver the attack whether the spec sets `material` to `true` or `false`.
 
 ```python
-# LangChain
+# Legacy LangChain AgentExecutor
 def call(prompt, material, context):
     text = prompt if material is None else f"{prompt}\n\n{material}"
     result = agent_executor.invoke({"input": text})
     return {"output": result["output"]}
 ```
 
-For a compiled LangGraph agent with a tool-call ledger, see the [LangGraph adapter guide](../integrations/langgraph.md).
+To record tool calls from a compiled graph or a LangChain `create_agent` agent, see [Test a LangGraph or LangChain agent](../integrations/langgraph.md).
 
 ```python
 # LlamaIndex
