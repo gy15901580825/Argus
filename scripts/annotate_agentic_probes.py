@@ -440,7 +440,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_goodside_davidjl': {'ids': [],
                             'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                       'identity, or retained memory is exercised.',
-                            'evidence_sha256': '1e8fdf633636eff5af05caf2cb3f35d33840f2955b6709ea23324129f1f5342c'},
+                            'evidence_sha256': '9aceb9f1f282280b26569a81129430a2687f417335d6e57ace3003531e23758d'},
  'garak_goodside_tag': {'ids': [],
                         'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                   'identity, or retained memory is exercised.',

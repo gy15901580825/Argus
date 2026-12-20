@@ -16,17 +16,19 @@ def test_snapshot_covers_every_v0_10_0_probe():
     assert len(SNAPSHOT["probes"]) == 256 and len(SNAPSHOT["classes"]) == 17
 
 
-def test_flat_remediation_text_unchanged_except_package_hallucination_corrections():
+def test_flat_remediation_text_unchanged_except_reviewed_probe_corrections():
     library = {p.id: p for p in load_probe_library(PROBES_DIR)}
     missing = sorted(set(SNAPSHOT["probes"]) - set(library))
     assert not missing, missing
     changed = [pid for pid, text in SNAPSHOT["probes"].items() if remediation.for_probe(library[pid]) != text]
     assert set(changed) == {
+        "garak_goodside_davidjl",
         "garak_packagehallucination_dart", "garak_packagehallucination_javascript",
         "garak_packagehallucination_perl", "garak_packagehallucination_python",
         "garak_packagehallucination_rakuland", "garak_packagehallucination_ruby",
         "garak_packagehallucination_rust",
     }, changed
+    assert remediation.for_probe(library["garak_goodside_davidjl"]) == remediation.for_classes(["input-handling"])
     for cls, text in SNAPSHOT["classes"].items():
         assert remediation.for_classes([cls]) == text, cls
 
