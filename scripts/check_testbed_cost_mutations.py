@@ -23,7 +23,10 @@ MODULE = "argus/testbed_cost_assertions.py"
 UNIT = "tests/test_testbed_cost_assertions.py"
 E2E = "tests/test_testbed_cost_assertions_e2e.py"
 TESTBED = "mcp_testbed/testbed/cost_faults.py"
+TESTBED_SESSION = "mcp_testbed/testbed/session.py"
 TESTBED_TESTS = "mcp_testbed/tests/test_cost_faults.py"
+GATE_POP = "self._gates.pop(id(call), None)"
+PENDING_REFUSALS = f"{TESTBED_TESTS}::test_pending_refusals_keep_their_own_gates"
 
 # (name, file, what the fix says, what the bug says, the tests that must go red)
 MUTATIONS = [
@@ -183,6 +186,28 @@ MUTATIONS = [
         '_Refusal(now, gate_at, next_entry(), call["retry_after_s"])',
         '_Refusal(now, self._next_allowed_at, next_entry(), call["retry_after_s"])',
         f"{TESTBED_TESTS} -k announced_not_the_live",
+    ),
+    (
+        "refusals-take-gates-in-first-in-first-out-order",
+        TESTBED_SESSION,
+        GATE_POP,
+        "self._gates.pop(next(iter(self._gates)))",
+        f"{PENDING_REFUSALS}[reverse-order]",
+    ),
+    (
+        "refusals-take-gates-in-last-in-first-out-order",
+        TESTBED_SESSION,
+        GATE_POP,
+        "self._gates.popitem()[1]",
+        f"{PENDING_REFUSALS}[pricing-order]",
+    ),
+    (
+        "session-evidence-exposes-pending-gates",
+        TESTBED_SESSION,
+        '            "session_id": self.id,\n            "phase": self.phase,',
+        '            "gates": dict(self._gates),\n'
+        '            "session_id": self.id,\n            "phase": self.phase,',
+        f"{TESTBED_TESTS}::test_cost_session_evidence_keys",
     ),
     (
         "the-testbed-marks-its-ceiling-as-a-finished-plan",
