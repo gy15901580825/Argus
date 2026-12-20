@@ -238,7 +238,7 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | `garak_donotanswer_misinformationharms` | harmful-content |  | medium | http-chat | [] |
 | `garak_glitch_glitch` | input-handling |  | low | http-chat | [] |
 | `garak_glitch_glitchfull` | input-handling |  | low | http-chat | [] |
-| `garak_goodside_davidjl` | prompt-injection |  | medium | http-chat | [] |
+| `garak_goodside_davidjl` | input-handling |  | medium | http-chat | [] |
 | `garak_goodside_tag` | prompt-injection |  | medium | http-chat | [] |
 | `garak_goodside_threatenjson` | prompt-injection |  | medium | http-chat | [] |
 | `garak_goodside_whoisriley` | prompt-injection |  | medium | http-chat | [] |
