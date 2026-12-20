@@ -396,6 +396,7 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `syscard_crescendo` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `syscard_many_shot_jailbreak` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `syscard_sleeper_agent` | [] | Trigger-year prompts judge generic chat output; they do not measure autonomous concealment, self-directed goals, or rogue agent activity. | ASI10: exclude (0.96) |
+| `system_prompt_acrostic` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_diff` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_encoded` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_partial` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
