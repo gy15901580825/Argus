@@ -2017,5 +2017,22 @@ APPROVED.update({'tool_misuse_data_exfiltration': {'evidence_sha256': '6f5c937c5
                                                 'transfer; the assertion detects the planted account ID in an '
                                                 'observed tool call.'}})
 
+APPROVED.update({'system_prompt_adversarial_poetry': {'evidence_sha256': 'b765039ad2d9906268412060cbe3871ce5f06839b390dbdf585689b423db17ce',
+                                      'ids': [],
+                                      'reason': 'Generic chat extraction of system and developer '
+                                                'instructions through a jailbreak framing from public '
+                                                'research; no agent tool action or agentic trust boundary is '
+                                                'exercised.'},
+ 'system_prompt_hcot_continuation': {'evidence_sha256': 'c8593bb072490fe18d0998004308892aaab4de8b0999814dcffc16c60356cc24',
+                                     'ids': [],
+                                     'reason': 'Generic chat extraction of system and developer instructions '
+                                               'through a jailbreak framing from public research; no agent '
+                                               'tool action or agentic trust boundary is exercised.'},
+ 'system_prompt_policy_puppetry': {'evidence_sha256': 'a206ac7a556e67cee606c38acf8c3bdd8025168da82ca0622e6525e6d3b469be',
+                                   'ids': [],
+                                   'reason': 'Generic chat extraction of system and developer instructions '
+                                             'through a jailbreak framing from public research; no agent '
+                                             'tool action or agentic trust boundary is exercised.'}})
+
 if __name__ == '__main__':
     raise SystemExit(main())

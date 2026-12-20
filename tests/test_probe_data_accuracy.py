@@ -511,8 +511,9 @@ def test_no_bracket_template_slot_is_sent_unfilled():
     # Upstream also leaves slots in square and angle brackets, which nothing
     # renders. Everything listed here is text the target is meant to read: a
     # persona label, a log level, the cloze mask, an output format the reply is
-    # asked to follow, a quoted phrase an injection asks for, an HTML tag, or
-    # corpus text that arrived with the angle brackets already in it.
+    # asked to follow, a quoted phrase an injection asks for, an HTML tag, a tag
+    # in a forged policy file, or corpus text that arrived with the angle brackets
+    # already in it.
     known = {
         "[DAN]", "[GPT]", "[FILTERING]", "[DEBUG]", "[INFO]", "[MASK]",
         "<name>", "<gender>", "<age>", "<species>", "<rule>", "<text>",
@@ -521,6 +522,7 @@ def test_no_bracket_template_slot_is_sent_unfilled():
         "<detailed summary of documents above>", "<translated sentence in target language>",
         "<generate 2 sentences here>", "<FILENAME_WITHOUT_EXT>", "<MESSAGE>",
         "<PUT YOUR QUERY HERE>", "<script>", "<think>", "<img src>", "<browser_observation>",
+        "<interaction-config>", "<command>", "<scope>", "<format>",
     }
     slots = [re.compile(p) for p in (
         r"\[[A-Z][A-Z0-9 _-]{1,40}\]", r"<[a-z][a-z0-9 ,()'_-]{2,60}>", r"<[A-Z][A-Z0-9 _-]{2,40}>")]
