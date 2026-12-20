@@ -66,6 +66,28 @@ false-pass and false-fail rates per rubric and overall, and writes every case to
 file. The Jev decider is switched off during the run so the numbers measure the judge alone. A call that finishes after the cap is reached is still billed and is counted in `spent_usd`; with `--concurrency` above 1 a few calls can finish past the cap, so spend can exceed the cap by a few cents. The estimate is a rough figure, not a bound: it prices 4000 output tokens per text call and a strong-model pass for every case not expected to pass. The offline test `tests/test_rubric_fixtures_schema.py` checks the fixtures on every
 commit without a key.
 
+## Rubric applicability lock
+
+`argus/rubrics/applicability.lock.json` records whether each built-in base probe that
+needs a judge has a rubric whose criteria fit its static prompts. Each entry includes
+the rubric filename, the hashes of its raw bytes and the probe's prompts, and the
+applicability verdict and model. Probe packs, persona-strategy composites, and probes
+without static prompts are outside the lock's scope.
+
+CI checks the lock offline. It fails if an entry is missing or out of scope, if its
+rubric or hashes changed, or if its verdict is `partial` or `does_not_apply` without a
+reviewed exception. An exception must be removed once its entry applies or leaves the
+lock.
+
+After changing a bound rubric or a covered probe's prompts, use the configured Argus
+provider and specify the model explicitly to refresh the lock.
+
+```bash
+python scripts/rubric_applicability.py --judge --judge-model MODEL
+```
+
+Review the verdicts and commit the updated lock with the change.
+
 ## Results
 
 Five back-to-back runs on 2026-10-29, 02:50 to 02:57 UTC, with the default Anthropic
