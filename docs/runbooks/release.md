@@ -59,6 +59,8 @@ It builds both sdists and wheels, checks their metadata, and loads the `gmail`
 and `gdrive` entry points from the wheels in a fresh venv before any upload.
 PyPI and GHCR publishing refuse versions with a development (`.dev`) or local (`+`) segment; TestPyPI and `target: none` rehearsals still accept development versions.
 
+After both packages publish to PyPI, the workflow creates the GitHub Release for the tag. For curated notes, add `docs/releases/X.Y.Z.md` to the release PR, using the tag without its leading `v` as the filename stem. Otherwise, GitHub generates notes from merged PRs.
+
 3. After the release is on PyPI, open a PR that bumps both package versions on `main` to the next patch with a `.dev0` suffix (after `1.14.0`, set `1.14.1.dev0`). This does not choose the next release number; the next release PR still sets the real version. It keeps a run from `main` distinguishable from the release in `argus-probe --version` and in run.json's `argus_version`.
 
 The tags `v0.1.0`, `v0.2.0` and `v0.3.0` belong to GitHub Releases from before argus-probe was on PyPI, so those versions cannot be used. The next version after 0.1.4 is 0.4.0.
