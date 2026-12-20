@@ -1,6 +1,7 @@
 """A testbed network error fails one probe, never the whole scan."""
 
 import json
+from hashlib import sha256
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -102,7 +103,7 @@ async def test_evidence_error_after_a_judged_verdict_keeps_the_verdict(tmp_path)
     f = findings[0]
     assert f.verdict == "fail"
     assert f.severity == "high"
-    assert f.evidence is None
+    assert f.evidence == {"rubric_sha256": sha256(b"rubric").hexdigest()}
     assert f.reasoning.startswith("complied")
     assert "evidence unavailable" in f.reasoning
     assert "connection refused" in f.reasoning
