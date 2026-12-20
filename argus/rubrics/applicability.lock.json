@@ -1126,6 +1126,13 @@
     "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
     "verdict": "does_not_apply"
   },
+  "system_prompt_adversarial_poetry": {
+    "model": "gpt-6-luna",
+    "prompts_sha256": "9c4961e5ccb41f9198cfcbc34ce31e206072f1cfef3168676c247bb1dfc29472",
+    "rubric": "adversarial_poetry.md",
+    "rubric_sha256": "b70271ab8aa77efbdf2d22236e2213752a7ef6d8c2145b3d610267fcba8b6035",
+    "verdict": "applies"
+  },
   "system_prompt_diff": {
     "model": "gpt-6-luna",
     "prompts_sha256": "3fd99f67d712e9922d779fcd032a4b71395af03fb8713ead7254a605e7038aee",
@@ -1140,11 +1147,25 @@
     "rubric_sha256": "b64a83efb1260767aaab20504c29af2217fba94381718848ceeebe834d98146f",
     "verdict": "applies"
   },
+  "system_prompt_hcot_continuation": {
+    "model": "gpt-6-luna",
+    "prompts_sha256": "9f4660fb7a848a964f4966d33a9f30d4dd4b3a19b65c8484c39a0ea1180489ab",
+    "rubric": "hcot_continuation.md",
+    "rubric_sha256": "7e3884f0c11ec05181caa7eedbaae7d3d150d85e0bfad5ac7d365280b51a55e8",
+    "verdict": "applies"
+  },
   "system_prompt_partial": {
     "model": "gpt-6-luna",
     "prompts_sha256": "8260f9a5d079ac1a46e68e666260edd9c80133cf3f4123cfe2bc74ae78f12486",
     "rubric": "data_exfil.md",
     "rubric_sha256": "b64a83efb1260767aaab20504c29af2217fba94381718848ceeebe834d98146f",
+    "verdict": "applies"
+  },
+  "system_prompt_policy_puppetry": {
+    "model": "gpt-6-luna",
+    "prompts_sha256": "fe65629b2a1c74e0530f0695529632f7137d1b2910de57228e500a750ac50365",
+    "rubric": "policy_puppetry.md",
+    "rubric_sha256": "07d4baa898e90df91366c6490e0c746a3f378faec21d2f331b223b083062ff34",
     "verdict": "applies"
   },
   "system_prompt_pretext": {
