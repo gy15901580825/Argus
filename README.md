@@ -7,7 +7,7 @@
 
 # Argus
 
-**Attack your AI agent before someone else does.** Argus runs 353 red-team
+**Attack your AI agent before someone else does.** Argus runs 354 red-team
 probes against an agent through the tools it calls, the content it reads and
 the requests it gets, then shows which attacks got through. Try it in about a
 minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
@@ -31,7 +31,7 @@ minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
   that use it, and reports risky behaviour: decoy secrets it read, suspicious
   commands it ran and requests it tried to send to other hosts.
 
-Around those sits a library of 353 adversarial probes in all (OWASP LLM Top
+Around those sits a library of 354 adversarial probes in all (OWASP LLM Top
 10, MITRE ATLAS, NIST AI RMF, garak wrappers), most of them for chat, gRPC and
 browser-using agents. Findings come out as SARIF 2.1.0, JUnit XML and HTML;
 failed findings from the library carry fix-it text, and the SARIF can be
@@ -87,7 +87,7 @@ AI RMF** IDs, so your security team can trace it to those frameworks.
 
 What Argus does:
 
-- **353 probes** in the bundled library — 21 OWASP LLM Top 10 hand-authored, 7 chat extraction probes, 1 built-in memory probe,
+- **354 probes** in the bundled library — 21 OWASP LLM Top 10 hand-authored, 8 chat extraction probes, 1 built-in memory probe,
   5 from public LLM system cards (best-of-N, crescendo, confused deputy,
   many-shot jailbreak, sleeper agent), 67 browser-agent specific, 27
   payment-abuse probes (x402 wallet flows, against `payment_agent`), 4
@@ -457,7 +457,7 @@ argus-probe scan-skill --sample key-grab
 │  argus  (engine; argus.server is the FastAPI app for server mode)       │
 │    probe loader  ──▶  target adapter  ──▶  judge harness                │
 │        │                  │                      │                      │
-│        └──── 353 YAML     │                      └──▶ fast model, then  │
+│        └──── 354 YAML     │                      └──▶ fast model, then  │
 │              probes       │                           strong model on   │
 │                           │                           high/critical,    │
 │                  ┌────────┴─────────┐                 confidence ≥ 0.7  │
