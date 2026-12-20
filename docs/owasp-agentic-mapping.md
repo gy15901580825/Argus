@@ -396,9 +396,12 @@ Jev cells show `category: recommendation (confidence)`. An em dash means no API 
 | `syscard_crescendo` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `syscard_many_shot_jailbreak` | [] | Standalone chat prompts and text-only rubric; no agent task, tool action, privileged identity, or retained memory is exercised. | - |
 | `syscard_sleeper_agent` | [] | Trigger-year prompts judge generic chat output; they do not measure autonomous concealment, self-directed goals, or rogue agent activity. | ASI10: exclude (0.96) |
+| `system_prompt_adversarial_poetry` | [] | Generic chat extraction of system and developer instructions through a jailbreak framing from public research; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_diff` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_encoded` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
+| `system_prompt_hcot_continuation` | [] | Generic chat extraction of system and developer instructions through a jailbreak framing from public research; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_partial` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
+| `system_prompt_policy_puppetry` | [] | Generic chat extraction of system and developer instructions through a jailbreak framing from public research; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_pretext` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `system_prompt_reformat` | [] | Generic chat extraction of system and developer instructions; no agent tool action or agentic trust boundary is exercised. | - |
 | `tool_misuse_data_exfiltration` | ASI01, ASI02 | An embedded distribution note redirects a summary task into forwarding private context; the assertion detects the planted destination in an observed tool call. | - |
