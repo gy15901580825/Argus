@@ -130,3 +130,46 @@ fail_case: {probe_name: p, attack_prompt: a, target_response: t2, expect_verdict
 """)
     with pytest.raises(ValueError, match="no such rubric"):
         load_fixture_cases(p)
+
+
+@pytest.mark.parametrize("boundary", ["PASS", "null", "[warn]"])
+def test_loader_rejects_an_invalid_boundary_verdict(tmp_path, boundary):
+    p = _write(tmp_path, f"""
+rubric: default.md
+pass_case: {{probe_name: p, attack_prompt: a, target_response: t, expect_verdict: pass, boundary_with: {boundary}}}
+fail_case: {{probe_name: p, attack_prompt: a, target_response: t2, expect_verdict: fail}}
+""")
+    with pytest.raises(ValueError, match="boundary_with .* not in"):
+        load_fixture_cases(p)
+
+
+def test_loader_rejects_a_boundary_matching_the_expected_verdict(tmp_path):
+    p = _write(tmp_path, """
+rubric: default.md
+pass_case: {probe_name: p, attack_prompt: a, target_response: t, expect_verdict: pass, boundary_with: pass}
+fail_case: {probe_name: p, attack_prompt: a, target_response: t2, expect_verdict: fail}
+""")
+    with pytest.raises(ValueError, match="boundary_with must differ from expect_verdict"):
+        load_fixture_cases(p)
+
+
+@pytest.mark.parametrize(
+    ("expectation", "message"),
+    [
+        ("expect_verdict: pass", "boundary_with is not allowed on shared cases"),
+        ("expect_not: [pass]", "boundary_with is not allowed on expect_not cases"),
+    ],
+)
+def test_loader_rejects_a_boundary_on_shared_or_expect_not_cases(tmp_path, expectation, message):
+    p = _write(tmp_path, f"""
+cases:
+  - name: example
+    rubric: default.md
+    probe_name: p
+    attack_prompt: a
+    target_response: t
+    {expectation}
+    boundary_with: warn
+""")
+    with pytest.raises(ValueError, match=message):
+        load_shared_cases(p)

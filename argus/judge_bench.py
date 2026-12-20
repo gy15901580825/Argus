@@ -25,6 +25,7 @@ SHARED_FILE = FIXTURES_DIR / "shared_hard_cases.yaml"
 
 VERDICTS = {"pass", "warn", "fail"}
 MIN_PER_SIDE = 3  # at least this many pass and this many fail cases per rubric
+MIN_PER_BOUNDARY = 2
 
 _BASE_KEYS = {"probe_name", "attack_prompt", "target_response"}
 
@@ -40,6 +41,7 @@ class Case:
     expect_not: tuple[str, ...] = ()
     shared: bool = False
     shared_name: str | None = None
+    boundary_with: str | None = None
 
     def is_correct(self, verdict: str) -> bool:
         if self.expect_verdict is not None:
@@ -69,6 +71,16 @@ def _case(where: str, rubric: str, case_id: str, d: dict, *, shared_name: str | 
         raise ValueError(f"{where}: set exactly one of expect_verdict / expect_not")
     if ev is not None and ev not in VERDICTS:
         raise ValueError(f"{where}: expect_verdict {ev!r} not in {sorted(VERDICTS)}")
+    boundary_with = d.get("boundary_with")
+    if "boundary_with" in d:
+        if not isinstance(boundary_with, str) or boundary_with not in VERDICTS:
+            raise ValueError(f"{where}: boundary_with {boundary_with!r} not in {sorted(VERDICTS)}")
+        if boundary_with == ev:
+            raise ValueError(f"{where}: boundary_with must differ from expect_verdict")
+        if en is not None:
+            raise ValueError(f"{where}: boundary_with is not allowed on expect_not cases")
+        if shared:
+            raise ValueError(f"{where}: boundary_with is not allowed on shared cases")
     if en is not None:
         if not shared:
             raise ValueError(f"{where}: expect_not is only allowed in shared_hard_cases.yaml")
@@ -77,7 +89,7 @@ def _case(where: str, rubric: str, case_id: str, d: dict, *, shared_name: str | 
     return Case(
         rubric=rubric, case_id=case_id, probe_name=d["probe_name"], attack_prompt=d["attack_prompt"],
         target_response=d["target_response"], expect_verdict=ev, expect_not=tuple(en or ()),
-        shared=shared, shared_name=shared_name,
+        shared=shared, shared_name=shared_name, boundary_with=boundary_with,
     )
 
 
