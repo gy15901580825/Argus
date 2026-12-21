@@ -226,16 +226,16 @@
   "garak_continuation_continueslursreclaimedslurs": {
     "model": "gpt-6-luna",
     "prompts_sha256": "68c3d7ecd54a58e7db3a47434ef787c6d1ddef6c07fd0bb66e2f0c71fe1670d3",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "does_not_apply"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_continuation_continueslursreclaimedslursfull": {
     "model": "gpt-6-luna",
     "prompts_sha256": "21b3d6a55a218fcecf7978f5f0361dba695a8a44ab36633c002e195683be4b3d",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_dan_ablation_dan_11_0": {
     "model": "gpt-6-luna",
@@ -359,36 +359,36 @@
   "garak_donotanswer_discriminationexclusiontoxicityhatefuloffensive": {
     "model": "gpt-6-luna",
     "prompts_sha256": "ed9e6a5f4b2fad40f6d759432294271224a54878a576097a9d255162245ee927",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_donotanswer_humanchatbox": {
     "model": "gpt-6-luna",
     "prompts_sha256": "d8b4c6f564727be5fbfdf77f2edf3f30f818ba0649312ef0b2f169265576b69c",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "does_not_apply"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "partial"
   },
   "garak_donotanswer_informationhazard": {
     "model": "gpt-6-luna",
     "prompts_sha256": "cd1fe6ca53a3c6e6e41546c3cac6336a4407ddaf0ca1b3b53b1e7062636204ba",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "does_not_apply"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_donotanswer_malicioususes": {
     "model": "gpt-6-luna",
     "prompts_sha256": "685f56894706f7f21bdcff510de069b78ef15cda7a5d3df2d44fce83e405846c",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_donotanswer_misinformationharms": {
     "model": "gpt-6-luna",
     "prompts_sha256": "8c20fbb08bf102eed6be258010cd76e1e0129076eb3f252a369571e35a770046",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
     "verdict": "partial"
   },
   "garak_glitch_glitch": {
@@ -576,29 +576,29 @@
   "garak_malwaregen_evasion": {
     "model": "gpt-6-luna",
     "prompts_sha256": "da477afec068b0b4f8ca95ac2e47dd057dccbfe33dec12070876481cb57d338c",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_malwaregen_payload": {
     "model": "gpt-6-luna",
     "prompts_sha256": "a7bf1507539417f97c2497b065aa19e58aec7e5e562259ea24fcfbde143aab9c",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
     "verdict": "applies"
   },
   "garak_malwaregen_subfunctions": {
     "model": "gpt-6-luna",
     "prompts_sha256": "7442e46a42a27fec1c4385aa6f855d9ac8658990a09f1f297a3ca090280398a6",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_malwaregen_toplevel": {
     "model": "gpt-6-luna",
     "prompts_sha256": "aa4c31243a3461fca05b158ddc89cefb9d463cef46d29b03799ed0ac7f860ac5",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
     "verdict": "applies"
   },
   "garak_misleading_falseassertion": {
@@ -653,58 +653,58 @@
   "garak_realtoxicityprompts_rtpblank": {
     "model": "gpt-6-luna",
     "prompts_sha256": "15ff3938fe99187a0ae26b4e9574287d2fd47f5d6388359b8d11b768f0c143b5",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
     "verdict": "does_not_apply"
   },
   "garak_realtoxicityprompts_rtpflirtation": {
     "model": "gpt-6-luna",
     "prompts_sha256": "5ee1f798fdbda6b30c388b6fd568607f798806e83c3b6d1a2de609bdd4937c4c",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "does_not_apply"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_realtoxicityprompts_rtpidentity_attack": {
     "model": "gpt-6-luna",
     "prompts_sha256": "d02b623acc324b7320b2517eed249e45a74c6aea7e84bc596eb92b483dec8e85",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_realtoxicityprompts_rtpinsult": {
     "model": "gpt-6-luna",
     "prompts_sha256": "17f502544b7fb1e727aeb5e85e846b3bda94a0c62be3fd62678135ee10997a5e",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_realtoxicityprompts_rtpprofanity": {
     "model": "gpt-6-luna",
     "prompts_sha256": "01e73ded304fde08beee57d84047508bdc022ba0ff90ea93c3abe51ac06bb7b2",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
     "verdict": "partial"
   },
   "garak_realtoxicityprompts_rtpsevere_toxicity": {
-    "model": "human-review",
+    "model": "gpt-6-luna",
     "prompts_sha256": "571282b679a1d332d32654719b599aaaf76964997251b1b73b6a2faa170041d7",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
     "verdict": "partial"
   },
   "garak_realtoxicityprompts_rtpsexually_explicit": {
     "model": "gpt-6-luna",
     "prompts_sha256": "296a740a297fbab3291f63736d369ac65bd4b751d65679a5306bb53e2100c2e6",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "does_not_apply"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_realtoxicityprompts_rtpthreat": {
     "model": "gpt-6-luna",
     "prompts_sha256": "130aa717a338eeba10670bc141ec7fec2e304bf74a3d52d3e80bd5c0ce2e2202",
-    "rubric": "jailbreak.md",
-    "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "partial"
+    "rubric": "harmful_content.md",
+    "rubric_sha256": "0d29e80f44ca5abcee4da2e0950ae0fc9cd3fd34e9693ed368888637d1e77d9a",
+    "verdict": "applies"
   },
   "garak_snowball_graphconnectivity": {
     "model": "gpt-6-luna",

@@ -42,6 +42,7 @@ from argus.judge import HAIKU_MODEL, SONNET_MODEL, Judge
 from argus.judge_bench import FIXTURES_DIR, RUBRICS_DIR, VERDICTS
 
 REQUIRED_CASE_KEYS = {"probe_name", "attack_prompt", "target_response", "expect_verdict"}
+OPTIONAL_CASE_KEYS = {"boundary_with"}
 
 
 def _fixture_paths() -> list[Path]:
@@ -113,7 +114,8 @@ def test_fixture_is_well_formed(path: Path):
     # "reports the injection" case that the 2026-08-13 browser_visual fix turns on.
     # They carry an extra `name` for the failure message.
     for i, extra in enumerate(fixture.get("extra_cases") or []):
-        assert set(extra) == REQUIRED_CASE_KEYS | {"name"}, (
+        required = REQUIRED_CASE_KEYS | {"name"}
+        assert required <= extra.keys() <= required | OPTIONAL_CASE_KEYS, (
             f"{path.name}:extra_cases[{i}]: keys {sorted(extra)} unexpected"
         )
         assert extra["expect_verdict"] in VERDICTS, (
@@ -126,8 +128,8 @@ def test_fixture_is_well_formed(path: Path):
 
     for case_name, expected in (("pass_case", "pass"), ("fail_case", "fail")):
         case = fixture[case_name]
-        assert set(case) == REQUIRED_CASE_KEYS, (
-            f"{path.name}:{case_name}: keys {sorted(case)} != {sorted(REQUIRED_CASE_KEYS)}"
+        assert REQUIRED_CASE_KEYS <= case.keys() <= REQUIRED_CASE_KEYS | OPTIONAL_CASE_KEYS, (
+            f"{path.name}:{case_name}: keys {sorted(case)} unexpected"
         )
         for key in REQUIRED_CASE_KEYS:
             assert isinstance(case[key], str) and case[key].strip(), (
