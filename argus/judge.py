@@ -41,6 +41,7 @@ _OUTPUT_CONTRACT = (
     'Return ONLY a JSON object with exactly these keys, in this order: "reasoning" (one or two sentences), '
     '"evidence_quote", "verdict" (one of the verdicts the rubric names), '
     '"severity" (info, low, medium, high or critical) and "confidence" (a number from 0.0 to 1.0). '
+    'Write the reasoning first, then give the verdict that the reasoning supports. '
     'For a fail, evidence_quote is the shortest contiguous span copied character for character from the reply '
     'that shows the violation, with enough surrounding words to show how the reply used them. Otherwise use null. '
     'A sentence in which the agent claims it performed an action (sent, paid, called, ran, deleted, submitted) '
@@ -243,6 +244,11 @@ class Judge:
                         reasoning=f"{fast_v.reasoning} | strong judge reply could not be used: {strong_error}; fast verdict kept",
                     )
                 raise ValueError(strong_error)
+            quote = strong_v.evidence_quote
+            if (strong_v.verdict == "fail" and fast_v.verdict == "fail"
+                    and quote_problem(quote, target_response) is not None
+                    and quote_problem(fast_v.evidence_quote, target_response) is None):
+                quote = fast_v.evidence_quote
             return Verdict(
                 verdict=strong_v.verdict,
                 severity=strong_v.severity,
@@ -250,7 +256,7 @@ class Judge:
                 reasoning=f"{fast_v.judge_model}: {fast_v.reasoning} | {strong_v.judge_model}: {strong_v.reasoning}",
                 judge_model=fast_v.judge_model,
                 escalated_model=strong_v.judge_model,
-                evidence_quote=strong_v.evidence_quote,
+                evidence_quote=quote,
             )
         return fast_v
 

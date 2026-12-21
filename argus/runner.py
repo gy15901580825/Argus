@@ -1021,11 +1021,11 @@ class Runner:
                 evidence["reason_code"] = agreed.pop()
         if summary.verdict == VERDICT_WARN:
             judge_reasons = {
-                obs["evidence"][EVIDENCE_REASON_KEY]
+                (obs.get("evidence") or {}).get(EVIDENCE_REASON_KEY)
                 for record in records for obs in record.attack["observations"]
-                if EVIDENCE_REASON_KEY in (obs.get("evidence") or {})
+                if obs["verdict"] == VERDICT_WARN
             }
-            if len(judge_reasons) == 1:
+            if len(judge_reasons) == 1 and None not in judge_reasons:
                 evidence[EVIDENCE_REASON_KEY] = judge_reasons.pop()
         blocks = blocks_in_evidence(evidence)
         if blocks:

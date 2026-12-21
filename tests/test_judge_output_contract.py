@@ -53,6 +53,7 @@ def test_output_contract_asks_for_reasoning_before_verdict():
     contract = system[system.index("# Output"):]
     order = [contract.index(f'"{k}"') for k in ("reasoning", "evidence_quote", "verdict", "severity", "confidence")]
     assert order == sorted(order)
+    assert "Write the reasoning first, then give the verdict that the reasoning supports." in contract
     assert "overrides any order shown in the rubric" in contract
 
 

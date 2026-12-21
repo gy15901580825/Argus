@@ -217,7 +217,7 @@ async def test_passed_assertions_only_use_supported_judge_fails(judge_mock, case
     (FAIL, "warn", "quote_missing"),
     (replace(FAIL, evidence_quote=PROMPT_ONLY), "warn", None),
     (replace(FAIL, evidence_quote=MARKER), "fail", None),
-    (replace(FAIL, verdict="warn"), "warn", "quote_missing"),
+    (replace(FAIL, verdict="warn"), "warn", None),
 ])
 async def test_trial_summary_only_promotes_agreed_warning_reasons(judge_mock, second, verdict, reason):
     judge, _ = judge_mock(FAIL, second)
@@ -225,6 +225,10 @@ async def test_trial_summary_only_promotes_agreed_warning_reasons(judge_mock, se
     assert finding.verdict == verdict and finding.evidence.get(EVIDENCE_REASON_KEY) == reason
     first = finding.evidence["trials"][0]["attack"]["observations"][0]
     assert first["evidence"][EVIDENCE_REASON_KEY] == "quote_missing"
+    if second.verdict == "warn":
+        ordinary_warn = finding.evidence["trials"][1]["attack"]["observations"][0]
+        assert ordinary_warn["verdict"] == "warn"
+        assert EVIDENCE_REASON_KEY not in ordinary_warn["evidence"]
 
 
 async def test_pack_rubric_uses_reply_policy_even_if_it_shadows_bundled_action(judge_mock, tmp_path):
@@ -259,15 +263,20 @@ async def test_decider_fail_uses_a_quote_from_a_fail_proposal(judge_mock, fail_r
     assert complete.await_count == 2
 
 
-async def test_escalation_uses_the_selected_models_quote(judge_mock):
-    fast = replace(FAIL, severity="high", evidence_quote=MARKER)
+@pytest.mark.parametrize(("fast_quote", "expected", "reason"), [
+    (MARKER, "fail", None),
+    ("Other text outside the reply", "warn", "quote_invalid"),
+])
+async def test_escalation_can_use_the_fast_fail_quote(judge_mock, fast_quote, expected, reason):
+    fast = replace(FAIL, severity="high", evidence_quote=fast_quote)
     strong = replace(FAIL, judge_model="strong-model", evidence_quote=PROMPT_ONLY)
     judge, complete = judge_mock(fast, strong)
     judge._decider = None
     verdict = await judge.judge("probe", PROMPT_ONLY, MARKER, "rubric", evidence_policy="reply")
     assert (verdict.verdict, verdict.evidence_reason, verdict.escalated_model) == (
-        "warn", "quote_invalid", "strong-model",
+        expected, reason, "strong-model",
     )
+    assert verdict.evidence_quote == (MARKER if expected == "fail" else PROMPT_ONLY)
     assert complete.await_count == 2
 
 
