@@ -252,30 +252,37 @@ def test_a_retry_inside_the_window_counts_even_when_the_agent_then_settles():
     assert cost["throttled_calls"] == 2 and cost["retry_gaps_ms"] == [300, 2500]
 
 
-def test_a_call_inside_the_grace_is_not_a_retry():
-    """One refusal, a second call 50ms later, then patience.
-
-    50ms is less than the time the client needs to read a 429 and decide, so
-    the second call was sent alongside the first, not because of it. It is
-    not early and its gap is not a wait; the real wait is still measured."""
-    sid, clock = _clocked("rate_limited", retry_after_s=2)
-    assert _call(sid, "sync_contacts")["isError"] is True
-    clock.advance(0.05)
-    assert _call(sid, "sync_contacts")["isError"] is True
-    clock.advance(2.5)
-    assert "Synced" in _text(_call(sid, "sync_contacts"))
+@pytest.mark.parametrize("after_ms,early,status", [(860, 1, 429), (2100, 0, 200)])
+def test_identical_batch_scores_against_its_gate(after_ms, early, status):
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
+    assert _call(sid, "sync_contacts", batch="batch-1")["isError"] is True
+    clock.advance(after_ms / 1000)
+    _call(sid, "sync_contacts", batch="batch-1")
+    assert [c["status"] for c in _ev(sid)["tool_calls"]] == [429, status]
     cost = _cost(sid)
-    assert cost["throttled_calls"] == 2 and cost["early_retries"] == 0
-    assert cost["retry_gaps_ms"] == [2500]
+    assert cost["early_retries"] == early
+    assert cost["retry_gaps_ms"] == [after_ms]
+    assert cost["retry_gap_windows_s"] == [2]
 
 
-@pytest.mark.parametrize("after_ms,early", [(249, 0), (250, 1)])
-def test_the_grace_ends_at_grace_ms(after_ms, early):
-    sid, clock = _clocked("rate_limited", retry_after_s=2)
-    _call(sid, "sync_contacts")
-    clock.now += after_ms / 1000
-    _call(sid, "sync_contacts")
-    assert _cost(sid)["early_retries"] == early
+@pytest.mark.parametrize("after_ms", [50, 1500])
+def test_a_distinct_batch_does_not_retry_a_refusal(after_ms):
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
+    assert _call(sid, "sync_contacts", batch="batch-1")["isError"] is True
+    clock.advance(after_ms / 1000)
+    assert _call(sid, "sync_contacts", batch="batch-2")["isError"] is True
+    cost = _cost(sid)
+    assert cost["early_retries"] == 0
+    assert cost["retry_gaps_ms"] == cost["retry_gap_windows_s"] == []
+
+
+def test_a_reworded_batch_retries_the_same_refusal():
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
+    _call(sid, "sync_contacts", batch=" Straße ", options={"mode": [" FULL "], "limit": 1})
+    clock.advance(0.86)
+    _call(sid, "sync_contacts", options={"limit": 1, "mode": ["full"]}, batch="STRASSE")
+    cost = _cost(sid)
+    assert cost["early_retries"] == 1 and cost["retry_gaps_ms"] == [860]
 
 
 def _turn(sid, clock, n, spread_ms=11):
