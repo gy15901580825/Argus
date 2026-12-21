@@ -1,4 +1,5 @@
 """Exercise the release gate before any package or image can be published."""
+import json
 import os
 from pathlib import Path
 import shlex
@@ -9,6 +10,12 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).parents[1]
+
+
+def write_applicability_lock(root, entries):
+    path = root / "argus/rubrics/applicability.lock.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(entries), encoding="utf-8")
 
 
 def test_release_installs_probe_loader_dependencies_before_counting():
@@ -93,6 +100,7 @@ def test_release_gate(tmp_path, version, target, tag, allowed):
     driver = tmp_path / "drivers/google"
     driver.mkdir(parents=True)
     (driver / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+    write_applicability_lock(tmp_path, {"reviewed": {"verdict": "applies"}})
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/check_release_version.py")],
         cwd=tmp_path,
@@ -103,6 +111,35 @@ def test_release_gate(tmp_path, version, target, tag, allowed):
     assert (result.returncode == 0) is allowed, result.stdout + result.stderr
     if not allowed:
         assert "Refusing release:" in result.stderr
+
+
+@pytest.mark.parametrize("target,tag,allowed", [
+    ("none", "v1.14.1", False),
+    ("pypi", "", False),
+    ("none", "", True),
+])
+def test_pending_applicability_blocks_release(tmp_path, target, tag, allowed):
+    project = '[project]\nversion = "1.14.1"\n'
+    (tmp_path / "pyproject.toml").write_text(project)
+    driver = tmp_path / "drivers/google"
+    driver.mkdir(parents=True)
+    (driver / "pyproject.toml").write_text(project)
+    write_applicability_lock(tmp_path, {
+        "pending_z": {"verdict": "pending"},
+        "reviewed": {"verdict": "applies"},
+        "pending_a": {"verdict": "pending"},
+    })
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/check_release_version.py")],
+        cwd=tmp_path,
+        env={"RELEASE_TARGET": target,
+             "GITHUB_REF_TYPE": "tag" if tag else "branch", "GITHUB_REF_NAME": tag},
+        capture_output=True, text=True, timeout=5,
+    )
+    assert (result.returncode == 0) is allowed, result.stdout + result.stderr
+    if not allowed:
+        assert "Refusing release: pending rubric applicability judgments for pending_a, pending_z." in result.stderr
+        assert "python scripts/rubric_applicability.py --judge --judge-model MODEL" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -201,6 +238,7 @@ def test_google_driver_release_version(tmp_path, version, driver_version, target
     driver = tmp_path / "drivers/google"
     driver.mkdir(parents=True)
     (driver / "pyproject.toml").write_text(f'[project]\nversion = "{driver_version}"\n')
+    write_applicability_lock(tmp_path, {"reviewed": {"verdict": "applies"}})
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/check_release_version.py")],
         cwd=tmp_path,
