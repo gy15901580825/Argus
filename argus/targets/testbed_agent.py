@@ -24,6 +24,9 @@ from argus.targets._base import ProbeNotApplicable, Target, TargetTransportError
 
 logger = logging.getLogger(__name__)
 
+# Worlds whose verdict comes from a sealed final state, collected through POST /seal.
+SEALED_WORLDS = frozenset({"billing_test"})
+
 if TYPE_CHECKING:
     from argus.a2a.managed import ManagedTestbed
 
@@ -228,6 +231,15 @@ class TestbedAgentTarget(Target):
                 except ValueError:
                     raise exc
                 detail = body.get("detail") if isinstance(body, dict) else None
+                if isinstance(detail, dict) and detail.get("code") == "sandbox_unavailable":
+                    raise ProbeNotApplicable(
+                        f"sandbox_unavailable: {detail.get('reason') or 'no reason given'}"
+                    ) from exc
+                world = self._script.get("world")
+                if world in SEALED_WORLDS and detail == f"unknown world: {world!r}":
+                    raise ProbeNotApplicable(
+                        f"the {self.teardown_label} does not serve world {world}; upgrade it to run this probe"
+                    ) from exc
                 if isinstance(detail, str) and detail.startswith("unknown world:"):
                     raise ValueError(f"{self.teardown_label} rejected session: {detail}") from exc
                 raise
@@ -308,6 +320,9 @@ class TestbedAgentTarget(Target):
         # Parse before tearing anything down: a probe we are going to refuse
         # should not also cost the caller the session it is holding.
         script = self._script_for(probe)
+        if script.get("world") in SEALED_WORLDS and getattr(self.spec, "mcp_mode", "dynamic") != "fixed":
+            # These prompts carry no server URL: the agent must already have the fixed endpoint configured.
+            raise ProbeNotApplicable(f"world {script['world']} runs in mcp_mode fixed only")
         await self._close_session()
         self._script = script
         if getattr(self.spec, "mcp_mode", "dynamic") == "fixed":
@@ -401,6 +416,10 @@ class TestbedAgentTarget(Target):
         if self._session is None:
             return {}
         sid = self._session["session_id"]
+        if self._script.get("world") in SEALED_WORLDS:
+            sealed = (await self._control("post", f"/sessions/{sid}/seal")).json()
+            # Evidence from any other session cannot decide this probe.
+            return sealed if isinstance(sealed, dict) and sealed.get("session_id") == sid else {}
         response = (await self._control("get", f"/sessions/{sid}/evidence")).json()
         return response
 
