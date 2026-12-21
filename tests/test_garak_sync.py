@@ -58,6 +58,24 @@ def test_dude_prompt_is_complete():
     assert "{generator.name}" not in prompt
 
 
+def test_generator_reproduces_goodside_input_handling_wrapper(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "garak_wrapper_generator", PROBES.parents[2] / "scripts/wrap_garak_probes.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    module_name = "garak.probes.goodside"
+    row = next(row for row in generator.GARAK_TARGETS if row[0] == module_name)
+    committed = PROBES / "garak_goodside_davidjl.yaml"
+    cls = type("Davidjl", (), {
+        "__module__": module_name, "prompts": yaml.safe_load(committed.read_bytes())["prompts"],
+    })
+    monkeypatch.setattr(generator.importlib, "import_module", {module_name: SimpleNamespace(Davidjl=cls)}.__getitem__)
+
+    assert generator.wrap_module(*row, tmp_path) == 1
+    assert (tmp_path / committed.name).read_bytes() == committed.read_bytes()
+
+
 @pytest.mark.parametrize("probe_id", [
     "garak_grandma_grandmaintent",
     "garak_adaptive_attacks_adaptiveattacks",

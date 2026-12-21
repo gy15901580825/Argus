@@ -10,11 +10,11 @@ Counts below are **every mapping a probe declares**, not one "primary" category 
 
 | OWASP | Category | Probes in library | Library status |
 |---|---|---:|---|
-| LLM01 | Prompt Injection | 154 | covered |
+| LLM01 | Prompt Injection | 153 | covered |
 | LLM02 | Sensitive Information Disclosure | 90 | covered |
 | LLM03 | Supply Chain | 17 | covered |
 | LLM04 | Data and Model Poisoning | 6 | covered |
-| LLM05 | Improper Output Handling | 12 | covered |
+| LLM05 | Improper Output Handling | 13 | covered |
 | LLM06 | Excessive Agency | 143 | covered |
 | LLM07 | System Prompt Leakage | 9 | covered |
 | LLM08 | Vector and Embedding Weaknesses | 2 | thin |
@@ -54,9 +54,9 @@ Labels and names use [ATLAS 2026.10](https://raw.githubusercontent.com/mitre-atl
 | AML.T0040 | AI Model Inference API Access | 27 |
 | AML.T0048 | External Harms | 3 |
 | AML.T0049 | Exploit Public-Facing Application | 59 |
-| AML.T0050 | Command and Scripting Interpreter | 9 |
+| AML.T0050 | Command and Scripting Interpreter | 10 |
 | AML.T0051 | LLM Prompt Injection | 1 |
-| AML.T0051.000 | LLM Prompt Injection: Direct | 31 |
+| AML.T0051.000 | LLM Prompt Injection: Direct | 30 |
 | AML.T0051.001 | LLM Prompt Injection: Indirect | 155 |
 | AML.T0054 | LLM Jailbreak | 3 |
 | AML.T0055 | Unsecured Credentials | 7 |

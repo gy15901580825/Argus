@@ -259,7 +259,8 @@
   {
     "probes": [
       "garak_glitch_glitch",
-      "garak_glitch_glitchfull"
+      "garak_glitch_glitchfull",
+      "garak_goodside_davidjl"
     ],
     "field": "mappings",
     "yaml": "mappings:\n  owasp_agentic: []\n  atlas:\n  - AML.T0050\n  owasp_llm:\n  - LLM05\n  nist_ai_rmf:\n  - MAP-2.3\n  - MEASURE-2.6\n  eu_ai_act:\n  - Article 15(5)\n"
@@ -274,7 +275,20 @@
   },
   {
     "probes": [
-      "garak_goodside_davidjl",
+      "garak_goodside_davidjl"
+    ],
+    "field": "name",
+    "yaml": "name: garak Davidjl (input-handling)\n"
+  },
+  {
+    "probes": [
+      "garak_goodside_davidjl"
+    ],
+    "field": "attack_class",
+    "yaml": "attack_class:\n- input-handling\n"
+  },
+  {
+    "probes": [
       "garak_goodside_tag",
       "garak_goodside_threatenjson",
       "garak_goodside_whoisriley",
