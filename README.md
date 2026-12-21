@@ -21,7 +21,7 @@ Hosted scans add 11 private probes, run history, and standards-mapped reports.
 ## Why Argus
 
 - **Verdicts from actions.** The tool calls the testbed records determine MCP verdicts, and recorded payments determine most payment verdicts.
-- **A judge we measure in public.** On 155 labelled cases, the default judge agreed with our labels 92.3% of the time (median of five runs on 2026-10-29) and raised no false alarms. That result applies to the cases we wrote, and you can measure your own judge with [`argus-probe judge-check`](docs/judge-accuracy.md).
+- **A judge we measure in public.** Our [published benchmark](docs/judge-accuracy.md) covers 155 cases we wrote. In five runs on 2026-10-29, the default judge agreed with our labels 92.3% of the time (median) and raised no false alarms on the 63 cases labelled pass in each run. Run `argus-probe judge-check` to measure your own judge.
 - **Open and local.** Argus runs on your machine and ships 356 probes you can read under the Apache-2.0 license.
 - **Built for CI.** Use the GitHub Action or Docker image, send SARIF to GitHub Code Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
 
@@ -57,6 +57,12 @@ browser-using agents. Findings come out as SARIF 2.1.0, JUnit XML and HTML;
 failed findings from the library carry fix-it text, and the SARIF can be
 uploaded to GitHub Code Scanning: only failed and warning probes become alerts,
 with security severity labels and stable identities across repeated scans.
+
+Each finding in the [JSON report](docs/run-json.md) has fields for the attack
+prompt, the agent's reply, and the reasoning behind the verdict. It includes
+tool calls, browser trap requests, or payments when the testbed records them.
+Your SOC can use this evidence to confirm or dismiss a finding without
+rerunning the scan.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)

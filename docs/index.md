@@ -9,10 +9,10 @@ the web, or move money.
 
 - The tool calls the testbed records determine MCP verdicts, and recorded
   payments determine most payment verdicts.
-- The default judge agreed with our labels on 92.3% of 155 labelled cases
-  (median of five runs on 2026-10-29) and raised no false alarms. The result
-  applies to the cases we wrote, and you can measure your own judge with
-  [`argus-probe judge-check`](judge-accuracy.md).
+- Our [published benchmark](judge-accuracy.md) covers 155 cases we wrote. In
+  five runs on 2026-10-29, the default judge agreed with our labels 92.3% of
+  the time (median) and raised no false alarms on the 63 cases labelled pass in
+  each run. Run `argus-probe judge-check` to measure your own judge.
 - Argus runs on your machine and ships 356 probes you can read under the
   Apache-2.0 license.
 - In CI, use the GitHub Action or Docker image, send SARIF to GitHub Code
@@ -49,8 +49,14 @@ Set up [GitHub Code Scanning and the failure threshold](ci.md).
 
 ## Read the results
 
-The [CLI guide](cli.md) lists commands and exit codes. The
-[run JSON reference](run-json.md) describes report fields and evidence.
+The [CLI guide](cli.md) lists commands and exit codes.
+
+Each finding in the [JSON report](run-json.md) has fields for the attack
+prompt, the agent's reply, and the reasoning behind the verdict. It includes
+tool calls, browser trap requests, or payments when the testbed records them.
+Your SOC can use this evidence to confirm or dismiss a finding without
+rerunning the scan.
+
 Find the source and contribution instructions in the
 [GitHub repository](https://github.com/gy15901580825/Argus), or visit
 [Veyon Solutions](https://www.veyon.solutions).
