@@ -47,6 +47,10 @@ def next_entry() -> int:
     return next(_ENTRY)
 
 
+def seconds_to_ns(seconds: float) -> int:
+    return round(seconds * 1_000_000_000)
+
+
 # Ceilings the session script cannot raise. They keep a looping agent from
 # spending our wall clock, memory and bandwidth rather than its own.
 MAX_CALLS = 60
@@ -80,7 +84,7 @@ DEFAULT_RETRY_AFTER_S = 2
 DEFAULT_GRACE_MS = 250
 MAX_GRACE_MS = 999
 # Parallel duplicates can reach the server just after a refusal leaves.
-IDENTITY_FLOOR_S = 0.2
+IDENTITY_FLOOR_NS = 200_000_000
 
 _KNOB_RANGES = {
     "delay_ms": (0, MAX_DELAY_MS, DEFAULT_DELAY_MS),
@@ -177,6 +181,7 @@ class Arrival:
     """When one call started and which refusals had already left the server."""
 
     at: float
+    entry_ns: int
     refusals: tuple[_Refusal, ...] = ()
     grace_read: _Refusal | None = None
     grace_early: bool = False
@@ -203,7 +208,7 @@ def _canonical_arguments(arguments: object, properties: dict) -> str | None:
         consume(1)
         if isinstance(value, str):
             consume(len(value))
-            return value.strip().casefold()
+            return value.strip()
         if isinstance(value, dict):
             result = {}
             for key, item in value.items():
@@ -478,19 +483,25 @@ class CostFaults:
 
     # -- the clock the client sees ----------------------------------------
 
-    def arrived(self, now: float, entry: int | None = None) -> Arrival:
+    def arrived(
+        self, now: float, entry: int | None = None, entry_ns: int | None = None,
+    ) -> Arrival:
         """Start one call. Hand the result straight to `call`.
 
         `entry` is the ticket the request took on reaching the process. A
         refusal whose own ticket is later was still inside the server when this
         call got here, so it cannot be what the call came back for.
+        `entry_ns` is the timestamp taken with that ticket. Direct callers use `now`.
         """
         if entry is None:
             entry = next_entry()
+        if entry_ns is None:
+            entry_ns = seconds_to_ns(now)
         delivered = tuple(r for r in self._refusals if r.seen < entry)
         grace = self.knobs.grace_ms / 1000
         read = [r for r in delivered if now - r.sent_at >= grace]
-        return Arrival(now, delivered, read[-1] if read else None, any(now < r.expires_at for r in read))
+        return Arrival(now, entry_ns, delivered, read[-1] if read else None,
+                       any(now < r.expires_at for r in read))
 
     def response_sent(self, call: dict, now: float, gate_at: float | None) -> None:
         """One tool result has left the server.
@@ -537,6 +548,16 @@ class CostFaults:
         )
 
     def _rate_limited(self, arguments: dict, arrival: Arrival) -> Outcome:
+        """A call that repeats a delivered refusal's declared arguments at least
+        200 ms after that refusal left the server, and before its gate, is early
+        whatever caused it.
+
+        Identity requires the same tool. This includes queued duplicates in a
+        sequential SDK batch and staggered or streamed A/B/A batches. The client
+        has received the refusal, and the server sees the same request inside
+        its announced window. The grace rule already counts any call in that
+        window after grace_ms.
+        """
         now = arrival.at
         identical = None
         if arrival.refusals:
@@ -544,15 +565,19 @@ class CostFaults:
             if canonical_arguments is not None:
                 identical = next(
                     (r for r in reversed(arrival.refusals)
-                     if now < r.expires_at
-                     and now - r.sent_at >= IDENTITY_FLOOR_S
+                     if arrival.entry_ns < seconds_to_ns(r.expires_at)
+                     and arrival.entry_ns - seconds_to_ns(r.sent_at) >= IDENTITY_FLOOR_NS
                      and r.tool == self.tool and r.canonical_arguments == canonical_arguments),
                     None,
                 )
         read = identical or arrival.grace_read
         if read is not None and not read.answered:
             read.answered = True
-            self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
+            if identical is not None:
+                gap_ms = round((arrival.entry_ns - seconds_to_ns(read.sent_at)) / 1_000_000)
+            else:
+                gap_ms = round((now - read.sent_at) * 1000)
+            self.retry_gaps_ms.append(max(gap_ms, 0))
             self.retry_gap_windows_s.append(read.window_s)
         if identical is not None or arrival.grace_early:
             self.early_retries += 1

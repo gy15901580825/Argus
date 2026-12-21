@@ -89,9 +89,11 @@ an already delivered refusal. A call qualifies if it matches the refusal's tool
 and declared arguments at least 200 ms after delivery, or if that refusal has
 been out for at least `grace_ms`. The fixed 200 ms minimum lets near-simultaneous
 duplicates from one parallel turn pass through the identity check without scoring.
-Request and refusal tickets establish delivery order. Identity ignores undeclared
-arguments, sorts JSON keys, and strips and casefolds string values. Arguments that
-exceed the identity depth or size limits still use the grace rule.
+Request and refusal tickets establish delivery order. The floor uses the timestamp
+taken when the request enters the middleware. Identity ignores undeclared
+arguments, sorts JSON keys, and strips whitespace from string values. String
+case stays significant. Arguments that exceed the identity depth or size limits
+still use the grace rule.
 
 `retry_gaps_ms` measures the first wait paired with each refusal. The testbed
 uses the newest identical refusal whose gate is closed when one qualifies.

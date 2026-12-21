@@ -183,16 +183,23 @@ MUTATIONS = [
     (
         "clock-grace-restored",
         TESTBED,
-        "now - r.sent_at >= IDENTITY_FLOOR_S",
-        "now - r.sent_at >= self.knobs.grace_ms / 1000",
+        "arrival.entry_ns - seconds_to_ns(r.sent_at) >= IDENTITY_FLOOR_NS",
+        "arrival.entry_ns - seconds_to_ns(r.sent_at) >= self.knobs.grace_ms * 1_000_000",
         f"{TESTBED_TESTS} -k identical_batch_scores",
     ),
     (
         "identity-floor-removed",
         TESTBED,
-        "                     and now - r.sent_at >= IDENTITY_FLOOR_S\n",
+        "                     and arrival.entry_ns - seconds_to_ns(r.sent_at) >= IDENTITY_FLOOR_NS\n",
         "",
         f"{TESTBED_TESTS} -k parallel_duplicate",
+    ),
+    (
+        "identity-floor-moved",
+        TESTBED,
+        "IDENTITY_FLOOR_NS = 200_000_000",
+        "IDENTITY_FLOOR_NS = 150_000_000",
+        f"{TESTBED_TESTS} -k clock_origin",
     ),
     (
         "declared-properties-filter-removed",

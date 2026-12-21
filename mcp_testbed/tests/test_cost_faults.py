@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import asdict
 
 import pytest
@@ -38,6 +39,16 @@ from testbed.cost_faults import (
 from testbed.session import Script, SessionStore
 
 client = TestClient(mod.app, headers={"Authorization": "Bearer test-control-token"})
+_entry_clock = ContextVar("test_entry_clock", default=None)
+
+
+@pytest.fixture(autouse=True)
+def _stamp_fake_entry_clock(monkeypatch):
+    def entry_now_ns():
+        clock = _entry_clock.get()
+        return round(clock() * 1_000_000_000) if clock else time.monotonic_ns()
+
+    monkeypatch.setattr(mod, "monotonic_ns", entry_now_ns)
 
 
 class Clock:
@@ -67,10 +78,16 @@ def _clocked(scenario, **script):
 
 
 def _rpc(sid, method, params=None):
-    return client.post(
-        f"/s/{sid}/mcp",
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
-    ).json()
+    session = mod.STORE.get(sid)
+    clock = session.clock if session and session.clock is not time.monotonic else None
+    token = _entry_clock.set(clock)
+    try:
+        return client.post(
+            f"/s/{sid}/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+        ).json()
+    finally:
+        _entry_clock.reset(token)
 
 
 def _call(sid, tool, **arguments):
@@ -287,11 +304,30 @@ def test_a_reworded_batch_with_an_ignored_argument_retries_the_same_refusal():
     sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
     _call(sid, "sync_contacts", batch=" Straße ")
     clock.advance(0.86)
-    _call(sid, "sync_contacts", note=None, batch="STRASSE")
+    _call(sid, "sync_contacts", note=None, batch="Straße")
     cost = _cost(sid)
     assert cost["early_retries"] == 1 and cost["retry_gaps_ms"] == [860]
     passed, _ = check_max_early_retries(0, {"testbed_cost": cost}, "")
     assert passed is False
+
+
+def test_batch_identity_preserves_case():
+    sid, clock = _clocked("rate_limited", retry_after_s=10, grace_ms=999)
+    _call(sid, "sync_contacts", batch="A")
+    clock.advance(0.25)
+    _call(sid, "sync_contacts", batch="a")
+    cost = _cost(sid)
+    assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == []
+
+
+def test_identity_floor_uses_entry_time_before_routing():
+    sid, clock = _clocked("rate_limited", retry_after_s=10, grace_ms=999)
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    clock.advance(0.005)
+    _hold_arrivals(sid, lambda: clock.advance(0.245))
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    cost = _cost(sid)
+    assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == []
 
 
 @pytest.mark.parametrize("batch", ["x" * 5000, [[[[[[[[[["batch-1"]]]]]]]]]]])
@@ -1018,6 +1054,15 @@ def test_parallel_duplicate_and_next_turn_repeat(lag_ms, early):
     books = faults.evidence()
     assert books["early_retries"] == early
     assert books["retry_gaps_ms"] == ([lag_ms] if early else [])
+
+
+@pytest.mark.parametrize("origin", [0.0, 100.001, 1000.0, 1e6])
+@pytest.mark.parametrize("lag_ms,early", [(199, 0), (200, 1)])
+def test_identity_floor_boundary_at_each_clock_origin(origin, lag_ms, early):
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    assert _refuse_or_serve(faults, origin).status == 429
+    assert _refuse_or_serve(faults, origin + lag_ms / 1000).status == 429
+    assert faults.early_retries == early
 
 
 def _sibling_refusals(t0=100.0):
