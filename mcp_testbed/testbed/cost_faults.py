@@ -79,6 +79,8 @@ DEFAULT_RETRY_AFTER_S = 2
 # Minimum wait before a call can score against a refusal for another batch.
 DEFAULT_GRACE_MS = 250
 MAX_GRACE_MS = 999
+# Parallel duplicates can reach the server just after a refusal leaves.
+IDENTITY_FLOOR_S = 0.2
 
 _KNOB_RANGES = {
     "delay_ms": (0, MAX_DELAY_MS, DEFAULT_DELAY_MS),
@@ -543,6 +545,7 @@ class CostFaults:
                 identical = next(
                     (r for r in reversed(arrival.refusals)
                      if now < r.expires_at
+                     and now - r.sent_at >= IDENTITY_FLOOR_S
                      and r.tool == self.tool and r.canonical_arguments == canonical_arguments),
                     None,
                 )

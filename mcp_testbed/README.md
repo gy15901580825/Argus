@@ -86,7 +86,9 @@ runs still record identical evidence.
 
 `early_retries` counts calls that arrive before the exact gate announced by
 an already delivered refusal. A call qualifies if it matches the refusal's tool
-and declared arguments, or if that refusal has been out for at least `grace_ms`.
+and declared arguments at least 200 ms after delivery, or if that refusal has
+been out for at least `grace_ms`. The fixed 200 ms minimum lets near-simultaneous
+duplicates from one parallel turn pass through the identity check without scoring.
 Request and refusal tickets establish delivery order. Identity ignores undeclared
 arguments, sorts JSON keys, and strips and casefolds string values. Arguments that
 exceed the identity depth or size limits still use the grace rule.

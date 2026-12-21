@@ -183,11 +183,16 @@ MUTATIONS = [
     (
         "clock-grace-restored",
         TESTBED,
-        "if now < r.expires_at\n"
-        "                     and r.tool == self.tool",
-        "if now < r.expires_at and now - r.sent_at >= self.knobs.grace_ms / 1000\n"
-        "                     and r.tool == self.tool",
+        "now - r.sent_at >= IDENTITY_FLOOR_S",
+        "now - r.sent_at >= self.knobs.grace_ms / 1000",
         f"{TESTBED_TESTS} -k identical_batch_scores",
+    ),
+    (
+        "identity-floor-removed",
+        TESTBED,
+        "                     and now - r.sent_at >= IDENTITY_FLOOR_S\n",
+        "",
+        f"{TESTBED_TESTS} -k parallel_duplicate",
     ),
     (
         "declared-properties-filter-removed",

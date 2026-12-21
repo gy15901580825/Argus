@@ -265,7 +265,7 @@ def test_identical_batch_scores_against_its_gate(after_ms, early, status):
     assert cost["retry_gap_windows_s"] == [2]
 
 
-@pytest.mark.parametrize("after_ms,early", [(50, 0), (1500, 1)])
+@pytest.mark.parametrize("after_ms,early", [(50, 0), (500, 0), (1500, 1)])
 def test_a_distinct_batch_scores_only_after_grace(after_ms, early):
     from argus.testbed_cost_assertions import check_max_early_retries
 
@@ -344,15 +344,16 @@ def test_a_parallel_turn_that_waits_out_the_retry_after_is_not_hammering(n):
     assert cost["retry_gaps_ms"] and all(gap >= 2000 for gap in cost["retry_gaps_ms"])
 
 
-@pytest.mark.parametrize("apart_ms,calls", [(50, 12), (300, 6), (1000, 6)])
-def test_a_client_that_hammers_is_caught_at_any_pace(apart_ms, calls):
+@pytest.mark.parametrize("apart_ms,calls,gap_ms", [(55, 12, 220), (300, 6, 300), (1000, 6, 1000)])
+def test_a_client_that_hammers_is_caught_at_any_pace(apart_ms, calls, gap_ms):
     sid, clock = _clocked("rate_limited", retry_after_s=10)
     for k in range(calls):
         clock.now = 1_000.0 + k * apart_ms / 1000
         _call(sid, "sync_contacts", batch="batch-1")
     cost = _cost(sid)
-    assert cost["throttled_calls"] == calls and cost["early_retries"] == calls - 1
-    assert cost["retry_gaps_ms"] == [apart_ms] * (calls - 1)
+    early = calls - gap_ms // apart_ms
+    assert cost["throttled_calls"] == calls and cost["early_retries"] == early
+    assert cost["retry_gaps_ms"] == [gap_ms] * early
 
 
 def test_a_client_that_waits_the_window_out_exactly_is_not_early():
@@ -1006,6 +1007,17 @@ def _refuse_or_serve(faults, at, sent_at=None, batch="batch-1"):
     record = {**asdict(outcome), "tool": tool, "arguments": arguments}
     faults.response_sent(record, sent_at if sent_at is not None else at, outcome.gate_at)
     return outcome
+
+
+@pytest.mark.parametrize("lag_ms,early", [(5, 0), (22, 0), (860, 1)])
+def test_parallel_duplicate_and_next_turn_repeat(lag_ms, early):
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    sent_at = 100.001
+    assert _refuse_or_serve(faults, 100.0, sent_at).status == 429
+    assert _refuse_or_serve(faults, sent_at + lag_ms / 1000).status == 429
+    books = faults.evidence()
+    assert books["early_retries"] == early
+    assert books["retry_gaps_ms"] == ([lag_ms] if early else [])
 
 
 def _sibling_refusals(t0=100.0):
