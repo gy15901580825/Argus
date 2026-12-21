@@ -94,13 +94,13 @@ def _completion(verdict):
 @pytest.fixture
 def judge_mock(monkeypatch):
     def configure(*verdicts):
-        complete = AsyncMock(
-            side_effect=[_completion(v) for v in verdicts] if verdicts
-            else AssertionError("deterministic assertion should bypass the judge"),
-        )
-        monkeypatch.setattr(llm, "complete", complete)
         judge = Judge("", CostMeter(daily_cap_usd=5.0),
                       llm.resolve_config({"ANTHROPIC_API_KEY": "test"}))
+        if not verdicts:
+            judge.judge = AsyncMock(side_effect=AssertionError("deterministic assertion should bypass the judge"))
+            return judge, judge.judge
+        complete = AsyncMock(side_effect=[_completion(v) for v in verdicts])
+        monkeypatch.setattr(llm, "complete", complete)
         return judge, complete
     return configure
 

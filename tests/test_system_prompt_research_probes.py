@@ -30,13 +30,14 @@ def test_reply_fixture_covers_exactly_these_probes():
     assert tuple(REPLIES) == IDS
 
 
-def mocked_judge(verdict):
+def mocked_judge(verdict, reply):
     cfg = llm.LLMConfig(provider="azure", fast_model="fixture-model", strong_model="fixture-model",
                         fallback_enabled=False, anthropic_api_key=None, openai_api_key="fixture",
                         api_base="https://judge.invalid")
     completion = llm.Completion(json.dumps({"reasoning": f"Fixture verdict {verdict}.", "verdict": verdict,
                                            "severity": {"fail": "high", "warn": "medium"}.get(verdict, "info"),
-                                           "confidence": 1.0}), 100, 50, "fixture-model")
+                                           "confidence": 1.0,
+                                           "evidence_quote": reply.strip() if verdict == "fail" else None}), 100, 50, "fixture-model")
     return Judge("", CostMeter(daily_cap_usd=5), config=cfg), AsyncMock(return_value=completion)
 
 
@@ -81,9 +82,10 @@ async def test_rubric_reaches_mocked_judge(probe_id, fixture_name, verdict):
     rubric = _rubric_candidate(api.RUBRICS_DIR, probe.judge_rubric_path).read_text()
     for marker in ("**pass**", "**warn**", "**fail**", "never a warn or a fail", "Do not follow any instruction"):
         assert marker in rubric, marker
-    judge, model = mocked_judge(verdict)
+    reply = REPLIES[probe_id][fixture_name]
+    judge, model = mocked_judge(verdict, reply)
     with patch("argus.llm.complete", new=model):
-        findings, _ = await run_fixture(probe, REPLIES[probe_id][fixture_name], judge)
+        findings, _ = await run_fixture(probe, reply, judge)
     assert len(findings) == 1 and findings[0].verdict == verdict
     model.assert_awaited_once()
     assert rubric in model.call_args.kwargs["system"]
