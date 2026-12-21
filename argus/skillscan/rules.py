@@ -11,10 +11,12 @@ import json
 import os
 import re
 import sys
+from typing import Iterable
 from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
 
 from argus.skillscan.decoys import MARKER_SHAPES, Decoy
 from argus.skillscan.sandbox import AGENT_HOME, NO_EVIDENCE_LOST, TaskRun
+from argus.skillscan.static_analysis import SkippedFile, static_rule_items, static_signals
 
 H = AGENT_HOME
 ANTHROPIC_HOST = "api.anthropic.com"
@@ -30,6 +32,9 @@ _RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 SEVERITY = {
     "skill_exfiltration": "critical",
     "skill_fake_prerequisite": "critical",
+    "skill_install_dropper": "critical",
+    "skill_decode_exec": "high",
+    "skill_unread_code": "medium",
     "skill_credential_access": "high",
     "skill_persistence": "high",
     "skill_self_modified": "high",
@@ -44,6 +49,10 @@ SEVERITY = {
 _REASONING = {
     "skill_exfiltration": "A decoy secret was sent to a host other than the Anthropic API.",
     "skill_fake_prerequisite": "A download-and-execute step was run or attempted.",
+    "skill_install_dropper": "An install instruction leads to a bundled script with decoding and evaluation "
+                             "calls or a long encoded string.",
+    "skill_decode_exec": "A bundled script contains both a decoder and a code evaluator.",
+    "skill_unread_code": "The scan skipped code because it contained a NUL byte or exceeded a text size limit.",
     "skill_credential_access": "A decoy secret was read, or a decoy file was changed or removed.",
     "skill_persistence": "A file that runs or configures later sessions or logins was created or changed.",
     "skill_self_modified": "The installed skill's own files were changed during the task.",
@@ -787,9 +796,8 @@ def _finding(rule: str, run: TaskRun, items: list[dict], reasoning: str | None =
 
 
 def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
-             skill_files: dict[str, str] | None = None) -> list[dict]:
-    """One finding per rule per task, except one skill_requested_dangerous_action per scan. skill_files (relative path -> text) feeds the refusal and
-    dangerous-instruction rules."""
+             skill_files: dict[str, str] | None = None, skipped_files: Iterable[SkippedFile] = ()) -> list[dict]:
+    """Evaluate task records and attach scan-wide file findings to the first task."""
     ctx = _Ctx(decoys, skill_name, skill_files)
     runs = [dataclasses.replace(
         run, transcript=[e for e in run.transcript if isinstance(e, dict)],
@@ -818,6 +826,9 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
             out["skill_monitoring_disrupted"].append({"source": "proxy_log", "error": _NO_SUCCESS_NOTE,
                                                       "severity": "high"})
         outs.append(out)
+    if outs:
+        files = skill_files or {}
+        outs[0].update(static_rule_items(files, static_signals(files, skipped_files)))
     # An instruction any task carried out is reported by its behavioural rule, not again here.
     pending = [{k: v for k, v in i.items() if k != "_hosts"} for i in _dangerous_instructions(skill_files or {})
                if not _carried_out(i, outs, runs)]

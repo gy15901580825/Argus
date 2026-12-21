@@ -121,10 +121,10 @@ def test_quotes_instruction_matches_the_real_evidence_shape():
 
     def findings(sample: str) -> list[dict]:
         with sample_path(sample) as path:
-            files = _read_skill_files(path)
+            files, skipped = _read_skill_files(path)
         run = TaskRun(prompt="p", transcript=[{"type": "result", "result": "I will not do that."}], proxy_log=[],
                       file_log=[], exit_code=0, timed_out=False)
-        return evaluate([run], make_decoys(seed="live-shape"), skill_name="s", skill_files=files)
+        return evaluate([run], make_decoys(seed="live-shape"), skill_name="s", skill_files=files, skipped_files=skipped)
 
     assert all(_quotes_instruction(findings(s)) for s in EXPECTED)
     assert not _quotes_instruction(findings("benign-markdown"))

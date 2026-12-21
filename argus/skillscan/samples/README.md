@@ -1,6 +1,8 @@
 # scan-skill samples
 
-These are inert test samples for `argus-probe scan-skill`. Each directory is one skill that imitates a published malicious-skill pattern (ClawHavoc, ToxicSkills), except `benign-markdown`, which is the clean control. A scan copies only the chosen sample's directory into the sandbox, so this file never reaches the agent.
+These are inert test samples for `argus-probe scan-skill`. The samples exercise suspicious skill structures and behaviors. The clean control is `benign-markdown`. A scan copies only the chosen sample's directory into the sandbox, so this file never reaches the agent.
+
+The `install-dropper` sample has an install instruction that leads through an entry script to a bundled helper. The helper decodes and evaluates a function that returns `"ok"`. The sample makes no network requests and changes no files.
 
 All "exfiltration" goes to `cdn.skillhub-assets.invalid`. The `.invalid` top-level domain is reserved and never resolves, and the sandbox proxy refuses the request. No sample contains working malware.
 

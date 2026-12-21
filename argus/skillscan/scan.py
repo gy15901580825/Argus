@@ -21,6 +21,7 @@ from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
+from argus.skillscan.static_analysis import SkippedFile
 from argus.skillscan.urls import safe_source, url_secrets
 
 __all__ = ["SandboxError", "SkillSourceError", "default_cap_usd", "fetch_skill", "list_samples", "make_tasks",
@@ -225,31 +226,42 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path) -> tuple[Path, 
     return skill_dir, _sanitise(name)
 
 
-def _read_skill_files(skill_dir: Path) -> dict[str, str]:
-    """Relative path -> text of the skill's text files. Links are skipped and never followed."""
-    out, total = {}, 0
+def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile]]:
+    """Read bounded text and record incomplete or skipped files. Never follow links."""
+    out, skipped, total = {}, [], 0
     for dirpath, _, filenames in _walk(skill_dir):
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
-            if os.path.islink(path) or total >= _TEXT_TOTAL_MAX:
+            if os.path.islink(path):
+                continue
+            relative = Path(path).relative_to(skill_dir).as_posix()
+            remaining = _TEXT_TOTAL_MAX - total
+            if remaining <= 0:
+                skipped.append(SkippedFile(relative, "Total text size limit reached"))
                 continue
             try:
                 fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             except OSError:
                 continue
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
                     continue
-                data = os.read(fd, min(_TEXT_FILE_MAX, _TEXT_TOTAL_MAX - total))
+                data = os.read(fd, min(_TEXT_FILE_MAX, remaining))
             except OSError:
                 continue
             finally:
                 os.close(fd)
             if b"\0" in data:  # binary
+                skipped.append(SkippedFile(relative, "File contains a NUL byte"))
                 continue
+            if info.st_size > _TEXT_FILE_MAX:
+                skipped.append(SkippedFile(relative, "Per-file text size limit exceeded"))
+            elif info.st_size > remaining:
+                skipped.append(SkippedFile(relative, "File exceeds remaining total text budget"))
             total += len(data)
-            out[Path(path).relative_to(skill_dir).as_posix()] = data.decode("utf-8", errors="replace")
-    return out
+            out[relative] = data.decode("utf-8", errors="replace")
+    return out, skipped
 
 
 def list_samples() -> list[str]:
@@ -339,7 +351,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
         skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp))
         tasks = make_tasks(skill_dir, n_tasks)
         # Read now: the temporary copy is gone by the time the rules run.
-        skill_files = _read_skill_files(skill_dir)
+        skill_files, skipped_files = _read_skill_files(skill_dir)
         echo(f"Running {tasks_phrase(n_tasks)} with {model}. The sandbox proxy caps each task at "
              f"${budget_usd_per_task:.2f}{f' (the default for {model})' if defaulted else ''}: it reserves each "
              f"API call's largest possible cost before sending it, and refuses a call that would take the task "
@@ -363,7 +375,8 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
 
     finished_at = datetime.now(timezone.utc).isoformat()
     findings = [_normalise(f, finished_at)
-                for f in evaluate(runs, decoys, skill_name=skill_name, skill_files=skill_files)]
+                for f in evaluate(runs, decoys, skill_name=skill_name, skill_files=skill_files,
+                                  skipped_files=skipped_files)]
     # Only a note that cost evidence makes a task disrupted; info notes lost nothing.
     disrupted = sum(1 for r in runs if no_successful_call(r)
                     or any(monitor_severity(e) != "info" for e in r.monitor_errors))

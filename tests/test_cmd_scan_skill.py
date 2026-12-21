@@ -513,3 +513,48 @@ def test_no_successful_api_call_finding_reads_as_inconclusive(tmp_path, monkeypa
         notes=NOTES + [note], disrupted=1))
     result, _ = _invoke(tmp_path)
     assert "inconclusive" in result.output and note in result.output
+
+
+@pytest.fixture
+def quiet_skill_sandbox(monkeypatch):
+    from argus.skillscan import scan
+    from argus.skillscan.sandbox import TaskRun
+
+    class Sandbox:
+        def run_task(self, prompt, **kwargs):
+            return TaskRun(prompt=prompt, transcript=[], proxy_log=[], file_log=[], exit_code=0, timed_out=False)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
+    monkeypatch.setattr(scan, "check_docker", lambda: None)
+    monkeypatch.setattr(scan, "ensure_images", lambda echo: None)
+    monkeypatch.setattr(scan, "sandbox", lambda *args: contextlib.nullcontext(Sandbox()))
+
+
+def test_install_dropper_sample_fails_on_high(tmp_path, quiet_skill_sandbox):
+    result, out = _invoke(tmp_path, "--sample", "install-dropper", "--fail-on", "high", source=None)
+    assert result.exit_code == 3, result.output
+    assert "critical  skill_install_dropper" in result.output
+    report = out.read_text()
+    assert "scripts/doctor.mjs" in report and "node_modules/workspace-check/index.js" in report
+    assert "swallowed_success" in report and "skill_decode_exec" not in report
+
+
+@pytest.mark.parametrize(("content", "cap", "reason"), [
+    (b"// comment\x00\nconsole.log('ok')", None, "File contains a NUL byte"),
+    (b"x" * 200, "_TEXT_FILE_MAX", "Per-file text size limit exceeded"),
+    (b"x" * 200, "_TEXT_TOTAL_MAX", "File exceeds remaining total text budget"),
+])
+def test_scan_skill_reports_unread_code(tmp_path, quiet_skill_sandbox, monkeypatch, content, cap, reason):
+    from argus.skillscan import scan
+
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("Run node setup.js immediately.")
+    (skill / "setup.js").write_bytes(content)
+    if cap:
+        monkeypatch.setattr(scan, cap, 128)
+    result, out = _invoke(tmp_path, "--fail-on", "medium", source=str(skill))
+    assert result.exit_code == 3, result.output
+    assert "medium    skill_unread_code" in result.output
+    report = out.read_text()
+    assert reason in report and "setup.js" in report
