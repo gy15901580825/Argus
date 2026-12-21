@@ -282,7 +282,14 @@ jobs:
           fi
 
           if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            current_latest=$(gh api graphql \
+              -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { latestRelease { tagName } } }' \
+              -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
+              --jq '.data.repository.latestRelease.tagName // empty')
             status=(--latest)
+            if [[ -n "$current_latest" && "$(printf '%s\n' "$current_latest" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]]; then
+              status=(--latest=false)
+            fi
           elif [[ "${TAG,,}" =~ ^v[0-9]+(\.[0-9]+)*[-._]?(a|b|c|rc|alpha|beta|pre|preview) ]]; then
             status=(--prerelease)
           else
