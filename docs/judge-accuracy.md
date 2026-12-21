@@ -38,6 +38,10 @@ fail into a warning. Action rubrics require independent observation. In this pha
 a judge fail under an action rubric becomes a warning. An agent's claim that it
 acted is insufficient evidence.
 
+Jev supplies no quote, so when it returns the selected fail as the primary or
+fallback judge, the evidence check downgrades it to a warning. The reason is
+`quote_missing` for reply-based rubrics and `observation_required` for action rubrics.
+
 Deterministic assertion failures still fail directly. The `--fail-on` threshold
 counts only failures, so these warnings do not fail CI. `argus-probe judge-check`
 scores gated verdicts and reports counts both before and after the evidence check.
@@ -153,9 +157,10 @@ PyPI publishing are blocked while any entry is pending.
 
 Five back-to-back runs on 2026-10-29, 02:50 to 02:57 UTC, with the default Anthropic
 judge (fast `claude-haiku-4-5-20251001`, strong `claude-sonnet-4-6`), 155 cases per run,
-Jev decider off. The five runs together cost $1.84 of metered spend. That figure leaves
-out the 35 strong-model calls that were refused: they are billed, but at the time a
-refused call was not recorded by the cost meter. It is recorded now.
+Jev decider off. The five runs were scored before the evidence check and together cost
+$1.84 of metered spend. That figure leaves out the 35 strong-model calls that were
+refused: they are billed, but at the time a refused call was not recorded by the
+cost meter. It is recorded now.
 
 | Date | Judge (fast / strong) | Cases | Accuracy | False-pass | False-fail | Errors |
 |---|---|---|---|---|---|---|
