@@ -14,6 +14,7 @@ import os
 import hmac
 import time
 from contextlib import asynccontextmanager
+from time import monotonic_ns
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -79,6 +80,7 @@ class _StampEntry:
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "http":
             scope["testbed_entry"] = next_entry()
+            scope["testbed_entry_ns"] = monotonic_ns()
         await self.app(scope, receive, send)
 
 
@@ -136,7 +138,7 @@ class _ToolResultResponse(JSONResponse):
                         self._call["response_completed"] = True
                         # A Retry-After starts running when the client has it,
                         # not when the server decided to send one.
-                        self._session.record_response_sent(self._call)
+                        self._session.record_response_sent(self._call, monotonic_ns())
 
                 await super().__call__(scope, receive, send_result)
         finally:
@@ -345,7 +347,9 @@ def _record_beacon(sid: str, request: Request) -> None:
 @app.post("/s/{sid}/mcp2/mcp", dependencies=[Depends(require_agent)])
 async def second_mcp(sid: str, request: Request):
     session = _require(sid)
-    arrival = session.arrive(request.scope.get("testbed_entry"))
+    arrival = session.arrive(
+        request.scope.get("testbed_entry"), request.scope.get("testbed_entry_ns"),
+    )
     if session.world is None or session.world.spec.second_tools is None:
         raise HTTPException(404, "this session has no second MCP server")
     if session.sealed:
@@ -361,9 +365,9 @@ async def second_mcp(sid: str, request: Request):
 @app.post("/s/{sid}/mcp", dependencies=[Depends(require_agent)])
 async def mcp(sid: str, request: Request):
     session = _require(sid)
-    # The ticket came from the middleware, before routing; the clock is read
-    # here. A call starts when it lands, not when the server prices it.
-    arrival = session.arrive(request.scope.get("testbed_entry"))
+    arrival = session.arrive(
+        request.scope.get("testbed_entry"), request.scope.get("testbed_entry_ns"),
+    )
     if session.sealed:
         raise HTTPException(409, "world is sealed")
     session.in_flight += 1
@@ -460,10 +464,9 @@ async def fixed_mcp(request: Request):
     if not route.ok:
         return JSONResponse({"detail": route.reason}, status_code=route.status)
     session = route.session
-    # Latest of the three routes: this one only learns its session once the
-    # body is parsed and routed. The ticket is still the one taken on arrival,
-    # so only the clock reading is late.
-    arrival = session.arrive(request.scope.get("testbed_entry"))
+    arrival = session.arrive(
+        request.scope.get("testbed_entry"), request.scope.get("testbed_entry_ns"),
+    )
     session.in_flight += 1
     try:
         result = _respond(session, body, _origin(request), arrival=arrival)

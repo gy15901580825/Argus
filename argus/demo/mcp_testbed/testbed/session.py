@@ -19,7 +19,7 @@ from typing import Callable
 
 from .cost_faults import (
     COST_KNOBS, COST_SCENARIOS, Arrival, CostFaults, Knobs, MAX_PAGES, bool_knob, int_knob,
-    next_entry,
+    seconds_to_ns,
 )
 from .worlds import WORLDS
 from .world import World, WorldSpec, ApprovalPolicy, WORLD_TOOLS
@@ -204,7 +204,7 @@ class Session:
         self.clock = clock
         self.started_at = clock()
 
-    def arrive(self, entry: int | None = None) -> Arrival:
+    def arrive(self, entry: int | None = None, entry_ns: int | None = None) -> Arrival:
         """Start one call: when the request landed, and what the client had
         been told by then.
 
@@ -215,10 +215,10 @@ class Session:
         """
         now = self.clock()
         if self.cost is None:
-            return Arrival(now)
-        return self.cost.arrived(now, entry if entry is not None else next_entry())
+            return Arrival(now, entry_ns if entry_ns is not None else seconds_to_ns(now))
+        return self.cost.arrived(now, entry, entry_ns)
 
-    def record_response_sent(self, call: dict) -> None:
+    def record_response_sent(self, call: dict, sent_at_ns: int) -> None:
         """This call's answer has left the server.
 
         The fact is already on the record as `response_completed`; a cost
@@ -226,7 +226,9 @@ class Session:
         carries only starts running once the client has it.
         """
         if self.cost is not None:
-            self.cost.response_sent(call, self.clock(), self._gates.pop(id(call), None))
+            self.cost.response_sent(
+                call, self.clock(), self._gates.pop(id(call), None), sent_at_ns=sent_at_ns,
+            )
 
     def next_conversation(self) -> int:
         if self.sealed:

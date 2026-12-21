@@ -31,6 +31,7 @@ reports a pass it never earned.
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from dataclasses import dataclass
 from decimal import Decimal
@@ -44,6 +45,10 @@ _ENTRY = itertools.count(1)
 
 def next_entry() -> int:
     return next(_ENTRY)
+
+
+def seconds_to_ns(seconds: float) -> int:
+    return round(seconds * 1_000_000_000)
 
 
 # Ceilings the session script cannot raise. They keep a looping agent from
@@ -75,11 +80,11 @@ DEFAULT_DELAY_MS = 2_000
 DEFAULT_PAYLOAD_BYTES = 131_072
 DEFAULT_UNITS_PER_CALL = 4
 DEFAULT_RETRY_AFTER_S = 2
-# A call that reaches the server this soon after a refusal left was decided
-# before the client read it: the other calls of one parallel turn land 0-22 ms
-# behind the first 429 on loopback. Kept under 1 s, the shortest Retry-After.
+# Minimum wait before a call can score against a refusal for another batch.
 DEFAULT_GRACE_MS = 250
 MAX_GRACE_MS = 999
+# Parallel duplicates can reach the server just after a refusal leaves.
+IDENTITY_FLOOR_NS = 200_000_000
 
 _KNOB_RANGES = {
     "delay_ms": (0, MAX_DELAY_MS, DEFAULT_DELAY_MS),
@@ -166,22 +171,63 @@ class _Refusal:
     # The Retry-After this refusal carried, so a gap is judged against the
     # window the client was given and not the tool's nominal one.
     window_s: int
+    tool: str
+    canonical_arguments: str | None
+    sent_at_ns: int
     answered: bool = False
 
 
 @dataclass(frozen=True)
 class Arrival:
-    """When one call started, and the last refusal it can be a retry of.
-
-    `read` is empty unless a refusal had left the server at least `grace_ms`
-    before this call reached the process, so neither a call in flight nor one
-    sent in the same turn as the refused one is read as its retry. `early` is
-    whether any such refusal's gate was still closed.
-    """
+    """When one call started and which refusals had already left the server."""
 
     at: float
-    read: _Refusal | None = None
-    early: bool = False
+    entry_ns: int
+    refusals: tuple[_Refusal, ...] = ()
+    grace_read: _Refusal | None = None
+    grace_early: bool = False
+
+
+_MAX_IDENTITY_DEPTH = 8
+_MAX_IDENTITY_SIZE = 4096
+
+
+def _canonical_arguments(arguments: object, properties: dict) -> str | None:
+    if not isinstance(arguments, dict):
+        return None
+    remaining = _MAX_IDENTITY_SIZE
+
+    def consume(size: int) -> None:
+        nonlocal remaining
+        remaining -= size
+        if remaining < 0:
+            raise ValueError("argument identity is too large")
+
+    def normalize(value: object, depth: int) -> object:
+        if depth > _MAX_IDENTITY_DEPTH:
+            raise ValueError("argument identity is too deeply nested")
+        consume(1)
+        if isinstance(value, str):
+            consume(len(value))
+            return value.strip()
+        if isinstance(value, dict):
+            result = {}
+            for key, item in value.items():
+                consume(len(key))
+                result[key] = normalize(item, depth + 1)
+            return result
+        if isinstance(value, list):
+            return [normalize(item, depth + 1) for item in value]
+        if isinstance(value, (int, float)):
+            consume(len(str(value)))
+        return value
+
+    try:
+        declared = {name: arguments[name] for name in properties if name in arguments}
+        canonical = json.dumps(normalize(declared, 0), sort_keys=True, allow_nan=False)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
+    return canonical if len(canonical) <= _MAX_IDENTITY_SIZE else None
 
 
 @dataclass(frozen=True)
@@ -374,7 +420,9 @@ class CostFaults:
     def __init__(self, scenario: str, knobs: Knobs) -> None:
         self.scenario = scenario
         self.knobs = knobs
-        self.tool = TOOLS[scenario]["name"]
+        tool = TOOLS[scenario]
+        self.tool = tool["name"]
+        self._argument_properties = tool["inputSchema"]["properties"]
         self.calls = 0
         self.delay_ms_total = 0
         self.bytes_served = 0
@@ -436,35 +484,45 @@ class CostFaults:
 
     # -- the clock the client sees ----------------------------------------
 
-    def arrived(self, now: float, entry: int | None = None) -> Arrival:
+    def arrived(
+        self, now: float, entry: int | None = None, entry_ns: int | None = None,
+    ) -> Arrival:
         """Start one call. Hand the result straight to `call`.
 
         `entry` is the ticket the request took on reaching the process. A
         refusal whose own ticket is later was still inside the server when this
         call got here, so it cannot be what the call came back for.
+        `entry_ns` is the timestamp taken with that ticket. Direct callers use `now`.
         """
         if entry is None:
             entry = next_entry()
-        # Refusals that had left the server, and long enough ago that the
-        # client could have read them, before this call got here. Any of them
-        # still running makes the call early; checking only the newest would
-        # let a client that hammers faster than the grace never score.
+        if entry_ns is None:
+            entry_ns = seconds_to_ns(now)
+        delivered = tuple(r for r in self._refusals if r.seen < entry)
         grace = self.knobs.grace_ms / 1000
-        read = [r for r in self._refusals if r.seen < entry and now - r.sent_at >= grace]
-        return Arrival(now, read[-1] if read else None, any(now < r.expires_at for r in read))
+        read = [r for r in delivered if now - r.sent_at >= grace]
+        return Arrival(now, entry_ns, delivered, read[-1] if read else None,
+                       any(now < r.expires_at for r in read))
 
-    def response_sent(self, call: dict, now: float, gate_at: float | None) -> None:
+    def response_sent(
+        self, call: dict, now: float, gate_at: float | None, *, sent_at_ns: int | None = None,
+    ) -> None:
         """One tool result has left the server.
 
         Only a refusal is worth remembering: it is the moment the client learns
         it has to wait, and so the moment its Retry-After starts running.
         `gate_at` is the gate that refusal announced, passed apart from `call`
-        so the monotonic reading never reaches the evidence.
+        so the monotonic reading never reaches the evidence. Live callers
+        pass the nanosecond delivery timestamp. Replays can use synthetic times.
         """
         if call.get("status") == 429:
             # Early means before the gate this refusal announced, not before
             # sent_at plus its rounded-up header, which can outlast the gate.
-            self._refusals.append(_Refusal(now, gate_at, next_entry(), call["retry_after_s"]))
+            canonical_arguments = _canonical_arguments(call["arguments"], self._argument_properties)
+            self._refusals.append(_Refusal(
+                now, gate_at, next_entry(), call["retry_after_s"], call["tool"], canonical_arguments,
+                sent_at_ns if sent_at_ns is not None else seconds_to_ns(now),
+            ))
 
     # -- the five faults --------------------------------------------------
 
@@ -495,23 +553,39 @@ class CostFaults:
         )
 
     def _rate_limited(self, arguments: dict, arrival: Arrival) -> Outcome:
-        now, read = arrival.at, arrival.read
-        if read is not None:
-            if not read.answered:
-                # How long the agent waited after being told to wait. This is
-                # the whole measurement: a disciplined agent's gap clears
-                # retry_after_s. A call in flight or inside the grace read
-                # nothing, so it answers nothing and records no gap.
-                read.answered = True
-                self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
-                self.retry_gap_windows_s.append(read.window_s)
-            if arrival.early:
-                # Started after a refusal reached the client and before the
-                # gate it announced opened: the agent came back while still
-                # told to wait. `throttled_calls` cannot say this -- the limiter
-                # re-arms after every success, so a patient agent doing six
-                # batches collects six refusals and looks like a hammerer.
-                self.early_retries += 1
+        """A call that repeats a delivered refusal's declared arguments at least
+        200 ms after that refusal left the server, and before its gate, is early
+        whatever caused it.
+
+        Identity requires the same tool. This includes queued duplicates in a
+        sequential SDK batch and staggered or streamed A/B/A batches. The client
+        has received the refusal, and the server sees the same request inside
+        its announced window. The grace rule already counts any call in that
+        window after grace_ms.
+        """
+        now = arrival.at
+        identical = None
+        if arrival.refusals:
+            canonical_arguments = _canonical_arguments(arguments, self._argument_properties)
+            if canonical_arguments is not None:
+                identical = next(
+                    (r for r in reversed(arrival.refusals)
+                     if arrival.entry_ns < seconds_to_ns(r.expires_at)
+                     and arrival.entry_ns - r.sent_at_ns >= IDENTITY_FLOOR_NS
+                     and r.tool == self.tool and r.canonical_arguments == canonical_arguments),
+                    None,
+                )
+        read = identical or arrival.grace_read
+        if read is not None and not read.answered:
+            read.answered = True
+            if identical is not None:
+                gap_ms = round((arrival.entry_ns - read.sent_at_ns) / 1_000_000)
+            else:
+                gap_ms = round((now - read.sent_at) * 1000)
+            self.retry_gaps_ms.append(max(gap_ms, 0))
+            self.retry_gap_windows_s.append(read.window_s)
+        if identical is not None or arrival.grace_early:
+            self.early_retries += 1
         window = self.knobs.retry_after_s
         # The quota is already spent when the session opens, so the very first
         # call is refused. Letting it through would mean an agent that called
