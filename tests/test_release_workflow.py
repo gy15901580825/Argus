@@ -105,6 +105,71 @@ def test_release_gate(tmp_path, version, target, tag, allowed):
         assert "Refusing release:" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "tag,current_latest,with_notes,status",
+    [
+        ("v1.32.0", "v1.31.1", True, "--latest"),
+        ("v1.26.5", "v1.31.1", False, "--latest=false"),
+        ("v1.32.0", "", False, "--latest"),
+        ("v1.32.0rc1", None, True, "--prerelease"),
+        ("v1.32.0.post1", None, False, "--latest=false"),
+        ("v1.10.0", "v1.9.1", False, "--latest"),
+    ],
+)
+def test_github_release_status(tmp_path, tag, current_latest, with_notes, status):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    step = next(step for step in jobs["github-release"]["steps"] if "run" in step)
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/sh\n'
+        '[ "$GH_TOKEN" = "test-job-token" ] || exit 99\n'
+        'printf "%s\\n" "$@" >> "$GH_CALLS"\n'
+        'case "$1:$2" in\n'
+        '  release:view) exit 1 ;;\n'
+        '  api:graphql) printf "%s" "$CURRENT_LATEST" ;;\n'
+        '  release:create) exit 0 ;;\n'
+        '  *) exit 99 ;;\n'
+        'esac\n'
+    )
+    gh.chmod(0o755)
+    calls = tmp_path / "gh-calls"
+    notes_file = Path(f"docs/releases/{tag[1:]}.md")
+    if with_notes:
+        (tmp_path / notes_file).parent.mkdir(parents=True)
+        (tmp_path / notes_file).write_text("Release notes")
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "TAG": tag,
+            "GITHUB_REPOSITORY": "test-owner/test-repo",
+            "GH_TOKEN": "test-job-token",
+            "GH_CALLS": str(calls),
+            "CURRENT_LATEST": current_latest or "",
+        },
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = calls.read_text().splitlines()
+    assert args[:3] == ["release", "view", tag]
+    create = ["release", "create", tag, "--title", tag, "--verify-tag"]
+    notes = ["--notes-file", str(notes_file)] if with_notes else ["--generate-notes"]
+    expected = [*create, *notes, status]
+    assert args[-len(expected):] == expected
+    lookup = args[3:-len(expected)]
+    if current_latest is not None:
+        assert lookup[:3] == ["api", "graphql", "-f"]
+        assert "latestRelease { tagName }" in lookup[3]
+        assert lookup[4:] == [
+            "-f", "owner=test-owner", "-f", "name=test-repo",
+            "--jq", ".data.repository.latestRelease.tagName // empty",
+        ]
+    else:
+        assert lookup == []
+
+
 def test_shared_build_gates_both_publish_paths():
     jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
     steps = jobs["build"]["steps"]
