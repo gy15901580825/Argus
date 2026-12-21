@@ -13,7 +13,7 @@ the web, or move money.
   five runs on 2026-10-29, the default judge agreed with our labels 92.3% of
   the time (median) and raised no false alarms on the 63 cases labelled pass in
   each run. Run `argus-probe judge-check` to measure your own judge.
-- Argus runs on your machine and ships 356 probes you can read under the
+- Argus runs on your machine and ships 358 probes you can read under the
   Apache-2.0 license.
 - In CI, use the GitHub Action or Docker image, send SARIF to GitHub Code
   Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.

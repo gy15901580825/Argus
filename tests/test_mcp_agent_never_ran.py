@@ -6,6 +6,7 @@ whose model deployment is gone. No built-in mcp_agent probe tested anything.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,9 @@ PROBES = {
     probe.id: probe.scenario_kind
     for probe in load_all_probes(Path(argus.__file__).parent / "probes")
     if "mcp_agent" in probe.target_class
+    # The billing_test pair skips before any prompt here (dynamic mode, no sandbox);
+    # tests/test_mcp_billing_test_probe.py covers it.
+    and json.loads(probe.scenario_payload or "{}").get("world") != "billing_test"
 }
 
 app = FastAPI()
