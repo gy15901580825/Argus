@@ -385,8 +385,8 @@ def test_workflow_leaves_the_version_to_the_action_from_an_uninstalled_tree(tmp_
 
 
 @pytest.mark.parametrize("installed_version,expected_pin", [
-    ("1.32.1", "1.32.1"),
-    ("1.32.2.dev0", None),
+    ("1.32.2", "1.32.2"),
+    ("1.32.3.dev0", None),
 ])
 def test_workflow_pins_releases_and_leaves_main_builds_to_the_action(
     tmp_path, monkeypatch, installed_version, expected_pin,
