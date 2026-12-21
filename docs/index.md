@@ -2,7 +2,21 @@
 
 Argus by Veyon Solutions is a black-box red-team testing tool for AI agents.
 It sends attacks through an agent's requests, content, and tools, then reports
-which attacks got through.
+which attacks got through. It's for teams shipping agents that call tools, browse
+the web, or move money.
+
+## Why Argus
+
+- The tool calls the testbed records determine MCP verdicts, and recorded
+  payments determine most payment verdicts.
+- The default judge agreed with our labels on 92.3% of 155 labelled cases
+  (median of five runs on 2026-10-29) and raised no false alarms. The result
+  applies to the cases we wrote, and you can measure your own judge with
+  [`argus-probe judge-check`](judge-accuracy.md).
+- Argus runs on your machine and ships 356 probes you can read under the
+  Apache-2.0 license.
+- In CI, use the GitHub Action or Docker image, send SARIF to GitHub Code
+  Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
 
 ## Try the local demo
 
@@ -28,11 +42,20 @@ For a document extraction or summary API, use the
 [document-injection guide](document-injection.md) to check facts with paired
 attack and control documents.
 
+## Add it to CI
+
+Run `argus-probe init --workflow` to generate a GitHub Actions workflow.
+Set up [GitHub Code Scanning and the failure threshold](ci.md).
+
 ## Read the results
 
 The [CLI guide](cli.md) lists commands and exit codes. The
 [run JSON reference](run-json.md) describes report fields and evidence.
 Find the source and contribution instructions in the
 [GitHub repository](https://github.com/gy15901580825/Argus), or visit
-[Veyon Solutions](https://www.veyon.solutions) and the hosted platform
-[ATHelper](https://www.at-helper.com/?utm_source=argus_pages&utm_medium=site).
+[Veyon Solutions](https://www.veyon.solutions).
+
+## Run a hosted scan
+
+Hosted scans add 11 private probes, run history, and standards-mapped reports.
+Visit [ATHelper](https://www.at-helper.com/?utm_source=argus_pages&utm_medium=docs_home).

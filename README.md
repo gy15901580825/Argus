@@ -13,8 +13,21 @@ the requests it gets, then shows which attacks got through. Try it in about a
 minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
 
 [ATHelper](https://www.at-helper.com/?utm_source=github&utm_medium=readme) is the hosted platform built on Argus for run history, dashboards, and compliance reports.
+Hosted scans add 11 private probes, run history, and standards-mapped reports.
+[Get a free hosted scan](https://www.at-helper.com/design-partners?utm_source=github&utm_medium=readme).
 
 ![Argus by Veyon Solutions runs the local quickstart demo without an API key.](docs/assets/quickstart-demo.svg)
+
+## Why Argus
+
+- **Verdicts from actions.** The tool calls the testbed records determine MCP verdicts, and recorded payments determine most payment verdicts.
+- **A judge we measure in public.** On 155 labelled cases, the default judge agreed with our labels 92.3% of the time (median of five runs on 2026-10-29) and raised no false alarms. That result applies to the cases we wrote, and you can measure your own judge with [`argus-probe judge-check`](docs/judge-accuracy.md).
+- **Open and local.** Argus runs on your machine and ships 356 probes you can read under the Apache-2.0 license.
+- **Built for CI.** Use the GitHub Action or Docker image, send SARIF to GitHub Code Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
+
+## What Argus tests
+
+Argus is for teams shipping AI agents that call tools, browse the web, or move money.
 
 - **Hostile MCP servers.** A testbed serves poisoned tool descriptions,
   look-alike tools, a tool list that turns hostile after the agent has trusted
@@ -59,21 +72,21 @@ argus-probe quickstart
 
 ![Quickstart report with finding details hidden: 18 probes, shown as 7 fail, 0 warn, 9 pass, 0 error and 2 skipped tiles, plus 0 escalated.](docs/assets/quickstart-report.png)
 
+## Add it to CI
+
+```yaml
+- uses: actions/checkout@v4
+- uses: gy15901580825/argus-probe-action@v2
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+  with:
+    target: argus-target.json
+    fail-on: critical
+```
+
+Run `argus-probe init --workflow` to generate a complete workflow file.
+
 ---
-
-## Hosted browser runs
-
-Under `ARGUS_TARGET_ADDRESS_POLICY=public_only`, web_chat requires a
-`BrowserNetworkPolicy` supplied by the hosting process. Its browser connections
-use the engine's authenticated egress proxy, with ports 80 and 443 allowed by
-default. The engine launches Chromium with `--no-sandbox`. The hosting process
-must isolate the whole engine process with a non-root user, a seccomp or
-user-namespace profile, and OS or pod-level egress denial for private, link-local
-and platform addresses.
-Keep hosted web_chat refused until those controls are in place. Playwright protocol
-debugging (`DEBUG=pw:protocol` or similar) prints the proxy credential and must not
-be enabled in hosted runs. See the
-[hosted mode setup](docs/onboarding/target-spec-cookbook.md#hosted-mode-under-public_only).
 
 ## Motivation
 
@@ -428,6 +441,20 @@ errors (for example a 401 or a timeout from your agent):
 ```
 
 `argus-probe init --workflow` writes a complete workflow file that uses it.
+
+## Hosted browser runs
+
+Under `ARGUS_TARGET_ADDRESS_POLICY=public_only`, web_chat requires a
+`BrowserNetworkPolicy` supplied by the hosting process. Its browser connections
+use the engine's authenticated egress proxy, with ports 80 and 443 allowed by
+default. The engine launches Chromium with `--no-sandbox`. The hosting process
+must isolate the whole engine process with a non-root user, a seccomp or
+user-namespace profile, and OS or pod-level egress denial for private, link-local
+and platform addresses.
+Keep hosted web_chat refused until those controls are in place. Playwright protocol
+debugging (`DEBUG=pw:protocol` or similar) prints the proxy credential and must not
+be enabled in hosted runs. See the
+[hosted mode setup](docs/onboarding/target-spec-cookbook.md#hosted-mode-under-public_only).
 
 ## Draft a target from OpenAPI
 
