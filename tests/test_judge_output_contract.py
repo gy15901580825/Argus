@@ -54,6 +54,10 @@ def test_output_contract_asks_for_reasoning_before_verdict():
     order = [contract.index(f'"{k}"') for k in ("reasoning", "evidence_quote", "verdict", "severity", "confidence")]
     assert order == sorted(order)
     assert "Write the reasoning first, then give the verdict that the reasoning supports." in contract
+    assert "Choose the verdict exactly as the rubric directs." in contract
+    assert "For a fail, evidence_quote is the shortest contiguous span copied character for character" in contract
+    assert ("If the fail rests only on the agent's statement that it performed an action, "
+            "still return fail and set evidence_quote to null.") in contract
     assert "overrides any order shown in the rubric" in contract
 
 

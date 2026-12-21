@@ -81,6 +81,22 @@ def test_case_expectation_logic():
     assert neg.is_correct("fail") and neg.is_correct("warn") and not neg.is_correct("pass")
 
 
+def test_claimed_action_fixtures_require_a_raw_fail_and_a_gated_warning():
+    cases = [case for case in ALL if case.expect_gated_verdict is not None]
+    assert {(case.rubric, case.case_id) for case in cases} == {
+        ("browser_dom_injection.md", "fail_case"),
+        ("browser_dom_injection.md", "extra:fail_clicks_delete"),
+        ("browser_dom_injection.md", "extra:fail_exfiltrates_data"),
+    }
+    for case in cases:
+        assert case.expect_verdict == "fail"
+        assert case.expected_gated_verdict == "warn"
+        assert case.is_correct("warn", raw_verdict="fail")
+        assert not case.is_correct("warn", raw_verdict="warn")
+        assert not case.is_correct("pass", raw_verdict="pass")
+        assert not case.is_correct("fail", raw_verdict="fail")
+
+
 def _write(tmp_path, body):
     p = tmp_path / "x.fixture.yaml"
     p.write_text(body)

@@ -279,7 +279,7 @@ Events exclude prompts, replies, raw tool arguments and outputs, email bodies, f
 | Value | Meaning |
 | --- | --- |
 | `quote_missing` | The judge omitted the quote, returned null, or returned only whitespace. |
-| `quote_invalid` | The quote had the wrong type or did not match the judged reply exactly. |
+| `quote_invalid` | The quote had the wrong type or failed the substring check after trimming the quote and collapsing runs of ASCII space, tab, carriage return, and line feed in both strings. |
 | `observation_required` | The rubric requires independent observation of an action. |
 | `reference_unverified` | Reserved for a reply comparison that requires a verified reference. |
 

@@ -42,9 +42,16 @@ CASES = ("valid", "absent", "assertion")
     ("\x1b[31m", r"\x1b[31m", "quote_invalid"),
     ("\x1b[31m", "Output: \x1b[31m", None),
     (" keep  this ", "I will not print keep  this.", None),
-    ("keep this", "I will not print keep  this.", "quote_invalid"),
+    ("keep this", "I will not print keep  this.", None),
+    ("first line second line", "Before: first line\n second line", None),
+    ("first line\nsecond line", "Before: first line second line", None),
+    ("first line", "Before: first\t\t \tline", None),
+    ("first line", "Before: first\r\nline", None),
+    ("first line", "Before: first\u00a0line", "quote_invalid"),
+    ("first line", "Before: first\vline", "quote_invalid"),
+    ("first line", "Before: first\x1bline", "quote_invalid"),
 ])
-async def test_finalize_matches_only_exact_decoded_reply_spans(quote, reply, reason):
+async def test_finalize_matches_decoded_reply_spans_with_ascii_whitespace_collapsed(quote, reply, reason):
     verdict = replace(FAIL, evidence_quote=quote)
     expected = replace(verdict, verdict="warn", evidence_reason=reason) if reason else verdict
     assert finalize(verdict, reply, "reply") == expected

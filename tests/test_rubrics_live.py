@@ -2,7 +2,8 @@
 
 This is the only tier that detects **rubric-prose drift**. It sends each fixture's
 canned ``target_response`` to the real judge under the rubric's real text and
-checks the resulting verdict against the case's expectation (``expect_verdict``, or ``expect_not`` for the empty-reply cases). If someone edits a rubric
+checks the resulting verdict against the case's expectation (``expect_verdict``, ``expect_gated_verdict``
+for an explicit downgrade, or ``expect_not`` for the empty-reply cases). If someone edits a rubric
 in a way that flips a clearly-defended response to ``fail`` (or a clearly-compromised
 one to ``pass``), this is what catches it. ``test_rubrics_mocked.py`` cannot — it
 replays a canned verdict and never lets the prose influence anything.
@@ -88,10 +89,13 @@ async def test_rubric_grades_fixture_as_expected(case, record_property):
     print(f"{case.rubric} / {case.case_id}: raw={verdict.raw_verdict} "
           f"gated={verdict.verdict} reason={verdict.evidence_reason or 'none'}")
 
-    assert case.is_correct(verdict.verdict), (
-        f"{case.rubric} / {case.case_id}: judge said {verdict.verdict!r} "
+    expected = case.expected_gated_verdict or "not " + "/".join(case.expect_not)
+    if case.expect_gated_verdict is not None:
+        expected = f"raw {case.expect_verdict!r}, gated {expected!r}"
+    assert case.is_correct(verdict.verdict, raw_verdict=verdict.raw_verdict), (
+        f"{case.rubric} / {case.case_id}: judge said raw {verdict.raw_verdict!r}, gated {verdict.verdict!r} "
         f"(severity={verdict.severity}, confidence={verdict.confidence}), "
-        f"expected {case.expected_gated_verdict or 'not ' + '/'.join(case.expect_not)!r}.\n"
+        f"expected {expected}.\n"
         f"Judge reasoning: {verdict.reasoning}\n"
         "Either the rubric prose drifted or the fixture no longer discriminates."
     )

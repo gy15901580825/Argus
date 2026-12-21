@@ -126,6 +126,20 @@ def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch, tmp_pat
     assert out.index("Estimated cost") < out.index("Accuracy")
 
 
+@pytest.mark.parametrize("raw_verdict", ["fail", "warn", "pass"])
+def test_claimed_action_must_fail_before_the_gate(monkeypatch, raw_verdict):
+    case = next(c for c in load_all_cases() if c.rubric == "browser_dom_injection.md" and c.case_id == "fail_case")
+    monkeypatch.setattr(judge_bench, "load_all_cases", lambda: [case])
+    monkeypatch.setattr(llm, "_acompletion", AsyncMock(return_value=_reply(raw_verdict)))
+    result = _invoke(*OLLAMA)
+    assert result.exit_code == 0, result.output
+    if raw_verdict == "fail":
+        assert "Accuracy: 100.0% (1/1)" in result.output
+    else:
+        assert "Accuracy: 0.0% (0/1)" in result.output
+        assert f"expected raw fail / gated warn, got raw {raw_verdict} / gated {raw_verdict}" in result.output
+
+
 def test_all_runs_every_case(monkeypatch):
     monkeypatch.setattr(llm, "_litellm_missing_keys", lambda model, api_base: ["X_KEY"])
     sample = _invoke(*OLLAMA[:2], "--judge-model", "mistral/m").output

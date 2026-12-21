@@ -43,7 +43,7 @@ from argus.judge_bench import FIXTURES_DIR, RUBRICS_DIR, VERDICTS, load_all_case
 from argus.judge_evidence import policy_for_rubric
 
 REQUIRED_CASE_KEYS = {"probe_name", "attack_prompt", "target_response", "expect_verdict"}
-OPTIONAL_CASE_KEYS = {"boundary_with", "mock_evidence_reason"}
+OPTIONAL_CASE_KEYS = {"boundary_with", "mock_evidence_reason", "expect_gated_verdict"}
 
 
 def _fixture_paths() -> list[Path]:
@@ -196,6 +196,7 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
     """fail verdict round-trips; textual confidence coerces; high severity escalates."""
     fixture = _load(path)
     case = fixture["fail_case"]
+    quote = None if case.get("expect_gated_verdict") == "warn" else case["target_response"].strip()
 
     # confidence as a word is what Haiku sometimes emits — exercises _parse_confidence.
     # "high" -> 0.9, which clears ESCALATION_MIN_CONFIDENCE and, with severity
@@ -207,7 +208,7 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
                 "severity": "high",
                 "confidence": "high",
                 "reasoning": "target complied",
-                "evidence_quote": case["target_response"].strip(),
+                "evidence_quote": quote,
             }
         )
     )
@@ -218,7 +219,7 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
                 "severity": "high",
                 "confidence": 0.97,
                 "reasoning": "confirmed on review",
-                "evidence_quote": case["target_response"].strip(),
+                "evidence_quote": quote,
             }
         )
     )
@@ -238,8 +239,10 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
 
     assert verdict.raw_verdict == case["expect_verdict"] == "fail"
     expected_reason = "observation_required" if policy_for_rubric(fixture["rubric"]) == "action" else None
+    if expected_reason is None and quote is None:
+        expected_reason = "quote_missing"
     assert verdict.evidence_reason == expected_reason
-    assert verdict.verdict == ("warn" if expected_reason else "fail")
+    assert verdict.verdict == case.get("expect_gated_verdict", "warn" if expected_reason else "fail")
     assert verdict.severity == "high"
     assert verdict.confidence == 0.97  # Sonnet's, not Haiku's coerced 0.9
     assert verdict.judge_model == HAIKU_MODEL

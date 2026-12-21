@@ -115,11 +115,15 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
         click.echo(f"Wrong ({len(wrong)}):")
         for r in wrong:
             got = "error" if r["status"] == "error" or r["verdict"] == "error" else r["verdict"]
+            expected = r["expected"]
+            if "expected_raw_verdict" in r:
+                expected = f"raw {r['expected_raw_verdict']} / gated {expected}"
+                got = f"raw {r['raw_verdict'] or 'error'} / gated {got}"
             reason = _ERROR_FRAME.sub("", " ".join(str(r["reasoning"] or "").split()))
             if len(reason) > _REASON_MAX:
                 reason = reason[:_REASON_MAX - 3] + "..."
             digest = r.get("rubric_sha256") or "unavailable"
-            click.echo(f"  {r['rubric']} {r['case_id']}: expected {r['expected']}, got {got} "
+            click.echo(f"  {r['rubric']} {r['case_id']}: expected {expected}, got {got} "
                        f"[rubric_sha256: {digest}]: {reason}")
     click.echo("These are Argus's own labelled cases, a check that this judge reads the rubrics as intended, "
                "not a population estimate of its accuracy.")

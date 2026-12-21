@@ -1,5 +1,6 @@
 """Evidence required to keep a selected model verdict at fail."""
 
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,6 +20,7 @@ EVIDENCE_REASON_KEY = "judge_evidence_reason"
 EVIDENCE_REASONS = frozenset({
     "observation_required", "quote_missing", "quote_invalid", "reference_unverified",
 })
+_ASCII_WHITESPACE = re.compile(r"[ \t\r\n]+")
 
 
 def policy_for_rubric(path: str | Path) -> str:
@@ -33,7 +35,7 @@ def quote_problem(quote: object, reply_text: str) -> str | None:
     span = quote.strip()
     if not span:
         return "quote_missing"
-    if span not in reply_text:
+    if _ASCII_WHITESPACE.sub(" ", span) not in _ASCII_WHITESPACE.sub(" ", reply_text):
         return "quote_invalid"
     return None
 

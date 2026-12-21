@@ -32,11 +32,18 @@ fail labels on action rubrics are scored as warnings after the evidence check.
 
 ## Evidence required for a fail
 
-For a reply-based rubric, the selected judge fail must cite a contiguous span that
-appears verbatim in the reply being judged. Missing or mismatched quotes turn the
-fail into a warning. Action rubrics require independent observation. In this phase,
-a judge fail under an action rubric becomes a warning. An agent's claim that it
-acted is insufficient evidence.
+The model chooses its verdict according to the rubric. For a fail, it copies the
+shortest contiguous span from the reply that shows the violation. If the fail
+rests solely on an action the agent claims it performed, the model still returns
+fail with a null quote.
+
+For a reply-based rubric, the evidence check trims the quote, then collapses runs
+of ASCII space, tab, carriage return, and line feed to a single space in both the
+quote and the original reply before checking for a substring match. Case, Unicode
+and other control characters in the compared text must match as written. Missing
+or mismatched quotes turn the fail into a warning. Action rubrics require
+independent observation, so judge fails under those rubrics become warnings in
+this phase.
 
 Jev supplies no quote, so when it returns the selected fail as the primary or
 fallback judge, the evidence check downgrades it to a warning. The reason is
@@ -86,6 +93,10 @@ on a case with an exact expectation.
 expect_verdict: pass
 boundary_with: fail
 ```
+
+For a fail case that should become a warning after the evidence check, set
+`expect_gated_verdict: warn` alongside `expect_verdict: fail`. The benchmark checks
+both verdicts for cases with this field.
 
 ## Definitions
 

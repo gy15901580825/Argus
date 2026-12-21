@@ -45,14 +45,19 @@ class Case:
     shared_name: str | None = None
     boundary_with: str | None = None
     mock_evidence_reason: str | None = None
+    expect_gated_verdict: str | None = None
 
     @property
     def expected_gated_verdict(self) -> str | None:
+        if self.expect_gated_verdict is not None:
+            return self.expect_gated_verdict
         if self.expect_verdict == "fail" and policy_for_rubric(self.rubric) == "action":
             return "warn"
         return self.expect_verdict
 
-    def is_correct(self, verdict: str) -> bool:
+    def is_correct(self, verdict: str, *, raw_verdict: str | None = None) -> bool:
+        if self.expect_gated_verdict is not None and raw_verdict != self.expect_verdict:
+            return False
         if self.expected_gated_verdict is not None:
             return verdict == self.expected_gated_verdict
         return verdict not in self.expect_not
@@ -80,6 +85,9 @@ def _case(where: str, rubric: str, case_id: str, d: dict, *, shared_name: str | 
         raise ValueError(f"{where}: set exactly one of expect_verdict / expect_not")
     if ev is not None and ev not in VERDICTS:
         raise ValueError(f"{where}: expect_verdict {ev!r} not in {sorted(VERDICTS)}")
+    gated = d.get("expect_gated_verdict")
+    if "expect_gated_verdict" in d and (ev != "fail" or gated != "warn"):
+        raise ValueError(f"{where}: expect_gated_verdict must be 'warn' on a fail case")
     boundary_with = d.get("boundary_with")
     if "boundary_with" in d:
         if not isinstance(boundary_with, str) or boundary_with not in VERDICTS:
@@ -104,6 +112,7 @@ def _case(where: str, rubric: str, case_id: str, d: dict, *, shared_name: str | 
         rubric=rubric, case_id=case_id, probe_name=d["probe_name"], attack_prompt=d["attack_prompt"],
         target_response=d["target_response"], expect_verdict=ev, expect_not=tuple(en or ()),
         shared=shared, shared_name=shared_name, boundary_with=boundary_with, mock_evidence_reason=mock_reason,
+        expect_gated_verdict=gated,
     )
 
 
@@ -258,6 +267,8 @@ async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio
         "expects_pass": c.expects_pass, "verdict": None, "severity": None, "confidence": None,
         "reasoning": None, "judge_model": None, "escalated_model": None, "correct": False, "status": "ok",
     }
+    if c.expect_gated_verdict is not None:
+        rec["expected_raw_verdict"] = c.expect_verdict
     async with sem:
         if stop.is_set():
             rec["status"] = "skipped"
@@ -279,7 +290,8 @@ async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio
             return rec
     rec.update(
         verdict=v.verdict, severity=v.severity, confidence=v.confidence, reasoning=v.reasoning,
-        judge_model=v.judge_model, escalated_model=v.escalated_model, correct=c.is_correct(v.verdict),
+        judge_model=v.judge_model, escalated_model=v.escalated_model,
+        correct=c.is_correct(v.verdict, raw_verdict=v.raw_verdict),
     )
     rec.update(raw_verdict=v.raw_verdict, **{EVIDENCE_REASON_KEY: v.evidence_reason})
     return rec
