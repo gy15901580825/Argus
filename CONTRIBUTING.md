@@ -301,7 +301,11 @@ Install the test dependencies from the `argus` job in the
    python scripts/gen_probe_mapping.py > docs/probe-mapping.md
    ```
 
-5. Run the whole suite before opening the PR.
+5. After adding or changing a judged probe or rubric, run
+   `python scripts/rubric_applicability.py --pending` and commit the updated
+   lock. This needs no API key. Maintainers judge pending entries before release.
+
+6. Run the whole suite before opening the PR.
 
    ```bash
    python3 -m pytest tests/ -q

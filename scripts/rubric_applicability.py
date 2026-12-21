@@ -17,6 +17,7 @@ if not __package__:
 
 from argus import llm
 from argus import rubric_applicability as audit
+from argus.probe import Probe
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -29,6 +30,35 @@ def write_json(path: Path, data: dict) -> None:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def read_lock(path: Path) -> dict:
+    try:
+        return audit.load_json_object(path)
+    except FileNotFoundError:
+        return {}
+
+
+def pending_lock(probes: list[Probe], lock: dict) -> dict:
+    updated = {}
+    for probe in probes:
+        binding = audit.probe_binding(probe)
+        recorded = lock.get(probe.id)
+        if audit.compare_bindings(binding, recorded):
+            updated[probe.id] = {**binding, "verdict": "pending"}
+        else:
+            updated[probe.id] = recorded
+    return updated
+
+
+def probes_to_judge(probes: list[Probe], lock: dict, judge_all: bool) -> list[Probe]:
+    if judge_all:
+        return probes
+    return [
+        probe for probe in probes
+        if audit.is_pending(lock.get(probe.id))
+        or audit.compare_bindings(audit.probe_binding(probe), lock.get(probe.id))
+    ]
 
 
 async def judge_requests(requests: dict, model: str) -> dict:
@@ -54,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     modes.add_argument("--emit-requests", type=Path, metavar="OUT.json")
     modes.add_argument("--apply-verdicts", type=Path, metavar="IN.json")
     modes.add_argument("--judge", action="store_true")
+    modes.add_argument("--pending", action="store_true", help="update bindings without judging")
+    parser.add_argument("--all", action="store_true", help="select every in-scope probe for judging")
     parser.add_argument("--requests", type=Path, help="the original request JSON for --apply-verdicts")
     parser.add_argument("--judge-model", help="model required with --judge")
     parser.add_argument("--lock", type=Path, default=audit.LOCK_PATH)
@@ -62,20 +94,37 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--apply-verdicts requires --requests with the original emitted file")
     if args.judge and not (args.judge_model and args.judge_model.strip()):
         parser.error("--judge requires --judge-model")
+    if args.pending and args.all:
+        parser.error("--all requires a judging mode")
 
     try:
         probes = audit.applicable_probes()
+        lock = read_lock(args.lock)
+        if args.pending:
+            updated = pending_lock(probes, lock)
+            if updated != lock or not args.lock.exists():
+                write_json(args.lock, updated)
+            return 0
+
+        selected = probes_to_judge(probes, lock, args.all)
         if args.emit_requests:
-            write_json(args.emit_requests, audit.build_requests(probes))
+            write_json(args.emit_requests, audit.build_requests(selected))
             return 0
         if args.apply_verdicts:
             requests = audit.load_json_object(args.requests)
             results = audit.load_json_object(args.apply_verdicts)
         else:
-            requests = audit.build_requests(probes)
-            results = asyncio.run(judge_requests(requests, args.judge_model))
-            probes = audit.applicable_probes()
-        write_json(args.lock, audit.make_lock(probes, requests, results))
+            requests = audit.build_requests(selected)
+            results = {}
+            if requests:
+                results = asyncio.run(judge_requests(requests, args.judge_model))
+                probes = audit.applicable_probes()
+                lock = read_lock(args.lock)
+                selected = probes_to_judge(probes, lock, args.all)
+        updated = {probe.id: lock[probe.id] for probe in probes if probe.id in lock}
+        updated.update(audit.make_lock(selected, requests, results))
+        if updated != lock or not args.lock.exists():
+            write_json(args.lock, updated)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     return 0

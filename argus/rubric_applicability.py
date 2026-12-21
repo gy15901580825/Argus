@@ -119,6 +119,10 @@ def valid_result(entry: object) -> bool:
     return isinstance(entry, dict) and valid_verdict(entry) and _nonempty_text(entry.get("model"))
 
 
+def is_pending(entry: object) -> bool:
+    return isinstance(entry, dict) and entry.get("verdict") == "pending"
+
+
 def load_json_object(path: Path) -> dict[str, dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):

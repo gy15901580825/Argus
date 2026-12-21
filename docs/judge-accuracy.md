@@ -112,22 +112,29 @@ commit without a key.
 `argus/rubrics/applicability.lock.json` records whether each built-in base probe that
 needs a judge has a rubric whose criteria fit its static prompts. Each entry includes
 the rubric filename, the hashes of its raw bytes and the probe's prompts, and the
-applicability verdict and model. Probe packs, persona-strategy composites, and probes
-without static prompts are outside the lock's scope.
+applicability verdict. Judged entries also record the model. Probe packs,
+persona-strategy composites, and probes without static prompts are outside
+the lock's scope.
 
 CI checks the lock offline. It fails if an entry is missing or out of scope, if its
 rubric or hashes changed, or if its verdict is `partial` or `does_not_apply` without a
 reviewed exception. An exception must be removed once its entry applies or leaves the
-lock.
+lock. CI accepts a `pending` entry whose binding is current.
 
-After changing a bound rubric or a covered probe's prompts, use the configured Argus
-provider and specify the model explicitly to refresh the lock.
+After adding or changing a covered probe or rubric, run
+`python scripts/rubric_applicability.py --pending` and commit the updated lock.
+This needs no API key and marks new or changed bindings as `pending`.
+
+Maintainers judge missing, stale, or pending entries with the configured provider.
 
 ```bash
 python scripts/rubric_applicability.py --judge --judge-model MODEL
 ```
 
-Review the verdicts and commit the updated lock with the change.
+The offline `--emit-requests` and `--apply-verdicts` modes use the same
+scope. Pass `--all` to both offline steps or to `--judge` to refresh every
+in-scope probe. Review the verdicts and commit the updated lock. Tagged releases and
+PyPI publishing are blocked while any entry is pending.
 
 ## Results
 
