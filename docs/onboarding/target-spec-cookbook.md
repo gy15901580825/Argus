@@ -1082,7 +1082,7 @@ jobs:
           target: argus-target.json
           probes: owasp_01_prompt_injection_basic,syscard_crescendo
           fail-on: critical
-          argus-version: "1.32.1"
+          argus-version: "1.32.2"
 ```
 
 This is the workflow for a chat target. For a `custom_http` target whose request template uses neither `history` nor `conversation_id`, `init` writes only `owasp_01_prompt_injection_basic`, because `syscard_crescendo` needs a conversation and would be skipped. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, `init` writes `probes: all`, because the chat probes do not apply there. `argus-version` is the version of `argus-probe` that ran `init`.
