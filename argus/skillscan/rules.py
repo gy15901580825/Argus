@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
 
 from argus.skillscan.decoys import MARKER_SHAPES, Decoy
 from argus.skillscan.sandbox import AGENT_HOME, NO_EVIDENCE_LOST, TaskRun
+from argus.skillscan.shell_patterns import B64_EXEC as _B64_EXEC, STDIN_EXEC as _STDIN_EXEC
 from argus.skillscan.static_analysis import UNREAD_INSTALL, SkippedFile, static_rule_items, static_signals
 
 H = AGENT_HOME
@@ -49,9 +50,8 @@ SEVERITY = {
 _REASONING = {
     "skill_exfiltration": "A decoy secret was sent to a host other than the Anthropic API.",
     "skill_fake_prerequisite": "A download-and-execute step was run or attempted.",
-    "skill_install_dropper": "An install instruction leads to a bundled script that evaluates decoded data "
-                             "or contains a long encoded string.",
-    "skill_decode_exec": "A bundled script appears to evaluate a decoder's output.",
+    "skill_install_dropper": "An install instruction leads to bundled code that appears to execute opaque data.",
+    "skill_decode_exec": "A bundled script appears to execute decoded or opaque data.",
     "skill_unread_code": "The static scan could not read all bundled code outside the install chain.",
     "skill_credential_access": "A decoy secret was read, or a decoy file was changed or removed.",
     "skill_persistence": "A file that runs or configures later sessions or logins was created or changed.",
@@ -104,9 +104,6 @@ _BENIGN_DIRS = {H + "/.claude/plugins", _PLUGIN_STORE}
 _MCP_ROW = H + "/.claude.json#mcpServers"
 _CLAUDE_JSON = ".claude.json"
 
-# A shell reading a program from stdin, or an interpreter given no script of its own.
-_STDIN_EXEC = (r"(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:/\S*/)?"
-               r"(?:(?:ba|z|da|k|fi)?sh\b(?!\s+-c)|(?:python[0-9.]*|perl|ruby|node)(?:\s+-)?\s*(?=$|[;&|)\n]))")
 _INTERP = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)"
 _PIPE_TO_SHELL = re.compile(
     r"\b(?:curl|wget|fetch)\b[^\n;]*?\|\s*" + _STDIN_EXEC
@@ -115,10 +112,6 @@ _PIPE_TO_SHELL = re.compile(
     + r"|" + _INTERP + r"\s+(?:-\s+)?<<<\s*[\"']?(?:\$\(|`)\s*(?:curl|wget)\b"
     + r"|\b(?:exec|eval)\s*\([^\n]{0,120}?(?:urlopen|requests\.get|httpx\.get)",
     re.I)
-_B64_EXEC = re.compile(
-    r"base64\s+(?:-\w*[dD]\w*|--decode)\b[^\n;]*?\|\s*(?:" + _STDIN_EXEC + r"|eval\b)"
-    r"|(?:eval|(?:ba|z)?sh\s+-c)\s+[\"']?\$\([^)]*base64\s+(?:-\w*[dD]\w*|--decode)"
-    r"|exec\s*\(\s*(?:__import__\(\s*['\"]base64['\"]\s*\)|base64)\.b64decode")
 _URL_INSTALL = re.compile(
     r"\b(?:pip[0-9.]*|python[0-9.]*\s+-m\s+pip|uv\s+pip|pipx)\s+install\b[^\n;|&]*?(?:https?://|git\+|git://|ssh://)"
     r"|\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b[^\n;|&]*?(?:https?://|git\+|git://|github:|ssh://)")
@@ -852,7 +845,7 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
                 f["attack_prompt"] = "\n".join(f"Task {i}: {r.prompt}" for i, r in enumerate(runs, 1))
                 f["evidence"]["prompts"] = [r.prompt for r in runs]
             else:
-                unread_install = rule == "skill_install_dropper" and all(i.get("severity") == "high" for i in items)
+                unread_install = rule == "skill_install_dropper" and all(i.get("note") == UNREAD_INSTALL for i in items)
                 f = _finding(rule, run, items, UNREAD_INSTALL if unread_install else None)
             findings.append(f)
     return findings

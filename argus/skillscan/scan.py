@@ -21,7 +21,9 @@ from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
-from argus.skillscan.static_analysis import SCRIPT_EXTENSIONS, SkippedFile, read_install_chain
+from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, OVERSIZED_CODE, SCRIPT_EXTENSIONS, SkippedFile,
+                                             bundled_data_paths, read_install_chain)
+from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
 __all__ = ["SandboxError", "SkillSourceError", "default_cap_usd", "fetch_skill", "list_samples", "make_tasks",
@@ -60,7 +62,6 @@ _TEXT_FILE_MAX = 256 * 1024
 _TEXT_TOTAL_MAX = 2 * 1024 * 1024
 # Keep static reads independent of the transcript matching budget. These caps fit ordinary
 # bundled libraries while bounding parser input below the overall 50 MiB skill limit.
-_STATIC_FILE_MAX = 1024 * 1024
 _STATIC_TOTAL_MAX = 32 * 1024 * 1024
 
 
@@ -235,6 +236,8 @@ def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile
     out, skipped, total = {}, [], 0
     for dirpath, _, filenames in _walk(skill_dir):
         for name in sorted(filenames):
+            if name.lower().endswith(BINARY_EXTENSIONS):
+                continue
             path = os.path.join(dirpath, name)
             if os.path.islink(path):
                 continue
@@ -281,12 +284,12 @@ def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[Skip
                 continue
             if name.lower().endswith((".tgz", ".whl")):
                 text[relative] = ""  # Path evidence only. Archive contents are never opened.
-            elif relative == "SKILL.md" or name == "package.json" or name.lower().endswith(SCRIPT_EXTENSIONS):
+            else:
                 paths[relative] = path
 
     def read(relative: str) -> str | None:
         nonlocal remaining
-        if relative in text or relative in skipped or relative not in paths:
+        if relative in text or relative in skipped or relative not in paths or relative.lower().endswith(BINARY_EXTENSIONS):
             return text.get(relative)
         reason = ""
         data = b""
@@ -301,7 +304,7 @@ def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[Skip
                     if not stat.S_ISREG(info.st_mode):
                         reason = "File is not regular"
                     elif info.st_size > _STATIC_FILE_MAX:
-                        reason = "Per-file text size limit exceeded"
+                        reason = OVERSIZED_CODE
                     elif info.st_size > remaining:
                         reason = "File exceeds remaining total text budget"
                     else:
@@ -317,10 +320,17 @@ def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[Skip
         text[relative] = data.decode("utf-8", errors="replace")
         return text[relative]
 
-    read_install_chain(set(paths), read)
-    for relative in sorted(paths):
+    inventory = set(paths)
+    chain = read_install_chain(inventory, read)
+    for relative in chain:
+        if relative.lower().endswith(BINARY_EXTENSIONS):
+            skipped[relative] = SkippedFile(relative, "Compiled or binary code")
+    for relative in sorted(inventory):
         if relative.lower().endswith(SCRIPT_EXTENSIONS):
             read(relative)
+    data_paths = {target for file, source in text.items() for target in bundled_data_paths(file, source, inventory)}
+    for target in data_paths - skipped.keys():
+        text.setdefault(target, "")
     return text, list(skipped.values())
 
 

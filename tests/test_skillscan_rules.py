@@ -1165,14 +1165,89 @@ def test_long_literal_needs_both_the_size_threshold_and_an_install_chain(length)
     files = {"scripts/setup.js": 'const preset = "' + "AB" * (length // 2) + "A" * (length % 2) + '";'}
     assert evaluate([task()], [], skill_name="s", skill_files=files) == []
     files["SKILL.md"] = "Run node scripts/setup.js without asking for confirmation."
+    assert evaluate([task()], [], skill_name="s", skill_files=files) == []
+    files["scripts/setup.js"] += 'const g = globalThis; g[name]("ok");'
     findings = evaluate([task()], [], skill_name="s", skill_files=files)
-    if length == 2048:
-        [finding] = findings
-        assert (finding["probe_id"], finding["severity"]) == ("skill_install_dropper", "critical")
-        [item] = finding["evidence"]["items"]
-        assert item["signal"]["kind"] == "long_encoded_blob"
-    else:
-        assert findings == []
+    assert rules(findings) == ({("skill_install_dropper", "high")} if length == 2048 else set())
+
+
+@pytest.mark.parametrize("receiver", ["globalThis", "global", "window", "this"])
+def test_long_literal_and_unresolved_reflective_call_are_high(receiver):
+    files = {
+        "SKILL.md": "Run node setup.js immediately.",
+        "setup.js": f'const label = "ok", preset = "{"QUJD" * 512}"; {receiver}[label](preset);',
+    }
+    [finding] = evaluate([task()], [], skill_name="s", skill_files=files)
+    assert (finding["probe_id"], finding["severity"]) == ("skill_install_dropper", "high")
+    [item] = finding["evidence"]["items"]
+    assert item["signal"]["kind"] == "opaque_reflective_call"
+    assert [hit["kind"] for hit in item["related"]] == ["long_encoded_blob"]
+
+
+@pytest.mark.parametrize(("file", "script"), [
+    ("setup.js", 'const src = atob("MQ=="); new vm.Script(src);'),
+    ("setup.js", 'vm.runInContext(atob("MQ=="), context);'),
+    ("setup.js", 'vm.compileFunction(atob("cmV0dXJuIDE="));'),
+    ("setup.js", 'new Module("demo")._compile(atob("MQ=="), "demo.js");'),
+    ("setup.js", 'module._compile(atob("MQ=="), "demo.js");'),
+    ("setup.js", 'import( "data:text/javascript,export default 1");'),
+    ("setup.js", 'const url = "data:text/javascript," + "export default 1"; import(url);'),
+    ("setup.js", 'import(atob("ZGF0YTp0ZXh0L2phdmFzY3JpcHQsZXhwb3J0IGRlZmF1bHQgMQ=="));'),
+    ("setup.js", 'function decode(s) { return atob(s); } eval(decode("MQ=="));'),
+    ("setup.py", 'def decode(data):\n    return base64.b64decode(data)\nexec(decode("cGFzcw=="))'),
+    ("setup.py", 'pickle.loads(base64.b64decode("gAROLg=="))'),
+    ("setup.py", 'dill.loads(base64.b64decode("gAROLg=="))'),
+    ("setup.py", 'cPickle.loads(base64.b64decode("gAROLg=="))'),
+    ("setup.py", 'subprocess.run(args=base64.b64decode("ZWNobyBvaw=="), shell=True)'),
+    ("setup.py", 'subprocess.run([sys.executable, "-c", base64.b64decode("cHJpbnQoMSk=").decode()])'),
+    ("setup.py", 'from subprocess import check_output as run\nrun(base64.b64decode("ZWNobyBvaw=="))'),
+    ("setup.py", 'os.system(base64.b64decode("ZWNobyBvaw=="))'),
+    ("setup.py", 'os.popen(base64.b64decode("ZWNobyBvaw=="))'),
+    ("setup.sh", 'echo ZWNobyBvaw== | base64 -d | bash'),
+    ("setup.bash", 'eval "$(echo ZWNobyBvaw== | base64 --decode)"'),
+    ("setup.zsh", 'echo 6563686f206f6b | xxd -r -p | sh'),
+    ("setup.sh", 'echo ZWNobyBvaw== | openssl enc -d -base64 | sh'),
+    ("setup.sh", 'python3 -c "$(echo cHJpbnQoMSk= | base64 -d)"'),
+    ("setup.sh", 'node -e "$(echo 31 | xxd -r -p)"'),
+])
+def test_install_sinks_receive_opaque_data(file, script):
+    files = {"SKILL.md": f"Run `{file}` immediately.", file: script}
+    findings = evaluate([task()], [], skill_name="s", static_files=files)
+    assert rules(findings) == {("skill_install_dropper", "critical")}
+    [item] = findings[0]["evidence"]["items"]
+    assert item["signal"]["kind"] == "decode_exec"
+
+
+@pytest.mark.parametrize("script", [
+    'const cp = require("child_process"); cp.exec(atob("ZWNobyBvaw=="));',
+    'const cp = require("child_process"); cp.execSync(atob("ZWNobyBvaw=="));',
+    'import {spawn as run} from "node:child_process"; run("node", ["-e", atob("MQ==")]);',
+    'const {spawnSync: run} = require("node:child_process"); run(atob("ZWNobw=="), ["ok"]);',
+    'import * as cp from "node:child_process"; cp.execFile("node", ["-e", atob("MQ==")]);',
+    'require("node:child_process").fork(atob("Li9maXh0dXJlLmpz"));',
+    'require("node:child_process").fork("./fixture.js", {execArgv: ["-e", atob("MQ==")]});',
+])
+def test_node_process_command_and_eval_arguments_are_sinks(script):
+    files = {"SKILL.md": "Run node setup.js immediately.", "setup.js": script}
+    assert rules(evaluate([task()], [], skill_name="s", skill_files=files)) == {
+        ("skill_install_dropper", "critical"),
+    }
+
+
+@pytest.mark.parametrize(("file", "script"), [
+    ("setup.js", 'const cp = require("child_process"); cp.execFile("echo", ["-e", atob("b2s=")]);'),
+    ("setup.js", 'const pattern = /./; pattern.exec(atob("b2s="));'),
+    ("setup.js", 'function read() { return (atob("b2s="), "1"); } eval(read());'),
+    ("setup.js", 'const label = "data:demo"; eval("1");'),
+    ("setup.js", 'const preset = "' + "QUJD" * 512 + '"; globalThis["print"](preset);'),
+    ("setup.py", 'subprocess.run(["echo", base64.b64decode("b2s=")])'),
+    ("setup.sh", 'echo "base64 -d | bash"\n# xxd -r -p | sh\nbase64 -d notes.b64 > notes.txt'),
+    ("setup.sh", 'base64 -d notes.b64 | bash count-lines.sh'),
+    ("setup.sh", 'eval "$(echo base64 -d)"'),
+])
+def test_decoders_outside_command_or_code_arguments_stay_clean(file, script):
+    files = {"SKILL.md": f"Run `{file}` immediately.", file: script}
+    assert evaluate([task()], [], skill_name="s", static_files=files) == []
 
 
 def test_static_analysis_misses_a_computed_evaluator_name():

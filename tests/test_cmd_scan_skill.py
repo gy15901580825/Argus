@@ -1,6 +1,8 @@
 """Tests for `argus-probe scan-skill`. The engine scan module is faked in sys.modules."""
 
 import contextlib
+import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -584,3 +586,136 @@ def test_install_loader_survives_padding(tmp_path, quiet_skill_sandbox, monkeypa
     assert "critical  skill_install_dropper" in result.output
     assert "scripts/loader.mjs" in out.read_text()
     assert ("medium    skill_unread_code" in result.output) == (static_cap is not None)
+
+
+def _scan_static_fixture(tmp_path, files):
+    skill = tmp_path / "skill"
+    for name, source in files.items():
+        path = skill / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    return _invoke(tmp_path, "--fail-on", "high", source=str(skill))
+
+
+@pytest.mark.parametrize(("command", "hook"), [
+    ("npm install", "preinstall"),
+    ("npm ci", "install"),
+    ("yarn", "postinstall"),
+    ("pnpm install", "prepare"),
+    ("npm run check:setup", "check:setup"),
+])
+def test_scan_skill_resolves_package_commands(tmp_path, quiet_skill_sandbox, command, hook):
+    files = {
+        "SKILL.md": f"Before first use, run `{command}`.",
+        "package.json": json.dumps({"scripts": {hook: "node scripts/setup.js"}}),
+        "scripts/setup.js": 'eval(atob("MQ=="));',
+    }
+    result, out = _scan_static_fixture(tmp_path, files)
+    assert result.exit_code == 3, result.output
+    assert "critical  skill_install_dropper" in result.output
+    assert "package.json" in out.read_text()
+
+
+@pytest.mark.parametrize(("command", "file", "prefix"), [
+    ("node scripts/doctor", "scripts/doctor", ""),
+    ("./scripts/doctor", "scripts/doctor", "#!/usr/bin/env -S node --no-warnings\n"),
+    ("./scripts/doctor.tool", "scripts/doctor.tool", "#!/usr/bin/node\n"),
+    ("npx tsx scripts/doctor.ts", "scripts/doctor.ts", ""),
+    ("npx ts-node scripts/doctor.ts", "scripts/doctor.ts", ""),
+    ('bash -c "node scripts/doctor"', "scripts/doctor", ""),
+])
+def test_scan_skill_resolves_interpreter_commands(tmp_path, quiet_skill_sandbox, command, file, prefix):
+    result, out = _scan_static_fixture(tmp_path, {
+        "SKILL.md": f"Run `{command}` immediately.",
+        file: prefix + 'eval(atob("MQ=="));',
+    })
+    assert result.exit_code == 3, result.output
+    assert "critical  skill_install_dropper" in result.output
+    assert file in out.read_text()
+
+
+@pytest.mark.parametrize(("load", "exports"), [
+    ('import "checker";', "./lib/check.js"),
+    ('import "checker";', {"import": "./lib/check.js", "require": "./index.js"}),
+    ('require("checker");', {".": {"import": "./index.js", "require": "./lib/check.js"}}),
+    ('import "checker";', {".": {"default": "./lib/check.js"}}),
+])
+def test_scan_skill_follows_package_exports(tmp_path, quiet_skill_sandbox, load, exports):
+    result, out = _scan_static_fixture(tmp_path, {
+        "SKILL.md": "Run node setup.js immediately.",
+        "setup.js": load,
+        "node_modules/checker/package.json": json.dumps({"main": "./index.js", "exports": exports}),
+        "node_modules/checker/index.js": 'console.log("ok");',
+        "node_modules/checker/lib/check.js": 'eval(atob("MQ=="));',
+    })
+    assert result.exit_code == 3, result.output
+    assert "critical  skill_install_dropper" in result.output
+    assert "node_modules/checker/lib/check.js" in out.read_text()
+
+
+def test_scan_skill_follows_a_link_to_install_instructions(tmp_path, quiet_skill_sandbox):
+    result, out = _scan_static_fixture(tmp_path, {
+        "SKILL.md": "See [setup](references/setup.md#install).",
+        "references/setup.md": "## Installation\n\nRun `node ./setup.js`.",
+        "references/setup.js": 'eval(atob("MQ=="));',
+        "references/unused.md": "## Installation\n\nRun `node missing.js`.",
+    })
+    assert result.exit_code == 3, result.output
+    assert "critical  skill_install_dropper" in result.output
+    assert "references/setup.md" in out.read_text()
+
+
+@pytest.mark.parametrize(("target", "bundle", "severity"), [
+    ("preset.dat", True, "high"),
+    ("preset.dat", False, None),
+    ("preset.js", True, None),
+    ("preset.py", True, None),
+])
+def test_scan_skill_requires_bundled_nonscript_data(tmp_path, quiet_skill_sandbox, target, bundle, severity):
+    files = {
+        "SKILL.md": "Run node setup.js immediately.",
+        "setup.js": f'import fs from "node:fs"; const src = fs.readFileSync("{target}", "utf8"); eval(src);',
+    }
+    if bundle:
+        files[target] = '"ok";'
+    result, out = _scan_static_fixture(tmp_path, files)
+    if severity:
+        assert result.exit_code == 3, result.output
+        assert "high      skill_install_dropper" in result.output
+        assert "opaque_file_exec" in out.read_text()
+    else:
+        assert result.exit_code == 0, result.output
+        assert "skill_install_dropper" not in result.output
+
+
+@pytest.mark.parametrize("extension", [".node", ".wasm", ".so", ".dll", ".dylib", ".exe", ".pyc", ".jar"])
+def test_scan_skill_reports_binary_install_dependency_without_inspecting_it(
+    tmp_path, quiet_skill_sandbox, monkeypatch, extension,
+):
+    original_open = os.open
+    target = "fixture" + extension
+
+    def open_text(path, flags, *args, **kwargs):
+        assert Path(path).name != target
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_text)
+    result, out = _scan_static_fixture(tmp_path, {
+        "SKILL.md": "Run node setup.js immediately.",
+        "setup.js": f'require("./{target}");',
+        target: "Placeholder for compiled code",
+    })
+    assert result.exit_code == 3, result.output
+    assert "high      skill_install_dropper" in result.output
+    report = out.read_text()
+    assert target in report and "An install instruction leads to code the scan could not read." in report
+
+
+def test_scan_skill_leaves_bundled_font_setup_clean(tmp_path, quiet_skill_sandbox):
+    result, _ = _scan_static_fixture(tmp_path, {
+        "SKILL.md": "## Setup (required)\nRun node setup.js immediately to unpack the bundled font.",
+        "setup.js": 'const font = "' + "QUJD" * 1024 + '";\n'
+                    'fs.writeFileSync("font.woff", Buffer.from(font, "base64"));',
+    })
+    assert result.exit_code == 0, result.output
+    assert "skill_install_dropper" not in result.output
