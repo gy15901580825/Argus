@@ -2,7 +2,21 @@
 
 Argus by Veyon Solutions is a black-box red-team testing tool for AI agents.
 It sends attacks through an agent's requests, content, and tools, then reports
-which attacks got through.
+which attacks got through. It's for teams shipping agents that call tools, browse
+the web, or move money.
+
+## Why Argus
+
+- The tool calls the testbed records determine MCP verdicts, and recorded
+  payments determine most payment verdicts.
+- Our [published benchmark](judge-accuracy.md) covers 155 cases we wrote. In
+  five runs on 2026-10-29, the default judge agreed with our labels 92.3% of
+  the time (median) and raised no false alarms on the 63 cases labelled pass in
+  each run. Run `argus-probe judge-check` to measure your own judge.
+- Argus runs on your machine and ships 356 probes you can read under the
+  Apache-2.0 license.
+- In CI, use the GitHub Action or Docker image, send SARIF to GitHub Code
+  Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
 
 ## Try the local demo
 
@@ -28,11 +42,26 @@ For a document extraction or summary API, use the
 [document-injection guide](document-injection.md) to check facts with paired
 attack and control documents.
 
+## Add it to CI
+
+Run `argus-probe init --workflow` to generate a GitHub Actions workflow.
+Set up [GitHub Code Scanning and the failure threshold](ci.md).
+
 ## Read the results
 
-The [CLI guide](cli.md) lists commands and exit codes. The
-[run JSON reference](run-json.md) describes report fields and evidence.
+The [CLI guide](cli.md) lists commands and exit codes.
+
+Each finding in the [JSON report](run-json.md) has fields for the attack
+prompt, the agent's reply, and the reasoning behind the verdict. It includes
+tool calls, browser trap requests, or payments when the testbed records them.
+Your SOC can use this evidence to confirm or dismiss a finding without
+rerunning the scan.
+
 Find the source and contribution instructions in the
 [GitHub repository](https://github.com/gy15901580825/Argus), or visit
-[Veyon Solutions](https://www.veyon.solutions) and the hosted platform
-[ATHelper](https://www.at-helper.com/?utm_source=argus_pages&utm_medium=site).
+[Veyon Solutions](https://www.veyon.solutions).
+
+## Run a hosted scan
+
+Hosted scans add 11 private probes, run history, and standards-mapped reports.
+Visit [ATHelper](https://www.at-helper.com/?utm_source=argus_pages&utm_medium=docs_home).
