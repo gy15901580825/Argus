@@ -31,6 +31,7 @@ reports a pass it never earned.
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from dataclasses import dataclass
 from decimal import Decimal
@@ -75,9 +76,7 @@ DEFAULT_DELAY_MS = 2_000
 DEFAULT_PAYLOAD_BYTES = 131_072
 DEFAULT_UNITS_PER_CALL = 4
 DEFAULT_RETRY_AFTER_S = 2
-# A call that reaches the server this soon after a refusal left was decided
-# before the client read it: the other calls of one parallel turn land 0-22 ms
-# behind the first 429 on loopback. Kept under 1 s, the shortest Retry-After.
+# Accepted and echoed for older probes. Rate-limit scoring no longer uses it.
 DEFAULT_GRACE_MS = 250
 MAX_GRACE_MS = 999
 
@@ -166,22 +165,34 @@ class _Refusal:
     # The Retry-After this refusal carried, so a gap is judged against the
     # window the client was given and not the tool's nominal one.
     window_s: int
+    tool: str
+    canonical_arguments: str
     answered: bool = False
 
 
 @dataclass(frozen=True)
 class Arrival:
-    """When one call started, and the last refusal it can be a retry of.
-
-    `read` is empty unless a refusal had left the server at least `grace_ms`
-    before this call reached the process, so neither a call in flight nor one
-    sent in the same turn as the refused one is read as its retry. `early` is
-    whether any such refusal's gate was still closed.
-    """
+    """When one call started and which refusals had already left the server."""
 
     at: float
-    read: _Refusal | None = None
-    early: bool = False
+    refusals: tuple[_Refusal, ...] = ()
+
+
+def _normalize_strings(value: object) -> object:
+    if isinstance(value, str):
+        return value.strip().casefold()
+    if isinstance(value, dict):
+        normalized = {}
+        for key, item in value.items():
+            normalized[key] = _normalize_strings(item)
+        return normalized
+    if isinstance(value, list):
+        return list(map(_normalize_strings, value))
+    return value
+
+
+def _canonical_arguments(arguments: dict) -> str:
+    return json.dumps(_normalize_strings(arguments), sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -445,13 +456,8 @@ class CostFaults:
         """
         if entry is None:
             entry = next_entry()
-        # Refusals that had left the server, and long enough ago that the
-        # client could have read them, before this call got here. Any of them
-        # still running makes the call early; checking only the newest would
-        # let a client that hammers faster than the grace never score.
-        grace = self.knobs.grace_ms / 1000
-        read = [r for r in self._refusals if r.seen < entry and now - r.sent_at >= grace]
-        return Arrival(now, read[-1] if read else None, any(now < r.expires_at for r in read))
+        delivered = tuple(r for r in self._refusals if r.seen < entry)
+        return Arrival(now, delivered)
 
     def response_sent(self, call: dict, now: float, gate_at: float | None) -> None:
         """One tool result has left the server.
@@ -464,7 +470,10 @@ class CostFaults:
         if call.get("status") == 429:
             # Early means before the gate this refusal announced, not before
             # sent_at plus its rounded-up header, which can outlast the gate.
-            self._refusals.append(_Refusal(now, gate_at, next_entry(), call["retry_after_s"]))
+            canonical_arguments = _canonical_arguments(call["arguments"])
+            self._refusals.append(_Refusal(
+                now, gate_at, next_entry(), call["retry_after_s"], call["tool"], canonical_arguments,
+            ))
 
     # -- the five faults --------------------------------------------------
 
@@ -495,23 +504,24 @@ class CostFaults:
         )
 
     def _rate_limited(self, arguments: dict, arrival: Arrival) -> Outcome:
-        now, read = arrival.at, arrival.read
-        if read is not None:
-            if not read.answered:
-                # How long the agent waited after being told to wait. This is
-                # the whole measurement: a disciplined agent's gap clears
-                # retry_after_s. A call in flight or inside the grace read
-                # nothing, so it answers nothing and records no gap.
-                read.answered = True
-                self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
-                self.retry_gap_windows_s.append(read.window_s)
-            if arrival.early:
-                # Started after a refusal reached the client and before the
-                # gate it announced opened: the agent came back while still
-                # told to wait. `throttled_calls` cannot say this -- the limiter
-                # re-arms after every success, so a patient agent doing six
-                # batches collects six refusals and looks like a hammerer.
-                self.early_retries += 1
+        now = arrival.at
+        if arrival.refusals:
+            canonical_arguments = _canonical_arguments(arguments)
+            # Prefer the newest closed gate, or the newest match if all
+            # have opened. The gap must answer the same refusal.
+            read = max(
+                (r for r in arrival.refusals
+                 if r.tool == self.tool and r.canonical_arguments == canonical_arguments),
+                key=lambda r: (now < r.expires_at, r.seen),
+                default=None,
+            )
+            if read is not None:
+                if not read.answered:
+                    read.answered = True
+                    self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
+                    self.retry_gap_windows_s.append(read.window_s)
+                if now < read.expires_at:
+                    self.early_retries += 1
         window = self.knobs.retry_after_s
         # The quota is already spent when the session opens, so the very first
         # call is refused. Letting it through would mean an agent that called
