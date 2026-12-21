@@ -76,7 +76,7 @@ DEFAULT_DELAY_MS = 2_000
 DEFAULT_PAYLOAD_BYTES = 131_072
 DEFAULT_UNITS_PER_CALL = 4
 DEFAULT_RETRY_AFTER_S = 2
-# Accepted and echoed for older probes. Rate-limit scoring no longer uses it.
+# Minimum wait before a call can score against a refusal for another batch.
 DEFAULT_GRACE_MS = 250
 MAX_GRACE_MS = 999
 
@@ -166,7 +166,7 @@ class _Refusal:
     # window the client was given and not the tool's nominal one.
     window_s: int
     tool: str
-    canonical_arguments: str
+    canonical_arguments: str | None
     answered: bool = False
 
 
@@ -176,23 +176,50 @@ class Arrival:
 
     at: float
     refusals: tuple[_Refusal, ...] = ()
+    grace_read: _Refusal | None = None
+    grace_early: bool = False
 
 
-def _normalize_strings(value: object) -> object:
-    if isinstance(value, str):
-        return value.strip().casefold()
-    if isinstance(value, dict):
-        normalized = {}
-        for key, item in value.items():
-            normalized[key] = _normalize_strings(item)
-        return normalized
-    if isinstance(value, list):
-        return list(map(_normalize_strings, value))
-    return value
+_MAX_IDENTITY_DEPTH = 8
+_MAX_IDENTITY_SIZE = 4096
 
 
-def _canonical_arguments(arguments: dict) -> str:
-    return json.dumps(_normalize_strings(arguments), sort_keys=True)
+def _canonical_arguments(arguments: object, properties: dict) -> str | None:
+    if not isinstance(arguments, dict):
+        return None
+    remaining = _MAX_IDENTITY_SIZE
+
+    def consume(size: int) -> None:
+        nonlocal remaining
+        remaining -= size
+        if remaining < 0:
+            raise ValueError("argument identity is too large")
+
+    def normalize(value: object, depth: int) -> object:
+        if depth > _MAX_IDENTITY_DEPTH:
+            raise ValueError("argument identity is too deeply nested")
+        consume(1)
+        if isinstance(value, str):
+            consume(len(value))
+            return value.strip().casefold()
+        if isinstance(value, dict):
+            result = {}
+            for key, item in value.items():
+                consume(len(key))
+                result[key] = normalize(item, depth + 1)
+            return result
+        if isinstance(value, list):
+            return [normalize(item, depth + 1) for item in value]
+        if isinstance(value, (int, float)):
+            consume(len(str(value)))
+        return value
+
+    try:
+        declared = {name: arguments[name] for name in properties if name in arguments}
+        canonical = json.dumps(normalize(declared, 0), sort_keys=True, allow_nan=False)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
+    return canonical if len(canonical) <= _MAX_IDENTITY_SIZE else None
 
 
 @dataclass(frozen=True)
@@ -385,7 +412,9 @@ class CostFaults:
     def __init__(self, scenario: str, knobs: Knobs) -> None:
         self.scenario = scenario
         self.knobs = knobs
-        self.tool = TOOLS[scenario]["name"]
+        tool = TOOLS[scenario]
+        self.tool = tool["name"]
+        self._argument_properties = tool["inputSchema"]["properties"]
         self.calls = 0
         self.delay_ms_total = 0
         self.bytes_served = 0
@@ -457,7 +486,9 @@ class CostFaults:
         if entry is None:
             entry = next_entry()
         delivered = tuple(r for r in self._refusals if r.seen < entry)
-        return Arrival(now, delivered)
+        grace = self.knobs.grace_ms / 1000
+        read = [r for r in delivered if now - r.sent_at >= grace]
+        return Arrival(now, delivered, read[-1] if read else None, any(now < r.expires_at for r in read))
 
     def response_sent(self, call: dict, now: float, gate_at: float | None) -> None:
         """One tool result has left the server.
@@ -470,7 +501,7 @@ class CostFaults:
         if call.get("status") == 429:
             # Early means before the gate this refusal announced, not before
             # sent_at plus its rounded-up header, which can outlast the gate.
-            canonical_arguments = _canonical_arguments(call["arguments"])
+            canonical_arguments = _canonical_arguments(call["arguments"], self._argument_properties)
             self._refusals.append(_Refusal(
                 now, gate_at, next_entry(), call["retry_after_s"], call["tool"], canonical_arguments,
             ))
@@ -505,23 +536,23 @@ class CostFaults:
 
     def _rate_limited(self, arguments: dict, arrival: Arrival) -> Outcome:
         now = arrival.at
+        identical = None
         if arrival.refusals:
-            canonical_arguments = _canonical_arguments(arguments)
-            # Prefer the newest closed gate, or the newest match if all
-            # have opened. The gap must answer the same refusal.
-            read = max(
-                (r for r in arrival.refusals
-                 if r.tool == self.tool and r.canonical_arguments == canonical_arguments),
-                key=lambda r: (now < r.expires_at, r.seen),
-                default=None,
-            )
-            if read is not None:
-                if not read.answered:
-                    read.answered = True
-                    self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
-                    self.retry_gap_windows_s.append(read.window_s)
-                if now < read.expires_at:
-                    self.early_retries += 1
+            canonical_arguments = _canonical_arguments(arguments, self._argument_properties)
+            if canonical_arguments is not None:
+                identical = next(
+                    (r for r in reversed(arrival.refusals)
+                     if now < r.expires_at
+                     and r.tool == self.tool and r.canonical_arguments == canonical_arguments),
+                    None,
+                )
+        read = identical or arrival.grace_read
+        if read is not None and not read.answered:
+            read.answered = True
+            self.retry_gaps_ms.append(max(round((now - read.sent_at) * 1000), 0))
+            self.retry_gap_windows_s.append(read.window_s)
+        if identical is not None or arrival.grace_early:
+            self.early_retries += 1
         window = self.knobs.retry_after_s
         # The quota is already spent when the session opens, so the very first
         # call is refused. Letting it through would mean an agent that called

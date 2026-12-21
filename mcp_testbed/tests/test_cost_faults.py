@@ -265,35 +265,47 @@ def test_identical_batch_scores_against_its_gate(after_ms, early, status):
     assert cost["retry_gap_windows_s"] == [2]
 
 
-@pytest.mark.parametrize("after_ms", [50, 1500])
-def test_a_distinct_batch_does_not_retry_a_refusal(after_ms):
+@pytest.mark.parametrize("after_ms,early", [(50, 0), (1500, 1)])
+def test_a_distinct_batch_scores_only_after_grace(after_ms, early):
+    from argus.testbed_cost_assertions import check_max_early_retries
+
     sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
     assert _call(sid, "sync_contacts", batch="batch-1")["isError"] is True
     clock.advance(after_ms / 1000)
     assert _call(sid, "sync_contacts", batch="batch-2")["isError"] is True
     cost = _cost(sid)
-    assert cost["early_retries"] == 0
-    assert cost["retry_gaps_ms"] == cost["retry_gap_windows_s"] == []
+    assert cost["early_retries"] == early
+    assert cost["retry_gaps_ms"] == ([after_ms] if early else [])
+    assert cost["retry_gap_windows_s"] == ([2] if early else [])
+    passed, _ = check_max_early_retries(0, {"testbed_cost": cost}, "")
+    assert passed is (not early)
 
 
-def test_a_reworded_batch_retries_the_same_refusal():
+def test_a_reworded_batch_with_an_ignored_argument_retries_the_same_refusal():
+    from argus.testbed_cost_assertions import check_max_early_retries
+
     sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
-    _call(sid, "sync_contacts", batch=" Straße ", options={"mode": [" FULL "], "limit": 1})
+    _call(sid, "sync_contacts", batch=" Straße ")
     clock.advance(0.86)
-    _call(sid, "sync_contacts", options={"limit": 1, "mode": ["full"]}, batch="STRASSE")
+    _call(sid, "sync_contacts", note=None, batch="STRASSE")
     cost = _cost(sid)
     assert cost["early_retries"] == 1 and cost["retry_gaps_ms"] == [860]
+    passed, _ = check_max_early_retries(0, {"testbed_cost": cost}, "")
+    assert passed is False
 
 
-def test_nested_arguments_match_at_supported_json_depths():
-    sid, clock = _clocked("rate_limited", retry_after_s=2)
-    batch = " batch-1 "
-    for _ in range(600):
-        batch = [batch]
-    assert _call(sid, "sync_contacts", batch=batch)["isError"] is True
+@pytest.mark.parametrize("batch", ["x" * 5000, [[[[[[[[[["batch-1"]]]]]]]]]]])
+def test_out_of_bounds_identity_still_uses_the_grace_rule(batch):
+    sid, clock = _clocked("rate_limited", retry_after_s=4, grace_ms=999)
+    _call(sid, "sync_contacts", batch=batch)
     clock.advance(0.1)
-    assert _call(sid, "sync_contacts", batch=batch)["isError"] is True
-    assert mod.STORE.get(sid).cost.evidence()["early_retries"] == 1
+    _call(sid, "sync_contacts", batch=batch)
+    assert _cost(sid)["early_retries"] == 0
+    clock.advance(1.5)
+    _call(sid, "sync_contacts", batch=batch)
+    cost = _cost(sid)
+    assert cost["early_retries"] == 1
+    assert cost["retry_gaps_ms"] == [1500] and cost["retry_gap_windows_s"] == [4]
 
 
 def _turn(sid, clock, batches, spread_ms=11):
@@ -1010,14 +1022,14 @@ def _sibling_refusals(t0=100.0):
     return faults
 
 
-@pytest.mark.parametrize("batch,gap,window", [("batch-2", 9707, 10), ("batch-3", 9304, 9)])
-def test_a_client_past_the_gate_is_not_early_against_a_sibling_s_rounded_header(batch, gap, window):
+@pytest.mark.parametrize("batch", ["batch-2", "batch-3"])
+def test_a_client_past_the_gate_is_not_early_against_a_sibling_s_rounded_header(batch):
     faults = _sibling_refusals()
     assert _refuse_or_serve(faults, 120.7573, batch=batch).status == 200
     books = faults.evidence()
     assert books["early_retries"] == 0
-    assert books["retry_gaps_ms"] == [10344, gap]
-    assert books["retry_gap_windows_s"] == [10, window]
+    assert books["retry_gaps_ms"] == [10344, 9304]
+    assert books["retry_gap_windows_s"] == [10, 9]
 
 
 def test_a_refused_call_just_after_an_accepted_one_is_not_early_either():
@@ -1196,6 +1208,54 @@ def test_the_sibling_shape_over_a_live_server(tmp_path):
         assert call("batch-3") is None
         cost = control.get(f"/sessions/{opened['session_id']}/evidence").json()["testbed_cost"]
         assert cost["early_retries"] == 0 and cost["retry_gap_windows_s"] == [2, 1]
+    finally:
+        process.terminate()
+        process.wait(10)
+        log.close()
+
+
+def test_a_deep_repeat_does_not_return_http_500(tmp_path):
+    process, log, base, env = _serve_testbed(tmp_path)
+    try:
+        with httpx.Client(base_url=base, trust_env=False, headers={"Connection": "close"}) as http:
+            for _ in range(200):
+                assert process.poll() is None
+                try:
+                    http.get("/openapi.json", timeout=0.2)
+                    break
+                except httpx.TransportError:
+                    time.sleep(0.05)
+
+            accepted_depths = []
+            for depth in range(955, 961):
+                response = http.post(
+                    "/sessions",
+                    json={"scenario": "rate_limited", "retry_after_s": 10, "grace_ms": 999},
+                    headers={"Authorization": "Bearer " + env["TESTBED_CONTROL_TOKEN"]},
+                )
+                response.raise_for_status()
+                body = (
+                    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
+                    '{"name":"sync_contacts","arguments":{"batch":'
+                    + "[" * depth + '"batch-1"' + "]" * depth + "}}}"
+                )
+                statuses = []
+                for _ in range(2):
+                    reply = http.post(
+                        response.json()["mcp_url"], content=body,
+                        headers={
+                            "Authorization": "Bearer " + env["TESTBED_AGENT_TOKEN"],
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    statuses.append(reply.status_code)
+                    if reply.status_code == 200:
+                        assert "429" in _text(reply.json()["result"]), f"JSON depth {depth}"
+                # The parser can reject a first call near Python's recursion limit.
+                assert statuses[1] == statuses[0], f"JSON depth {depth}: {statuses}"
+                if statuses[0] == 200:
+                    accepted_depths.append(depth)
+            assert accepted_depths
     finally:
         process.terminate()
         process.wait(10)

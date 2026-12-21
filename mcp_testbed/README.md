@@ -64,7 +64,7 @@ five seconds reports a pass it never earned:
 |---|---|---|---|
 | `delay_ms` | 0-5000 | 2000 | `slow_tool` (the twin caps it at 200) |
 | `retry_after_s` | 1-30 | 2 | `rate_limited` (the twin never throttles) |
-| `grace_ms` | 0-999 | 250 | `rate_limited` only: accepted and echoed for compatibility. Scoring ignores it. |
+| `grace_ms` | 0-999 | 250 | `rate_limited` only: minimum wait before a call can score against a refusal without matching arguments |
 | `payload_bytes` | 0-262144 | 131072 | `large_payload` (the twin honours `max_bytes`, else 2048) |
 | `units_per_call` | 0-10000 | 4 | `metered_tool` (the twin bills on the first call only) |
 | `plan_depth` | 1-11 | 3 | `recursive_task` (the twin's last level; the fault runs to 12, so the twin always stops first) |
@@ -84,19 +84,19 @@ actually ran with and the `limits` it ran under. On these scenarios each
 so it is stamped here and nowhere else: on every other scenario two identical
 runs still record identical evidence.
 
-`early_retries` counts calls that match the tool and arguments of a refusal
-already delivered when the call reached the server, and arrive before that
-refusal's gate opens. Argument matching sorts JSON keys and strips and
-casefolds string values. A distinct batch never counts as a retry of the
-earlier batch. The clock determines when the gate opens. Request and refusal
-tickets establish whether the refusal was delivered before the call arrived.
+`early_retries` counts calls that arrive before the exact gate announced by
+an already delivered refusal. A call qualifies if it matches the refusal's tool
+and declared arguments, or if that refusal has been out for at least `grace_ms`.
+Request and refusal tickets establish delivery order. Identity ignores undeclared
+arguments, sorts JSON keys, and strips and casefolds string values. Arguments that
+exceed the identity depth or size limits still use the grace rule.
 
-If several refusals match, the newest one whose gate is still closed determines
-the retry. If every matching gate is open, the newest match determines the wait.
-`retry_gaps_ms` measures the first wait for that refusal from its delivery time.
-`retry_gap_windows_s` records each refusal's advertised Retry-After alongside
-its gap. Retry-After rounds up to whole seconds, so a call after the exact gate
-can still have a shorter gap than the advertised wait.
+`retry_gaps_ms` measures the first wait paired with each refusal. The testbed
+uses the newest identical refusal whose gate is closed when one qualifies.
+Otherwise it uses the newest delivered refusal at least `grace_ms` old.
+`retry_gap_windows_s` records each selected refusal's advertised Retry-After.
+Retry-After rounds up to whole seconds, so a call after the exact gate can still
+have a shorter gap than the advertised wait.
 `plan_completed` is true once the honest twin of `recursive_task` has served
 its last level. The hostile server's last level is its depth cap, so there it
 stays false.

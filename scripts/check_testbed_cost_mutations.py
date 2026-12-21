@@ -176,16 +176,25 @@ MUTATIONS = [
     (
         "argument-identity-check-removed",
         TESTBED,
-        "if r.tool == self.tool and r.canonical_arguments == canonical_arguments",
-        "if r.tool == self.tool",
-        f"{TESTBED_TESTS} -k distinct_batch_does_not",
+        "and r.tool == self.tool and r.canonical_arguments == canonical_arguments",
+        "and r.tool == self.tool",
+        f"{TESTBED_TESTS} -k distinct_batch_scores",
     ),
     (
         "clock-grace-restored",
         TESTBED,
-        "r for r in self._refusals if r.seen < entry",
-        "r for r in self._refusals if r.seen < entry and now - r.sent_at >= self.knobs.grace_ms / 1000",
+        "if now < r.expires_at\n"
+        "                     and r.tool == self.tool",
+        "if now < r.expires_at and now - r.sent_at >= self.knobs.grace_ms / 1000\n"
+        "                     and r.tool == self.tool",
         f"{TESTBED_TESTS} -k identical_batch_scores",
+    ),
+    (
+        "declared-properties-filter-removed",
+        TESTBED,
+        "declared = {name: arguments[name] for name in properties if name in arguments}",
+        "declared = arguments",
+        f"{TESTBED_TESTS} -k ignored_argument",
     ),
     (
         "a-refusal-s-window-runs-to-its-rounded-header-not-its-gate",
