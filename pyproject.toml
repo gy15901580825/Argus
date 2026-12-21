@@ -3,6 +3,18 @@ name = "argus-probe"
 version = "1.32.2.dev0"
 description = "Argus: black-box red-team testing for AI agents. Probe library, target adapters, judge harness and the argus-probe CLI."
 readme = "docs/cli.md"
+keywords = [
+    "langchain",
+    "langgraph",
+    "ai-agents",
+    "ai-security",
+    "red-teaming",
+    "prompt-injection",
+    "llm-security",
+    "mcp",
+    "security-testing",
+    "sarif",
+]
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

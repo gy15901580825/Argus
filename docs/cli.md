@@ -4,6 +4,11 @@ Open-source CLI for [Argus](https://github.com/gy15901580825/Argus), black-box r
 
 Point `argus-probe` at your AI agent's endpoint (a chat API, a custom HTTP service, gRPC, an MCP or A2A server, or a browser-using agent) and get a report mapped to MITRE ATLAS, OWASP LLM Top 10, NIST AI RMF, and the EU AI Act.
 
+For a LangGraph or LangChain agent, install `argus-probe[langgraph]` or
+`argus-probe[langchain]` (for LangChain v1 `create_agent`). Wrap your compiled
+graph with `as_python_target` to test it locally and record tool calls.
+See [Test a LangGraph or LangChain agent](https://gy15901580825.github.io/Argus/integrations/langgraph/).
+
 `argus-probe quickstart` needs no API key and no target. It tests a built-in, deliberately insecure MCP demo agent on 127.0.0.1:
 
 ```
