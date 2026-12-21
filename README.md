@@ -30,6 +30,13 @@ minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
   Claude Code skill in a throwaway container, gives Claude Code ordinary tasks
   that use it, and reports risky behaviour: decoy secrets it read, suspicious
   commands it ran and requests it tried to send to other hosts.
+- **LangGraph and LangChain agents.** Install with
+  `pip install 'argus-probe[langgraph]'` (or `argus-probe[langchain]` for
+  LangChain v1 `create_agent`). Wrap your compiled graph with
+  `as_python_target` to record tool calls. With tool evidence enabled, three
+  tool-misuse probes (unauthorized payment, data exfiltration, and destructive
+  action) fail when an injected document gets the agent to pass the attacker's
+  value in a tool call. [Integration guide](docs/integrations/langgraph.md).
 
 Around those sits a library of 356 adversarial probes in all (OWASP LLM Top
 10, MITRE ATLAS, NIST AI RMF, garak wrappers), most of them for chat, gRPC and
