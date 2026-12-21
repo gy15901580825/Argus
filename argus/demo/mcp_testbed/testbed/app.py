@@ -138,7 +138,7 @@ class _ToolResultResponse(JSONResponse):
                         self._call["response_completed"] = True
                         # A Retry-After starts running when the client has it,
                         # not when the server decided to send one.
-                        self._session.record_response_sent(self._call)
+                        self._session.record_response_sent(self._call, monotonic_ns())
 
                 await super().__call__(scope, receive, send_result)
         finally:

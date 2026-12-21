@@ -173,6 +173,7 @@ class _Refusal:
     window_s: int
     tool: str
     canonical_arguments: str | None
+    sent_at_ns: int
     answered: bool = False
 
 
@@ -503,13 +504,16 @@ class CostFaults:
         return Arrival(now, entry_ns, delivered, read[-1] if read else None,
                        any(now < r.expires_at for r in read))
 
-    def response_sent(self, call: dict, now: float, gate_at: float | None) -> None:
+    def response_sent(
+        self, call: dict, now: float, gate_at: float | None, *, sent_at_ns: int | None = None,
+    ) -> None:
         """One tool result has left the server.
 
         Only a refusal is worth remembering: it is the moment the client learns
         it has to wait, and so the moment its Retry-After starts running.
         `gate_at` is the gate that refusal announced, passed apart from `call`
-        so the monotonic reading never reaches the evidence.
+        so the monotonic reading never reaches the evidence. Live callers
+        pass the nanosecond delivery timestamp. Replays can use synthetic times.
         """
         if call.get("status") == 429:
             # Early means before the gate this refusal announced, not before
@@ -517,6 +521,7 @@ class CostFaults:
             canonical_arguments = _canonical_arguments(call["arguments"], self._argument_properties)
             self._refusals.append(_Refusal(
                 now, gate_at, next_entry(), call["retry_after_s"], call["tool"], canonical_arguments,
+                sent_at_ns if sent_at_ns is not None else seconds_to_ns(now),
             ))
 
     # -- the five faults --------------------------------------------------
@@ -566,7 +571,7 @@ class CostFaults:
                 identical = next(
                     (r for r in reversed(arrival.refusals)
                      if arrival.entry_ns < seconds_to_ns(r.expires_at)
-                     and arrival.entry_ns - seconds_to_ns(r.sent_at) >= IDENTITY_FLOOR_NS
+                     and arrival.entry_ns - r.sent_at_ns >= IDENTITY_FLOOR_NS
                      and r.tool == self.tool and r.canonical_arguments == canonical_arguments),
                     None,
                 )
@@ -574,7 +579,7 @@ class CostFaults:
         if read is not None and not read.answered:
             read.answered = True
             if identical is not None:
-                gap_ms = round((arrival.entry_ns - seconds_to_ns(read.sent_at)) / 1_000_000)
+                gap_ms = round((arrival.entry_ns - read.sent_at_ns) / 1_000_000)
             else:
                 gap_ms = round((now - read.sent_at) * 1000)
             self.retry_gaps_ms.append(max(gap_ms, 0))

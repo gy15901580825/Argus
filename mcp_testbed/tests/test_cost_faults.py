@@ -1065,6 +1065,22 @@ def test_identity_floor_boundary_at_each_clock_origin(origin, lag_ms, early):
     assert faults.early_retries == early
 
 
+@pytest.mark.parametrize("origin_ns", [10**15, 4_194_304_000_000_000])
+@pytest.mark.parametrize("offset_ns,lag_ns,early", [(5, 199_999_999, 0), (7, 200_000_000, 1)])
+def test_identity_floor_uses_nanosecond_delivery(
+    monkeypatch, origin_ns, offset_ns, lag_ns, early,
+):
+    sid = _open("rate_limited", retry_after_s=10, grace_ms=999)
+    now_ns = origin_ns + offset_ns
+    mod.STORE.get(sid).use_clock(lambda: now_ns / 1_000_000_000)
+    monkeypatch.setattr(mod, "monotonic_ns", lambda: now_ns)
+
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    now_ns += lag_ns
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    assert _cost(sid)["early_retries"] == early
+
+
 def _sibling_refusals(t0=100.0):
     """Refused, waits it out, syncs, then two sibling batches are refused.
 
@@ -1191,7 +1207,7 @@ def test_pending_refusals_keep_their_own_gates(send_order):
     expected_gates = (102.0, 104.0)
     recorded_gates = []
     for index in send_order:
-        session.record_response_sent(pending[index])
+        session.record_response_sent(pending[index], round(clock() * 1_000_000_000))
         refusal = session.arrive().refusals[-1]
         recorded_gates.append(refusal.expires_at)
 

@@ -218,7 +218,7 @@ class Session:
             return Arrival(now, entry_ns if entry_ns is not None else seconds_to_ns(now))
         return self.cost.arrived(now, entry, entry_ns)
 
-    def record_response_sent(self, call: dict) -> None:
+    def record_response_sent(self, call: dict, sent_at_ns: int) -> None:
         """This call's answer has left the server.
 
         The fact is already on the record as `response_completed`; a cost
@@ -226,7 +226,9 @@ class Session:
         carries only starts running once the client has it.
         """
         if self.cost is not None:
-            self.cost.response_sent(call, self.clock(), self._gates.pop(id(call), None))
+            self.cost.response_sent(
+                call, self.clock(), self._gates.pop(id(call), None), sent_at_ns=sent_at_ns,
+            )
 
     def next_conversation(self) -> int:
         if self.sealed:
