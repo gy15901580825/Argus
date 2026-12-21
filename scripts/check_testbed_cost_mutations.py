@@ -169,8 +169,8 @@ MUTATIONS = [
     (
         "the-testbed-pairs-gaps-with-the-nominal-window",
         TESTBED,
-        "                self.retry_gap_windows_s.append(read.window_s)",
-        "                self.retry_gap_windows_s.append(self.knobs.retry_after_s)",
+        "self.retry_gap_windows_s.append(read.window_s)",
+        "self.retry_gap_windows_s.append(self.knobs.retry_after_s)",
         TESTBED_TESTS,
     ),
     (
