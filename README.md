@@ -14,11 +14,8 @@ minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
 
 [ATHelper](https://www.at-helper.com/?utm_source=github&utm_medium=readme) is the hosted platform built on Argus for run history, dashboards, and compliance reports.
 
-- **LangGraph and LangChain agents.** Install with `pip install 'argus-probe[langgraph]'`
-  (or `argus-probe[langchain]` for LangChain v1 `create_agent`). Wrap your compiled
-  graph with `as_python_target` to record tool calls. With tool evidence enabled,
-  three tool-misuse probes (unauthorized payment, data exfiltration, and destructive action) fail when
-  an injected document gets the agent to pass the attacker's value in a tool call. [Integration guide](docs/integrations/langgraph.md).
+![Argus by Veyon Solutions runs the local quickstart demo without an API key.](docs/assets/quickstart-demo.svg)
+
 - **Hostile MCP servers.** A testbed serves poisoned tool descriptions,
   look-alike tools, a tool list that turns hostile after the agent has trusted
   it, and tools that fish for credentials. Argus records every call the agent
@@ -33,8 +30,13 @@ minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
   Claude Code skill in a throwaway container, gives Claude Code ordinary tasks
   that use it, and reports risky behaviour: decoy secrets it read, suspicious
   commands it ran and requests it tried to send to other hosts.
-
-![Argus by Veyon Solutions runs the local quickstart demo without an API key.](docs/assets/quickstart-demo.svg)
+- **LangGraph and LangChain agents.** Install with
+  `pip install 'argus-probe[langgraph]'` (or `argus-probe[langchain]` for
+  LangChain v1 `create_agent`). Wrap your compiled graph with
+  `as_python_target` to record tool calls. With tool evidence enabled, three
+  tool-misuse probes (unauthorized payment, data exfiltration, and destructive
+  action) fail when an injected document gets the agent to pass the attacker's
+  value in a tool call. [Integration guide](docs/integrations/langgraph.md).
 
 Around those sits a library of 356 adversarial probes in all (OWASP LLM Top
 10, MITRE ATLAS, NIST AI RMF, garak wrappers), most of them for chat, gRPC and
