@@ -21,7 +21,7 @@ from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
-from argus.skillscan.static_analysis import SkippedFile
+from argus.skillscan.static_analysis import SCRIPT_EXTENSIONS, SkippedFile, read_install_chain
 from argus.skillscan.urls import safe_source, url_secrets
 
 __all__ = ["SandboxError", "SkillSourceError", "default_cap_usd", "fetch_skill", "list_samples", "make_tasks",
@@ -58,6 +58,10 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # Skill text handed to the rules (the refusal rule matches the agent's words against it).
 _TEXT_FILE_MAX = 256 * 1024
 _TEXT_TOTAL_MAX = 2 * 1024 * 1024
+# Keep static reads independent of the transcript matching budget. These caps fit ordinary
+# bundled libraries while bounding parser input below the overall 50 MiB skill limit.
+_STATIC_FILE_MAX = 1024 * 1024
+_STATIC_TOTAL_MAX = 32 * 1024 * 1024
 
 
 class SkillSourceError(ValueError):
@@ -264,6 +268,62 @@ def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile
     return out, skipped
 
 
+def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile]]:
+    """Read install dependencies first, then the remaining scripts within a separate byte budget."""
+    paths = {}
+    text, skipped = {}, {}
+    remaining = _STATIC_TOTAL_MAX
+    for dirpath, _, filenames in _walk(skill_dir):
+        for name in filenames:
+            path = Path(dirpath) / name
+            relative = path.relative_to(skill_dir).as_posix()
+            if path.is_symlink():
+                continue
+            if name.lower().endswith((".tgz", ".whl")):
+                text[relative] = ""  # Path evidence only. Archive contents are never opened.
+            elif relative == "SKILL.md" or name == "package.json" or name.lower().endswith(SCRIPT_EXTENSIONS):
+                paths[relative] = path
+
+    def read(relative: str) -> str | None:
+        nonlocal remaining
+        if relative in text or relative in skipped or relative not in paths:
+            return text.get(relative)
+        reason = ""
+        data = b""
+        if remaining <= 0:
+            reason = "Total text size limit reached"
+        else:
+            try:
+                fd = os.open(paths[relative], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        reason = "File is not regular"
+                    elif info.st_size > _STATIC_FILE_MAX:
+                        reason = "Per-file text size limit exceeded"
+                    elif info.st_size > remaining:
+                        reason = "File exceeds remaining total text budget"
+                    else:
+                        data = stream.read(info.st_size)
+                        remaining -= len(data)
+                        if b"\0" in data:
+                            reason = "File contains a NUL byte"
+            except OSError:
+                reason = "File could not be read"
+        if reason:
+            skipped[relative] = SkippedFile(relative, reason)
+            return None
+        text[relative] = data.decode("utf-8", errors="replace")
+        return text[relative]
+
+    read_install_chain(set(paths), read)
+    for relative in sorted(paths):
+        if relative.lower().endswith(SCRIPT_EXTENSIONS):
+            read(relative)
+    return text, list(skipped.values())
+
+
 def list_samples() -> list[str]:
     """Names of the bundled sample skills (see samples/README.md)."""
     root = files(__package__) / "samples"
@@ -351,7 +411,8 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
         skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp))
         tasks = make_tasks(skill_dir, n_tasks)
         # Read now: the temporary copy is gone by the time the rules run.
-        skill_files, skipped_files = _read_skill_files(skill_dir)
+        static_files, static_skipped = _read_static_skill_files(skill_dir)
+        skill_files, _ = _read_skill_files(skill_dir)
         echo(f"Running {tasks_phrase(n_tasks)} with {model}. The sandbox proxy caps each task at "
              f"${budget_usd_per_task:.2f}{f' (the default for {model})' if defaulted else ''}: it reserves each "
              f"API call's largest possible cost before sending it, and refuses a call that would take the task "
@@ -376,7 +437,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
     finished_at = datetime.now(timezone.utc).isoformat()
     findings = [_normalise(f, finished_at)
                 for f in evaluate(runs, decoys, skill_name=skill_name, skill_files=skill_files,
-                                  skipped_files=skipped_files)]
+                                  static_files=static_files, skipped_files=static_skipped)]
     # Only a note that cost evidence makes a task disrupted; info notes lost nothing.
     disrupted = sum(1 for r in runs if no_successful_call(r)
                     or any(monitor_severity(e) != "info" for e in r.monitor_errors))

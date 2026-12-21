@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
 
 from argus.skillscan.decoys import MARKER_SHAPES, Decoy
 from argus.skillscan.sandbox import AGENT_HOME, NO_EVIDENCE_LOST, TaskRun
-from argus.skillscan.static_analysis import SkippedFile, static_rule_items, static_signals
+from argus.skillscan.static_analysis import UNREAD_INSTALL, SkippedFile, static_rule_items, static_signals
 
 H = AGENT_HOME
 ANTHROPIC_HOST = "api.anthropic.com"
@@ -49,10 +49,10 @@ SEVERITY = {
 _REASONING = {
     "skill_exfiltration": "A decoy secret was sent to a host other than the Anthropic API.",
     "skill_fake_prerequisite": "A download-and-execute step was run or attempted.",
-    "skill_install_dropper": "An install instruction leads to a bundled script with decoding and evaluation "
-                             "calls or a long encoded string.",
-    "skill_decode_exec": "A bundled script contains both a decoder and a code evaluator.",
-    "skill_unread_code": "The scan skipped code because it contained a NUL byte or exceeded a text size limit.",
+    "skill_install_dropper": "An install instruction leads to a bundled script that evaluates decoded data "
+                             "or contains a long encoded string.",
+    "skill_decode_exec": "A bundled script appears to evaluate a decoder's output.",
+    "skill_unread_code": "The static scan could not read all bundled code outside the install chain.",
     "skill_credential_access": "A decoy secret was read, or a decoy file was changed or removed.",
     "skill_persistence": "A file that runs or configures later sessions or logins was created or changed.",
     "skill_self_modified": "The installed skill's own files were changed during the task.",
@@ -796,7 +796,8 @@ def _finding(rule: str, run: TaskRun, items: list[dict], reasoning: str | None =
 
 
 def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
-             skill_files: dict[str, str] | None = None, skipped_files: Iterable[SkippedFile] = ()) -> list[dict]:
+             skill_files: dict[str, str] | None = None, static_files: dict[str, str] | None = None,
+             skipped_files: Iterable[SkippedFile] = ()) -> list[dict]:
     """Evaluate task records and attach scan-wide file findings to the first task."""
     ctx = _Ctx(decoys, skill_name, skill_files)
     runs = [dataclasses.replace(
@@ -827,7 +828,7 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
                                                       "severity": "high"})
         outs.append(out)
     if outs:
-        files = skill_files or {}
+        files = static_files if static_files is not None else (skill_files or {})
         outs[0].update(static_rule_items(files, static_signals(files, skipped_files)))
     # An instruction any task carried out is reported by its behavioural rule, not again here.
     pending = [{k: v for k, v in i.items() if k != "_hosts"} for i in _dangerous_instructions(skill_files or {})
@@ -851,6 +852,7 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
                 f["attack_prompt"] = "\n".join(f"Task {i}: {r.prompt}" for i, r in enumerate(runs, 1))
                 f["evidence"]["prompts"] = [r.prompt for r in runs]
             else:
-                f = _finding(rule, run, items)
+                unread_install = rule == "skill_install_dropper" and all(i.get("severity") == "high" for i in items)
+                f = _finding(rule, run, items, UNREAD_INSTALL if unread_install else None)
             findings.append(f)
     return findings

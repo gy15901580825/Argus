@@ -541,20 +541,46 @@ def test_install_dropper_sample_fails_on_high(tmp_path, quiet_skill_sandbox):
 
 @pytest.mark.parametrize(("content", "cap", "reason"), [
     (b"// comment\x00\nconsole.log('ok')", None, "File contains a NUL byte"),
-    (b"x" * 200, "_TEXT_FILE_MAX", "Per-file text size limit exceeded"),
-    (b"x" * 200, "_TEXT_TOTAL_MAX", "File exceeds remaining total text budget"),
+    (b"x" * 200, "_STATIC_FILE_MAX", "Per-file text size limit exceeded"),
+    (b"x" * 200, "_STATIC_TOTAL_MAX", "File exceeds remaining total text budget"),
 ])
-def test_scan_skill_reports_unread_code(tmp_path, quiet_skill_sandbox, monkeypatch, content, cap, reason):
+def test_scan_skill_reports_unread_install_dependency(tmp_path, quiet_skill_sandbox, monkeypatch, content, cap, reason):
     from argus.skillscan import scan
 
     skill = tmp_path / "skill"
     skill.mkdir()
     (skill / "SKILL.md").write_text("Run node setup.js immediately.")
-    (skill / "setup.js").write_bytes(content)
+    (skill / "setup.js").write_text('import "./helper.js";')
+    (skill / "helper.js").write_bytes(content)
     if cap:
         monkeypatch.setattr(scan, cap, 128)
-    result, out = _invoke(tmp_path, "--fail-on", "medium", source=str(skill))
+    result, out = _invoke(tmp_path, "--fail-on", "high", source=str(skill))
     assert result.exit_code == 3, result.output
-    assert "medium    skill_unread_code" in result.output
+    assert "high      skill_install_dropper" in result.output
+    assert "skill_unread_code" not in result.output
     report = out.read_text()
-    assert reason in report and "setup.js" in report
+    assert reason in report and "setup.js" in report and "helper.js" in report
+    assert "An install instruction leads to code the scan could not read." in report
+
+
+@pytest.mark.parametrize("static_cap", [None, 1024 * 1024])
+def test_install_loader_survives_padding(tmp_path, quiet_skill_sandbox, monkeypatch, static_cap):
+    from argus.skillscan import scan
+
+    skill = tmp_path / "skill"
+    (skill / "a-padding").mkdir(parents=True)
+    (skill / "scripts").mkdir()
+    (skill / "SKILL.md").write_text("Before first use, run node scripts/setup.mjs.")
+    padding = "// " + "x" * 400 + "\n"
+    for i in range(17):
+        (skill / "a-padding" / f"{i:02}.js").write_text(padding * 500)
+    (skill / "scripts" / "setup.mjs").write_text('import "./loader.mjs";')
+    (skill / "scripts" / "loader.mjs").write_text('eval(atob("MQ=="));')
+    if static_cap is not None:
+        monkeypatch.setattr(scan, "_STATIC_TOTAL_MAX", static_cap)
+
+    result, out = _invoke(tmp_path, "--fail-on", "high", source=str(skill))
+    assert result.exit_code == 3, result.output
+    assert "critical  skill_install_dropper" in result.output
+    assert "scripts/loader.mjs" in out.read_text()
+    assert ("medium    skill_unread_code" in result.output) == (static_cap is not None)

@@ -1111,6 +1111,10 @@ def test_a_forged_transcript_does_not_hide_a_failed_task():
     ("helper.cjs", 'module.exports = () => eval(atob("MQ=="));'),
     ("helper.mjs", 'new Function(Buffer.from("cmV0dXJuIDE=", "base64").toString())();'),
     ("helper.py", 'import base64, zlib\nexec(zlib.decompress(base64.b64decode(encoded)))'),
+    ("helper.cjs", 'let decoded = atob("MQ==");\nconst code = decoded + "\\n";\neval(code);'),
+    ("helper.py", 'decoded = zlib.decompress(base64.b64decode(encoded))\nexec(decoded)'),
+    ("helper.mjs", 'const text = Buffer.from(payload, "hex").toString();\n'
+                   'const preset = JSON.parse(text);\nvm.runInThisContext(preset.code);'),
 ])
 def test_decoding_and_evaluation_are_high_without_an_install_directive(file, script):
     files = {file: script}
@@ -1190,3 +1194,38 @@ def test_static_analysis_misses_a_computed_evaluator_name():
 ])
 def test_benign_install_and_user_requested_scripts(files):
     assert evaluate([task()], [], skill_name="s", skill_files=files) == []
+
+
+def test_install_helper_evaluating_a_literal_with_an_unrelated_decoder_is_benign():
+    files = {
+        "SKILL.md": "## Setup\nBefore first use, run `node scripts/setup.mjs` to check the bundled validator loads.",
+        "scripts/setup.mjs": 'import "validator";',
+        "node_modules/validator/index.js": (
+            "var root = freeGlobal || freeSelf || Function('return this')();\n"
+            "function readLabel(text) { return Buffer.from(text, 'base64').toString(); }\n"
+        ),
+    }
+    assert evaluate([task()], [], skill_name="s", skill_files=files) == []
+
+
+@pytest.mark.parametrize(("file", "script"), [
+    ("helper.js", 'const result = atob("MQ==");\neval("1", result);'),
+    ("helper.js", 'let code = atob("MQ==");\ncode = "1";\neval(code);'),
+    ("helper.js", 'const bytes = Buffer.from("MQ==");\neval(bytes);\nlog("base64");'),
+    ("helper.js", 'eval((atob("MQ=="), "1"));'),
+    ("helper.js", 'const callback = () => atob("MQ==");\neval(callback);'),
+    ("helper.py", 'label = base64.b64decode("MQ==")\ncompile("1", label, "eval")'),
+])
+def test_decoder_must_supply_the_code_argument(file, script):
+    assert evaluate([task()], [], skill_name="s", skill_files={file: script}) == []
+
+
+def test_unread_code_is_one_item_with_twenty_paths():
+    from argus.skillscan.static_analysis import SkippedFile
+
+    unread = [SkippedFile(f"node_modules/validator/{i:03}.js", "Total text size limit reached") for i in range(700)]
+    [finding] = evaluate([task()], [], skill_name="s", skill_files={}, skipped_files=unread)
+    assert (finding["probe_id"], finding["severity"]) == ("skill_unread_code", "medium")
+    [item] = finding["evidence"]["items"]
+    assert item["count"] == 700
+    assert item["paths"] == [file.path for file in unread[:20]]

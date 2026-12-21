@@ -447,7 +447,7 @@ def _install(monkeypatch, *, findings, monitor_errors=(), fail_on_task=None):
         calls["sandbox"] = (skill_dir, skill_name, decoys, api_key)
         yield fake
 
-    def evaluate(runs, decoys, *, skill_name, skill_files, skipped_files):
+    def evaluate(runs, decoys, *, skill_name, skill_files, static_files, skipped_files):
         calls["evaluate"] = (runs, decoys, skill_name)
         calls["skill_files"] = skill_files
         return findings

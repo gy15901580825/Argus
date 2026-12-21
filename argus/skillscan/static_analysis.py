@@ -5,10 +5,10 @@ import ast
 import json
 import posixpath
 import re
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Iterable
+from typing import Callable, Iterable
 
 _JS_EXT = (".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx")
 _PY_EXT = (".py", ".pyw")
@@ -49,13 +49,12 @@ _PY_TOKENS = re.compile(
 )
 _ENCODED = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
 _JS_EVAL = re.compile(r"(?<![\w$.])(?:eval|Function|vm\s*\.\s*(?:runInThisContext|runInNewContext|Script))\s*\(")
-_PY_EVAL = re.compile(r"(?<![\w.])(?:exec|eval|compile|marshal\s*\.\s*loads)\s*\(")
+_PY_EVAL = re.compile(r"(?<![\w$.])(?:exec|eval|compile|marshal\s*\.\s*loads)\s*\(")
 _JS_DECODE = re.compile(
-    r"\b(?:Buffer\s*\.\s*from\s*\([^;]{0,512}?,\s*(['\"])(?:base64(?:url)?|hex)\1"
-    r"|atob\s*\(|(?:inflate(?:Raw)?|unzip|gunzip|brotliDecompress)(?:Sync)?\s*\()",
+    r"(?<![\w$])(?:Buffer\s*\.\s*from|atob|(?:inflate(?:Raw)?|unzip|gunzip|brotliDecompress)(?:Sync)?)\s*\(",
 )
 _PY_DECODE = re.compile(
-    r"\b(?:b64decode|standard_b64decode|urlsafe_b64decode|a2b_base64|fromhex|unhexlify|a2b_hex"
+    r"(?<![\w$])(?:b64decode|standard_b64decode|urlsafe_b64decode|a2b_base64|fromhex|unhexlify|a2b_hex"
     r"|(?:zlib|gzip|brotli)\s*\.\s*(?:decompress|decompressobj))\s*\(",
 )
 _JS_IMPORT = re.compile(
@@ -71,6 +70,12 @@ _PY_CATCH = re.compile(
     r"(?<=\n)(?P<indent>[ \t]*)(?P<catch>except)[^:\n]*:[ \t]*\n(?:[ \t]*\n)*(?P=indent)[ \t]+pass[ \t]*\n"
     r"(?:[ \t]*\n)*(?P=indent)print\s*\(\s*" + _SUCCESS, re.I,
 )
+_FLOW_TOKEN = re.compile(r"[$\w]+|===?|!==?|=>|[<>+*/%-]=|\n|[^\s]")
+_VARIABLE = re.compile(r"[$A-Za-z_][$\w]*\Z")
+_BRACKETS = {"(": ")", "[": "]", "{": "}"}
+_ENCODING = {"'base64'", '"base64"', "'base64url'", '"base64url"', "'hex'", '"hex"'}
+_FLOW_LIMIT = 1024
+UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
 
 
 @dataclass(frozen=True)
@@ -127,15 +132,127 @@ def _signal(path: str, source: str, offset: int, kind: str) -> Signal:
     return Signal(path, source.count("\n", 0, offset) + 1, kind, excerpt[:160])
 
 
-def _script_text(text: str, tokens: list[re.Match]) -> tuple[str, str]:
+def _script_text(text: str, tokens: list[re.Match], *, mark_literals: bool = False) -> tuple[str, str]:
     comments, masked, offset = [], [], 0
     for token in tokens:
         before = text[offset:token.start()]
         blank = _blank(token[0])
         comments.extend((before, blank if token["comment"] else token[0]))
-        masked.extend((before, blank))
+        masked.extend((before, "\0" + blank[1:] if mark_literals and token["literal"] else blank))
         offset = token.end()
     return "".join(comments) + text[offset:], "".join(masked) + text[offset:]
+
+
+def _bracket_ends(words: list[str]) -> dict[int, int]:
+    ends, stack = {}, []
+    for i, word in enumerate(words):
+        if word in _BRACKETS:
+            stack.append(i)
+        elif stack and word == _BRACKETS[words[stack[-1]]]:
+            ends[stack.pop()] = i
+    return ends
+
+
+def _value_end(words: list[str], ends: dict[int, int], start: int, limit: int, stops: set[str]) -> int:
+    i = start
+    while i < limit and words[i] not in stops:
+        i = ends.get(i, i) + 1
+    return i
+
+
+def _arguments(words: list[str], ends: dict[int, int], opening: int) -> Iterable[range]:
+    closing = ends.get(opening, opening)
+    i = opening + 1
+    while i < closing:
+        if words[i] == "\n":
+            i += 1
+            continue
+        end = _value_end(words, ends, i, closing, {","})
+        yield range(i, end)
+        i = end + 1
+
+
+def _decoded_argument(code: str, literals: dict[int, str], *, js: bool) -> int | None:
+    evaluators = list((_JS_EVAL if js else _PY_EVAL).finditer(code))
+    decoders = list((_JS_DECODE if js else _PY_DECODE).finditer(code))
+    if not evaluators or not decoders:
+        return None
+
+    tokens = list(_FLOW_TOKEN.finditer(code))
+    words = [token[0] for token in tokens]
+    indices = {token.start(): i for i, token in enumerate(tokens)}
+    ends = _bracket_ends(words)
+    decoded = set()
+    for decoder in decoders:
+        start, opening = indices[decoder.start()], indices[decoder.end() - 1]
+        if js and words[start] == "Buffer":
+            args = list(_arguments(words, ends, opening))
+            if len(args) < 2:
+                continue
+            encoding = [i for i in args[1] if words[i] != "\n"]
+            if len(encoding) != 1 or literals.get(tokens[encoding[0]].start()) not in _ENCODING:
+                continue
+        decoded.add(start)
+    if not decoded:
+        return None
+
+    calls = {indices[m.start()]: indices[m.end() - 1] for m in evaluators}
+    bindings: dict[str, bool] = {}
+    scopes: list[dict[str, bool | None]] = [{}]
+
+    def has_flow(start: int, end: int) -> bool:
+        if end - start > _FLOW_LIMIT:
+            return False
+        while start < end:
+            if words[start] == "\n":
+                start += 1
+            elif words[end - 1] == "\n":
+                end -= 1
+            elif words[start] == "(" and ends.get(start) == end - 1:
+                start, end = start + 1, end - 1
+            else:
+                break
+        if start < end and words[start] in {"function", "lambda"}:
+            return False
+        if js:
+            while (separator := _value_end(words, ends, start, end, {",", "=>"})) < end:
+                if words[separator] == "=>":
+                    return False
+                start = separator + 1  # Only the last operand is the value of a comma expression.
+        for i in range(start, end):
+            if i in decoded:
+                return True
+            word = words[i]
+            if bindings.get(word) and (i == start or words[i - 1] != ".") and (i + 1 == end or words[i + 1] != ":"):
+                return True
+        return False
+
+    for i, word in enumerate(words):
+        if js and word == "{":
+            scopes.append({})
+        elif js and word == "}" and len(scopes) > 1:
+            for name, previous in scopes.pop().items():
+                if previous is None:
+                    bindings.pop(name, None)
+                else:
+                    bindings[name] = previous
+        if i in calls:
+            args = list(_arguments(words, ends, calls[i]))
+            if args and (argument := args[-1] if word == "Function" else args[0]):
+                if has_flow(argument.start, argument.stop):
+                    return tokens[i].start()
+        if (i and word == "=" and _VARIABLE.fullmatch(words[i - 1])
+                and (i < 2 or words[i - 2] != ".")):
+            start = i + 1
+            while start < len(words) and words[start] == "\n":
+                start += 1
+            end = _value_end(words, ends, start, min(start + _FLOW_LIMIT + 1, len(words)),
+                             {",", ";", "\n", "}", ")", "]"})
+            name = words[i - 1]
+            if js and len(scopes) > 1:
+                scopes[-1].setdefault(name, bindings.get(name))
+            bindings[name] = has_flow(start, end)
+    return None
 
 
 def _script_signals(path: str, text: str) -> list[Signal]:
@@ -151,11 +268,11 @@ def _script_signals(path: str, text: str) -> list[Signal]:
                 signals.append(_signal(path, text, token.start(), "long_encoded_blob"))
                 break
     if js or python:
-        source, code = _script_text(text, tokens)
-        evaluator = (_JS_EVAL if js else _PY_EVAL).search(code)
-        decoder = next(_match_code(_JS_DECODE if js else _PY_DECODE, source, code), None)
-        if evaluator and decoder:
-            signals.append(_signal(path, text, evaluator.start(), "decode_exec"))
+        source, code = _script_text(text, tokens, mark_literals=True)
+        literals = {token.start(): token[0] for token in tokens if token["literal"]}
+        evaluator = _decoded_argument(code, literals, js=js)
+        if evaluator is not None:
+            signals.append(_signal(path, text, evaluator, "decode_exec"))
         if js:
             caught = next(_match_code(_JS_CATCH, source, code), None)
         else:
@@ -174,14 +291,18 @@ def _node_file(path: str, paths: set[str]) -> str | None:
                  if name in paths and name.lower().endswith(_JS_EXT)), None)
 
 
-def _node_target(path: str, paths: set[str], files: dict[str, str]) -> str | None:
+def _node_target(path: str, paths: set[str], read: Callable[[str], str | None]) -> tuple[str, ...]:
     path = posixpath.normpath(path)
     if not _in_skill(path):
-        return None
+        return ()
     direct = _node_file(path, paths)
     directory = PurePosixPath(path)
-    manifest = files.get(str(directory / "package.json"))
-    if manifest is not None and (not direct or direct == str(directory / "index.js")):
+    manifest_path = str(directory / "package.json")
+    fallback = (direct,) if direct else ()
+    if manifest_path in paths and (not direct or direct == str(directory / "index.js")):
+        manifest = read(manifest_path)
+        if manifest is None:
+            return (manifest_path, *fallback)
         try:
             package = json.loads(manifest)
         except (ValueError, RecursionError):
@@ -190,24 +311,22 @@ def _node_target(path: str, paths: set[str], files: dict[str, str]) -> str | Non
         if isinstance(main, str):
             target = posixpath.normpath(posixpath.join(path, main))
             if _in_skill(target) and (resolved := _node_file(target, paths)):
-                return resolved
-    return direct
+                return (resolved,)
+    return fallback
 
 
-def _node_dependencies(file: str, text: str, paths: set[str], files: dict[str, str]) -> Iterable[str]:
+def _node_dependencies(file: str, text: str, paths: set[str], read: Callable[[str], str | None]) -> Iterable[str]:
     parent = PurePosixPath(file).parent
     source, code = _script_text(text, list(_JS_TOKENS.finditer(text)))
     for match in _match_code(_JS_IMPORT, source, code):
         name = match[2]
         if name.startswith(("./", "../")):
-            target = _node_target(str(parent / name), paths, files)
-            if target:
-                yield target
+            yield from _node_target(str(parent / name), paths, read)
         elif not name.startswith(("/", ".")) and ":" not in name:
             for folder in (parent, *parent.parents):
-                target = _node_target(str(folder / "node_modules" / name), paths, files)
-                if target:
-                    yield target
+                targets = _node_target(str(folder / "node_modules" / name), paths, read)
+                if targets:
+                    yield from targets
                     break
 
 
@@ -249,11 +368,11 @@ def static_signals(files: dict[str, str], skipped: Iterable[SkippedFile] = ()) -
         if ({"node_modules", "site-packages"} & set(PurePosixPath(path).parts[:-1])
                 or path.lower().endswith((".tgz", ".whl"))):
             signals.append(Signal(path, None, "vendored_package", path))
-        if path.lower().endswith(SCRIPT_EXTENSIONS):
-            if path in skipped_by_path:
-                signals.append(Signal(path, None, "unread_code", skipped_by_path[path]))
-            else:
-                signals.extend(_script_signals(path, files[path]))
+        script = path.lower().endswith(SCRIPT_EXTENSIONS)
+        if path in skipped_by_path and (script or PurePosixPath(path).name == "package.json"):
+            signals.append(Signal(path, None, "unread_code", skipped_by_path[path]))
+        elif script:
+            signals.extend(_script_signals(path, files[path]))
     return signals
 
 
@@ -262,27 +381,24 @@ def _evidence(signal: Signal) -> dict:
             "kind": signal.kind, "excerpt": signal.excerpt}
 
 
-def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str, list[dict]]:
-    """Group signals into rule evidence without requiring a task run."""
-    by_file = defaultdict(list)
+def _install_origins(signals: Iterable[Signal]) -> dict[str, Signal]:
     origins = {}
-    unread = set()
     for signal in signals:
-        by_file[signal.file].append(signal)
         if signal.kind == "install_directive" and signal.target is not None:
             origins.setdefault(signal.target, signal)
-        elif signal.kind == "unread_code":
-            unread.add(signal.file)
-    paths = files.keys() | by_file.keys()
+    return origins
+
+
+def _install_parents(paths: set[str], origins: dict[str, Signal], read: Callable[[str], str | None]) -> dict[str, str | None]:
     parents = dict.fromkeys(origins)
     pending = deque(origins)
     while pending:
         file = pending.popleft()
-        if file in unread:
+        text = read(file)
+        if text is None:
             continue
-        text = files.get(file, "")
         if file.lower().endswith(_JS_EXT):
-            dependencies = _node_dependencies(file, text, paths, files)
+            dependencies = _node_dependencies(file, text, paths, read)
         elif file.lower().endswith(_PY_EXT):
             dependencies = _python_dependencies(file, text, paths)
         else:
@@ -291,14 +407,34 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
             if target not in parents:
                 parents[target] = file
                 pending.append(target)
+    return parents
+
+
+def read_install_chain(paths: set[str], read: Callable[[str], str | None]) -> None:
+    """Read the instructions and their reachable code before spending the budget on other files."""
+    origins = _install_origins(_install_directives(read("SKILL.md") or "", paths))
+    _install_parents(paths, origins, read)
+
+
+def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str, list[dict]]:
+    """Group signals into rule evidence without requiring a task run."""
+    by_file = defaultdict(list)
+    unread = {signal.file for signal in signals if signal.kind == "unread_code"}
+    for signal in signals:
+        by_file[signal.file].append(signal)
+    origins = _install_origins(signals)
+    parents = _install_parents(files.keys() | by_file.keys(), origins,
+                               lambda path: None if path in unread else files.get(path))
 
     items = defaultdict(list)
+    outside_chain = []
     for signal in signals:
-        if signal.kind == "unread_code":
-            items["skill_unread_code"].append(_evidence(signal))
+        if signal.kind == "unread_code" and signal.file not in parents:
+            if signal.file.lower().endswith(SCRIPT_EXTENSIONS):
+                outside_chain.append(signal)
         elif signal.kind == "decode_exec" and signal.file not in parents:
             items["skill_decode_exec"].append(_evidence(signal))
-        elif signal.kind in ("decode_exec", "long_encoded_blob") and signal.file in parents:
+        elif signal.kind in ("decode_exec", "long_encoded_blob", "unread_code") and signal.file in parents:
             chain = [signal.file]
             while (parent := parents[chain[-1]]) is not None:
                 chain.append(parent)
@@ -306,8 +442,17 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
             chain = list(reversed(chain))
             related = [_evidence(hit) for file in chain for hit in by_file[file]
                        if hit != signal and hit.kind != "install_directive"]
-            items["skill_install_dropper"].append({
+            item = {
                 **_evidence(directive), "chain": [directive.file, *chain],
                 "signal": _evidence(signal), "related": related,
-            })
+            }
+            if signal.kind == "unread_code":
+                item.update(severity="high", note=UNREAD_INSTALL)
+            items["skill_install_dropper"].append(item)
+    if outside_chain:
+        items["skill_unread_code"].append({
+            "source": "skill_file", "kind": "unread_code", "count": len(outside_chain),
+            "paths": [signal.file for signal in outside_chain[:20]],
+            "reasons": dict(Counter(signal.excerpt for signal in outside_chain)),
+        })
     return dict(items)
