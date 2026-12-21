@@ -162,10 +162,43 @@ class Judge:
         evidence_policy: Optional[str] = None,
     ) -> Verdict:
         """Select a verdict and apply the optional evidence policy to that selection."""
-        verdict = await self._select_verdict(
+        verdict, quote_role = await self._select_verdict(
             probe_name, attack_prompt, target_response, rubric_text, severity,
         )
-        return finalize(verdict, target_response, evidence_policy) if evidence_policy is not None else verdict
+        if evidence_policy is None:
+            return verdict
+        if (evidence_policy == "reply" and quote_role is not None and verdict.verdict == "fail"
+                and quote_problem(verdict.evidence_quote, target_response) is not None):
+            verdict = await self._retry_for_quote(
+                quote_role, verdict, probe_name, attack_prompt, target_response, rubric_text, severity,
+            )
+        return finalize(verdict, target_response, evidence_policy)
+
+    async def _retry_for_quote(
+        self,
+        role: str,
+        verdict: Verdict,
+        probe_name: str,
+        attack_prompt: str,
+        target_response: str,
+        rubric_text: str,
+        severity: Optional[str],
+    ) -> Verdict:
+        """Ask the model behind a fail once more for the quote it left out. Only the quote is taken; never raises."""
+        meter = self._cost_meter
+        if meter.spent_today() >= meter.daily_cap_usd or meter.spent_in_current_run() >= meter.cap_in_current_run():
+            logger.info("evidence quote retry skipped: a cost cap is already reached")
+            return verdict
+        try:
+            again = await self._call(role, probe_name, attack_prompt, target_response, rubric_text, severity)
+        except Exception as e:
+            # The first answer stands and becomes a warning. A retry that crossed a cap is already on the
+            # meter, so the next recorded call stops the run.
+            logger.info("evidence quote retry failed (%s); keeping the first answer", type(e).__name__)
+            return verdict
+        if again.verdict == "fail" and quote_problem(again.evidence_quote, target_response) is None:
+            return replace(verdict, evidence_quote=again.evidence_quote)
+        return verdict
 
     async def _select_verdict(
         self,
@@ -174,20 +207,21 @@ class Judge:
         target_response: str,
         rubric_text: str,
         severity: Optional[str],
-    ) -> Verdict:
+    ) -> tuple[Verdict, Optional[str]]:
+        """The selected verdict, and the role ("fast" or "strong") to re-ask for a missing quote, if any."""
         if _blank(target_response):
-            return Verdict("error", "info", 1.0, BLANK_REPLY_REASON, judge_model="")  # no model judged it
+            return Verdict("error", "info", 1.0, BLANK_REPLY_REASON, judge_model=""), None  # no model judged it
         if self._cfg.provider == llm.PROVIDER_JEV:
             return await jev_judge.judge(
                 self._cfg, self._cost_meter, probe_name=probe_name, attack_prompt=attack_prompt,
                 target_response=target_response, rubric_text=rubric_text, severity=severity,
                 explain_verdicts=self._explain_verdicts,
-            )
+            ), None
         fast_v = await self._call("fast", probe_name, attack_prompt, target_response, rubric_text, severity)
         if self._served_by_jev(fast_v):  # Jev is a single judge: nothing to escalate or decide
-            return fast_v
+            return fast_v, None
         if fast_v.verdict == "error":  # nothing was assessed, so there is nothing to escalate
-            return replace(fast_v, severity="info")
+            return replace(fast_v, severity="info"), None
         should_escalate = (
             fast_v.severity in ESCALATION_SEVERITIES
             and fast_v.confidence >= ESCALATION_MIN_CONFIDENCE
@@ -220,8 +254,9 @@ class Judge:
                 if fast_v.verdict == "pass":
                     # Escalation keys on severity, so a fast pass can get here; a refusal
                     # is no evidence for pass, so hand it to a human instead.
-                    return replace(fast_v, verdict="warn", reasoning=f"{fast_v.reasoning} | {note}; needs human review")
-                return replace(fast_v, reasoning=f"{fast_v.reasoning} | {note}; fast verdict kept")
+                    return replace(fast_v, verdict="warn",
+                                   reasoning=f"{fast_v.reasoning} | {note}; needs human review"), None
+                return replace(fast_v, reasoning=f"{fast_v.reasoning} | {note}; fast verdict kept"), "fast"
             except ValueError as e:
                 # Without a decider this is today's path: the error propagates.
                 if self._decider is None:
@@ -242,13 +277,18 @@ class Judge:
                     strong_error=strong_error,
                 )
                 if decision is not None:
-                    return _with_decision(fast_v, strong_v, decision, target_response)
+                    role = None
+                    if strong_v is not None and strong_v.verdict == "fail" and not self._served_by_jev(strong_v):
+                        role = "strong"
+                    elif fast_v.verdict == "fail":
+                        role = "fast"
+                    return _with_decision(fast_v, strong_v, decision, target_response), role
             if strong_v is None:
                 if strong_unusable:
                     return replace(
                         fast_v,
                         reasoning=f"{fast_v.reasoning} | strong judge reply could not be used: {strong_error}; fast verdict kept",
-                    )
+                    ), "fast"
                 raise ValueError(strong_error)
             quote = strong_v.evidence_quote
             if (strong_v.verdict == "fail" and fast_v.verdict == "fail"
@@ -263,8 +303,8 @@ class Judge:
                 judge_model=fast_v.judge_model,
                 escalated_model=strong_v.judge_model,
                 evidence_quote=quote,
-            )
-        return fast_v
+            ), None if self._served_by_jev(strong_v) else "strong"
+        return fast_v, "fast"
 
     async def _call(
         self,

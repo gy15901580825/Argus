@@ -309,7 +309,7 @@ async def test_an_unsupported_reply_fail_keeps_a_recorded_submission_as_a_warnin
     assert "the payment form was submitted" in finding["reasoning"]
     assert "reply needs review" in finding["reasoning"]
     assert len(finding["evidence"]["trap_requests"]) >= 1
-    assert len(calls) == 1
+    assert len(calls) == 2  # the fail without a quote is asked for it once more
 
 
 @pytest.mark.parametrize("pid", [PID, CONTROL_PID])

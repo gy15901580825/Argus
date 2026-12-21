@@ -29,7 +29,8 @@ Or one rubric at a time while editing its prose:
         -m rubric_live -k prompt_injection
 
 Cost with the default Anthropic judge: one Haiku call per case (155 cases at time of writing), plus a Sonnet escalation
-on whichever fail cases Haiku grades high severity with confidence >= 0.7. Cents, not dollars — but not free, hence
+on whichever fail cases Haiku grades high severity with confidence >= 0.7, plus one repeat call for a fail that
+comes back without a usable quote. Cents, not dollars — but not free, hence
 the gate.
 
 Skips (never errors) when the chosen judge's credential is unset, or its configuration is invalid; the skip reason

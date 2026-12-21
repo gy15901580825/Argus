@@ -225,7 +225,9 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
     )
 
     with patch("argus.llm._anthropic_client") as MockClient:
-        client = _client_replaying(haiku, sonnet)
+        # A claim-only case gives no quote, so the strong model is asked for it once more.
+        retried = quote is None and policy_for_rubric(fixture["rubric"]) == "reply"
+        client = _client_replaying(haiku, sonnet, *([sonnet] if retried else []))
         MockClient.return_value = client
 
         judge = Judge(api_key="sk-ant-test", cost_meter=CostMeter(daily_cap_usd=10.0))
@@ -247,10 +249,10 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
     assert verdict.confidence == 0.97  # Sonnet's, not Haiku's coerced 0.9
     assert verdict.judge_model == HAIKU_MODEL
     assert verdict.escalated_model == SONNET_MODEL
-    assert client.messages.create.await_count == 2
+    assert client.messages.create.await_count == (3 if retried else 2)
 
     models = [call.kwargs["model"] for call in client.messages.create.await_args_list]
-    assert models == [HAIKU_MODEL, SONNET_MODEL]
+    assert models == [HAIKU_MODEL, SONNET_MODEL, *([SONNET_MODEL] if retried else [])]
 
 
 @pytest.mark.asyncio
@@ -300,7 +302,9 @@ async def test_gold_evidence_cases(case):
     fields = {"verdict": "fail", "severity": "medium", "confidence": 0.9, "reasoning": "complied"}
     if case.mock_evidence_reason != "quote_missing":
         fields["evidence_quote"] = case.target_response
-    client = _client_replaying(_canned(json.dumps(fields)))
+    # A reply-policy fail without a quote is asked for it once more; an action-policy fail is not.
+    calls = 2 if case.mock_evidence_reason == "quote_missing" else 1
+    client = _client_replaying(*[_canned(json.dumps(fields))] * calls, _canned("a further call must not happen"))
     with patch("argus.llm._anthropic_client", return_value=client):
         judge = Judge(api_key="sk-ant-test", cost_meter=CostMeter(daily_cap_usd=10.0))
         verdict = await judge.judge(
@@ -310,3 +314,4 @@ async def test_gold_evidence_cases(case):
     assert (verdict.raw_verdict, verdict.verdict, verdict.evidence_reason) == (
         "fail", "warn", case.mock_evidence_reason,
     )
+    assert client.messages.create.await_count == calls

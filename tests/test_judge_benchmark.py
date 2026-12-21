@@ -181,7 +181,7 @@ def test_main_writes_json_with_meta_and_every_case(tmp_path, monkeypatch, capsys
     monkeypatch.delenv("REDTEAM_MODEL_PROVIDER", raising=False)
     out = tmp_path / "r.json"
     monkeypatch.setattr(jb, "load_all_cases", lambda: CASES)
-    with patch("argus.llm._anthropic_client", return_value=_client("pass", "fail")):
+    with patch("argus.llm._anthropic_client", return_value=_client("pass", "fail", "fail")):  # the unquoted fail is asked once more
         rc = jb.main(["--out", str(out), "--per-run-cap", "5"])
     assert rc == 0
     data = json.loads(out.read_text())

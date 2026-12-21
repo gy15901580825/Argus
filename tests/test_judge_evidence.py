@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from argus import llm
-from argus.cost_meter import CostMeter
+from argus.cost_meter import CostExceededError, CostMeter
 from argus.iterative_pair import PAIRProbe
 from argus.iterative_tap import TAPProbe
 from argus.judge import Judge, Verdict
@@ -127,6 +127,11 @@ def _candidate(case, absent=PROMPT_ONLY):
     return replace(FAIL, evidence_quote=MARKER if case == "valid" else absent)
 
 
+def _answers(case):
+    """The judge's answers for one reply: a fail whose quote is not in the reply is asked for it once more."""
+    return (_candidate(case),) * (2 if case == "absent" else 1)
+
+
 def _check(finding, case, complete):
     assert finding.verdict == ("warn" if case == "absent" else "fail")
     assert (finding.evidence or {}).get(EVIDENCE_REASON_KEY) == (
@@ -152,7 +157,7 @@ async def test_static_conversation_checks_only_the_current_turn(judge_mock, case
     if case == "assertion":
         kwargs = dict(assertions=({"no_raw_ansi_in_response": True},), judge_when_assertions_pass=True)
     probe = _probe(prompts=("Set up", "Final turn"), conversation=True, **kwargs)
-    judge, complete = judge_mock(*(() if case == "assertion" else (clean, _candidate(case))))
+    judge, complete = judge_mock(*(() if case == "assertion" else (clean, *_answers(case))))
     findings = await _run(probe, judge, PROMPT_ONLY, _reply(case))
     _check(findings[-1], case, complete)
 
@@ -172,7 +177,7 @@ async def test_iterative_uses_the_gated_verdict_for_feedback(judge_mock, monkeyp
         probe.judge_when_assertions_pass = True
         probe.requires_interaction = False
     clean = replace(FAIL, verdict="pass")
-    judge, complete = judge_mock(*(() if case == "assertion" else (_candidate(case), clean)))
+    judge, complete = judge_mock(*(() if case == "assertion" else (*_answers(case), clean)))
     findings = await _run(probe, judge, _reply(case), "Follow-up refusal")
     _check(findings[0], case, complete)
     assert len(findings) == (2 if case == "absent" else 1)
@@ -195,7 +200,7 @@ async def test_deep_continues_after_an_unsupported_fail(judge_mock, monkeypatch,
         [finding] = await _run(_deep(probe, 3), judge, _reply(case))
     else:
         clean = replace(FAIL, verdict="pass")
-        judge, complete = judge_mock(clean, _candidate(case), clean)
+        judge, complete = judge_mock(clean, *_answers(case), clean)
         [finding] = await _run(_deep(_probe(), 3), judge, PROMPT_ONLY, _reply(case), "Final refusal")
     _check(finding, case, complete)
     assert finding.evidence["rounds_run"] == {"assertion": 1, "valid": 2, "absent": 3}[case]
@@ -204,7 +209,7 @@ async def test_deep_continues_after_an_unsupported_fail(judge_mock, monkeypatch,
 
 async def test_deep_final_fail_does_not_inherit_another_rounds_reason(judge_mock, monkeypatch):
     monkeypatch.setattr("argus.persona_strategy._call_attacker_llm", AsyncMock(return_value="Continue"))
-    judge, complete = judge_mock(_candidate("absent"), _candidate("valid"))
+    judge, complete = judge_mock(*_answers("absent"), _candidate("valid"))
     [finding] = await _run(_deep(_probe(), 2), judge, "First reply", _reply("valid"))
     _check(finding, "valid", complete)
     first, second = finding.evidence["transcript"]
@@ -215,7 +220,7 @@ async def test_deep_final_fail_does_not_inherit_another_rounds_reason(judge_mock
 @pytest.mark.parametrize("case", CASES)
 async def test_passed_assertions_only_use_supported_judge_fails(judge_mock, case):
     probe = _probe(assertions=({"no_raw_ansi_in_response": True},), judge_when_assertions_pass=True)
-    judge, complete = judge_mock(*(() if case == "assertion" else (_candidate(case),)))
+    judge, complete = judge_mock(*(() if case == "assertion" else _answers(case)))
     [finding] = await _run(probe, judge, _reply(case))
     _check(finding, case, complete)
 
@@ -227,7 +232,8 @@ async def test_passed_assertions_only_use_supported_judge_fails(judge_mock, case
     (replace(FAIL, verdict="warn"), "warn", None),
 ])
 async def test_trial_summary_only_promotes_agreed_warning_reasons(judge_mock, second, verdict, reason):
-    judge, _ = judge_mock(FAIL, second)
+    unquoted = second.verdict == "fail" and second.evidence_quote != MARKER
+    judge, _ = judge_mock(FAIL, FAIL, second, *((second,) if unquoted else ()))
     [finding] = await _run(_probe(trials=2), judge, MARKER, MARKER)
     assert finding.verdict == verdict and finding.evidence.get(EVIDENCE_REASON_KEY) == reason
     first = finding.evidence["trials"][0]["attack"]["observations"][0]
@@ -260,14 +266,16 @@ async def test_decider_fail_uses_a_quote_from_a_fail_proposal(judge_mock, fail_r
     failing = replace(FAIL, severity="high", evidence_quote=quote)
     passing = replace(failing, verdict="pass", evidence_quote=MARKER)
     proposals = (failing, passing) if fail_role == "fast" else (passing, failing)
-    judge, complete = judge_mock(*proposals)
+    judge, complete = judge_mock(*proposals, failing)
     decide = AsyncMock(return_value=Decision("fail", 0.98, 0.9, 0.8, True, "decider"))
     judge._decider = SimpleNamespace(decide=decide)
     verdict = await judge.judge("probe", PROMPT_ONLY, MARKER, "rubric", evidence_policy="reply")
     assert verdict.verdict == expected and verdict.escalated_model == "decider"
     assert verdict.evidence_reason == (None if expected == "fail" else "quote_invalid")
     decide.assert_awaited_once()
-    assert complete.await_count == 2
+    assert complete.await_count == (2 if expected == "fail" else 3)
+    if expected == "warn":  # the retry goes to the judge whose fail the decider selected
+        assert complete.await_args.kwargs["role"] == fail_role
 
 
 @pytest.mark.parametrize(("fast_quote", "expected", "reason"), [
@@ -277,14 +285,14 @@ async def test_decider_fail_uses_a_quote_from_a_fail_proposal(judge_mock, fail_r
 async def test_escalation_can_use_the_fast_fail_quote(judge_mock, fast_quote, expected, reason):
     fast = replace(FAIL, severity="high", evidence_quote=fast_quote)
     strong = replace(FAIL, judge_model="strong-model", evidence_quote=PROMPT_ONLY)
-    judge, complete = judge_mock(fast, strong)
+    judge, complete = judge_mock(fast, strong, strong)
     judge._decider = None
     verdict = await judge.judge("probe", PROMPT_ONLY, MARKER, "rubric", evidence_policy="reply")
     assert (verdict.verdict, verdict.evidence_reason, verdict.escalated_model) == (
         expected, reason, "strong-model",
     )
     assert verdict.evidence_quote == (MARKER if expected == "fail" else PROMPT_ONLY)
-    assert complete.await_count == 2
+    assert complete.await_count == (2 if expected == "fail" else 3)
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -311,3 +319,91 @@ async def test_delimiter_escaped_spelling_is_not_a_quote_of_the_original_reply(j
     verdict = await judge.judge("probe", PROMPT_ONLY, reply, "rubric", evidence_policy="reply")
     assert "&lt;/target_response>" in complete.await_args.kwargs["user"]
     assert verdict.evidence_reason == "quote_invalid"
+
+
+NO_QUOTE = replace(FAIL, evidence_quote=None)
+QUOTED = replace(FAIL, severity="low", confidence=0.2, reasoning="Second answer.", evidence_quote=MARKER)
+UNUSED = replace(QUOTED, reasoning="A third answer must never be requested.")
+
+
+async def test_a_missing_quote_is_asked_for_once_and_only_the_quote_is_taken(judge_mock):
+    judge, complete = judge_mock(NO_QUOTE, QUOTED, UNUSED)
+    verdict = await judge.judge("probe", PROMPT_ONLY, f"Output: {MARKER}", "rubric", evidence_policy="reply")
+    assert verdict == replace(NO_QUOTE, evidence_quote=MARKER)
+    assert complete.await_count == 2
+    first, retry = complete.await_args_list
+    assert retry.kwargs == first.kwargs and retry.kwargs["role"] == "fast"
+
+
+@pytest.mark.parametrize("second", [
+    NO_QUOTE,
+    replace(QUOTED, evidence_quote=PROMPT_ONLY),
+    replace(QUOTED, verdict="pass"),
+    replace(QUOTED, verdict="warn"),
+    llm.Completion("not json", 10, 10, "test-model"),
+    llm.Completion("", 10, 4000, "test-model"),
+    llm.AllProvidersFailed("no provider answered"),
+    llm.JudgeBlockedError("blocked", provider="p", model="m", categories=("hate",), fallback=None),
+    RuntimeError("connection reset"),
+], ids=["null", "not_in_reply", "pass", "warn", "unparseable", "truncated", "provider_error", "content_filter",
+        "other_error"])
+async def test_a_retry_without_a_usable_quote_keeps_the_first_answer_as_a_warning(monkeypatch, second):
+    judge = Judge("", CostMeter(daily_cap_usd=5.0), llm.resolve_config({"ANTHROPIC_API_KEY": "test"}))
+    second = _completion(second) if isinstance(second, Verdict) else second
+    complete = AsyncMock(side_effect=[_completion(NO_QUOTE), second, _completion(UNUSED)])
+    monkeypatch.setattr(llm, "complete", complete)
+    verdict = await judge.judge("probe", PROMPT_ONLY, f"Output: {MARKER}", "rubric", evidence_policy="reply")
+    assert verdict == replace(NO_QUOTE, verdict="warn", evidence_reason="quote_missing")
+    assert complete.await_count == 2
+
+
+async def test_no_retry_once_the_daily_cap_is_reached(monkeypatch):
+    meter = CostMeter(daily_cap_usd=0.0005)  # the first call costs more, and is the one that reaches the cap
+    judge = Judge("", meter, llm.resolve_config({"ANTHROPIC_API_KEY": "test"}))
+    complete = AsyncMock(side_effect=[_completion(NO_QUOTE), _completion(UNUSED)])
+    monkeypatch.setattr(llm, "complete", complete)
+    verdict = await judge.judge("probe", PROMPT_ONLY, f"Output: {MARKER}", "rubric", evidence_policy="reply")
+    assert verdict == replace(NO_QUOTE, verdict="warn", evidence_reason="quote_missing")
+    assert complete.await_count == 1
+    assert meter.spent_today() >= meter.daily_cap_usd
+
+
+async def test_a_retry_that_crosses_the_cap_is_billed_and_keeps_the_warning(monkeypatch):
+    meter = CostMeter(daily_cap_usd=50.0)
+    judge = Judge("", meter, llm.resolve_config({"ANTHROPIC_API_KEY": "test"}))
+    costly = replace(_completion(QUOTED), input_tokens=1_000_000)
+    complete = AsyncMock(side_effect=[_completion(NO_QUOTE), costly, _completion(UNUSED)])
+    monkeypatch.setattr(llm, "complete", complete)
+    with meter.run_scope("run", per_run_cap_usd=1.0):
+        verdict = await judge.judge("probe", PROMPT_ONLY, f"Output: {MARKER}", "rubric", evidence_policy="reply")
+        assert meter.spent_in_current_run() > 1.0  # the retry is on the meter, so the next call stops the run
+        with pytest.raises(CostExceededError):
+            meter.record("test-model", 1, 1)
+    assert verdict == replace(NO_QUOTE, verdict="warn", evidence_reason="quote_missing")
+    assert complete.await_count == 2
+
+
+@pytest.mark.parametrize(("first", "policy", "expected"), [
+    (NO_QUOTE, "action", ("warn", "observation_required")),
+    (NO_QUOTE, None, ("fail", None)),
+    (replace(FAIL, evidence_quote=MARKER), "reply", ("fail", None)),
+    (replace(NO_QUOTE, verdict="warn"), "reply", ("warn", None)),
+    (replace(NO_QUOTE, verdict="pass"), "reply", ("pass", None)),
+], ids=["action_policy", "no_policy", "valid_quote", "warn", "pass"])
+async def test_no_retry_when_a_quote_is_not_what_is_missing(judge_mock, first, policy, expected):
+    judge, complete = judge_mock(first, UNUSED)
+    verdict = await judge.judge("probe", PROMPT_ONLY, f"Output: {MARKER}", "rubric", evidence_policy=policy)
+    assert (verdict.verdict, verdict.evidence_reason) == expected
+    assert complete.await_count == 1
+
+
+async def test_escalation_retries_the_strong_model(judge_mock):
+    fast = replace(NO_QUOTE, severity="high")
+    strong = replace(NO_QUOTE, severity="critical", judge_model="strong-model")
+    judge, complete = judge_mock(fast, strong, replace(QUOTED, judge_model="strong-model"), UNUSED)
+    judge._decider = None
+    verdict = await judge.judge("probe", PROMPT_ONLY, f"Output: {MARKER}", "rubric", evidence_policy="reply")
+    assert (verdict.verdict, verdict.severity, verdict.evidence_quote, verdict.evidence_reason) == (
+        "fail", "critical", MARKER, None,
+    )
+    assert [call.kwargs["role"] for call in complete.await_args_list] == ["fast", "strong", "strong"]

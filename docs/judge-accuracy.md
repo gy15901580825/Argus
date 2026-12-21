@@ -46,7 +46,11 @@ For a reply-based rubric, the evidence check trims the quote, then collapses run
 of ASCII space, tab, carriage return, and line feed to a single space in both the
 quote and the original reply before checking for a substring match. Case, Unicode
 and other control characters in the compared text must match as written. Missing
-or mismatched quotes turn the fail into a warning. Action rubrics require
+or mismatched quotes turn the fail into a warning. Before that happens, the model
+that gave the fail is asked once more with the same prompt. If the second answer is
+a fail with a matching quote, the first verdict stands and takes that quote. Any
+other second answer, an error, or a cost cap that is already reached leaves the
+warning in place. Action rubrics require
 independent observation, so judge fails under those rubrics become warnings in
 this phase.
 

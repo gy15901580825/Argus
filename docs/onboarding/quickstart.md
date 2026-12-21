@@ -96,7 +96,7 @@ The CLI runs the scan on this machine and writes the report. For server mode, om
 
 Add `--per-run-cap 0.50` to limit what Argus spends on judge and attacker calls. A run whose typical estimate is above the cap does not start, in both modes; with `--local` the run also stops when spend reaches the cap. Either way the command exits 4.
 
-The pre-run admission estimate uses expected judge output and escalation rates. Deep-mode CLI lines show typical and worst-case spend; the latter assumes maximum output and every escalation. When typical spend is over the cap, the error names both numbers. See [cost caps and calibration](../cli.md#cost-controls).
+The pre-run admission estimate uses expected judge output and escalation rates. Deep-mode CLI lines show typical and worst-case spend; the latter assumes maximum output, every escalation and one evidence-quote retry per judged reply. When typical spend is over the cap, the error names both numbers. See [cost caps and calibration](../cli.md#cost-controls).
 
 ## 6. Read the report
 
