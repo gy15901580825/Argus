@@ -29,7 +29,6 @@ _COMMAND = re.compile(
     r"|(?:run|execute|invoke|launch)\s+|(?=\./))"
     r"[`'\"]?(?P<path>[\w.~${}/-]*[\w}-])", re.I,
 )
-_SHELL_COMMAND = re.compile(r"(?<![\w./-])(?:ba|z|da|k)?sh\s+-c\s+(?P<command>" + _QUOTED + r")", re.I)
 _PACKAGE_COMMAND = re.compile(
     r"(?<![\w./-])(?:(?:npm\s+(?:install|ci)|pnpm\s+install|yarn\s+install)(?![\w./-])"
     r"|yarn(?=[ \t]*(?:$|[`'\";|&]|\.(?:\s|$)))"
@@ -208,15 +207,6 @@ def _command_entries(
                 break
 
 
-def _commands_in(line: str) -> Iterable[str]:
-    start = 0
-    for match in _SHELL_COMMAND.finditer(line):
-        yield line[start:match.start()]
-        yield match["command"][1:-1]
-        start = match.end()
-    yield line[start:]
-
-
 def _package_json(text: str) -> dict:
     try:
         package = json.loads(text)
@@ -226,27 +216,25 @@ def _package_json(text: str) -> dict:
 
 
 def _install_entries(line: str, folder: str, paths: set[str], read: Callable[[str], str | None]) -> Iterable[EntryPoint]:
-    for command in _commands_in(line):
-        yield from _command_entries(command, folder, paths, read)
-        for match in _PACKAGE_COMMAND.finditer(command):
-            if "--ignore-scripts" in match["flags"].split() and not match["script"]:
-                continue
-            manifest = next((p for p in ("package.json", posixpath.normpath(posixpath.join(folder, "package.json")))
-                             if p in paths), None)
-            if manifest is None:
-                continue
-            text = read(manifest)
-            if text is None:
-                yield EntryPoint(manifest, None)
-                continue
-            scripts = _package_json(text).get("scripts")
-            if isinstance(scripts, dict):
-                names = (match["script"],) if match["script"] else ("preinstall", "install", "postinstall", "prepare")
-                for name in names:
-                    if isinstance(script := scripts.get(name), str):
-                        for part in _commands_in(script):
-                            for entry in _command_entries(part, posixpath.dirname(manifest), paths, read):
-                                yield EntryPoint(entry.file, entry.language, manifest)
+    yield from _command_entries(line, folder, paths, read)
+    for match in _PACKAGE_COMMAND.finditer(line):
+        if "--ignore-scripts" in match["flags"].split() and not match["script"]:
+            continue
+        manifest = next((p for p in ("package.json", posixpath.normpath(posixpath.join(folder, "package.json")))
+                         if p in paths), None)
+        if manifest is None:
+            continue
+        text = read(manifest)
+        if text is None:
+            yield EntryPoint(manifest, None)
+            continue
+        scripts = _package_json(text).get("scripts")
+        if isinstance(scripts, dict):
+            names = (match["script"],) if match["script"] else ("preinstall", "install", "postinstall", "prepare")
+            for name in names:
+                if isinstance(script := scripts.get(name), str):
+                    for entry in _command_entries(script, posixpath.dirname(manifest), paths, read):
+                        yield EntryPoint(entry.file, entry.language, manifest)
 
 
 def _install_directives(

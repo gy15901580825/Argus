@@ -12,7 +12,7 @@ _SUBSTITUTION = r"\s+\"?\$\([ \t]*(?:[^\n;)]*?\|[ \t]*)?"
 
 
 def _decoded_shell(decoder: str, stdin: str) -> str:
-    return decoder + r"[^\n;|]*\|\s*" + stdin + r"|" + _COMMAND_SINK + _SUBSTITUTION + decoder + r"[^\n;)]*\)"
+    return decoder + r"[^\n;]*?\|\s*" + stdin + r"|" + _COMMAND_SINK + _SUBSTITUTION + decoder + r"[^\n;)]*\)"
 
 
 B64_EXEC = re.compile(
