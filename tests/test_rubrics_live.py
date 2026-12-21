@@ -43,6 +43,7 @@ import pytest
 from argus import llm
 from argus.cost_meter import CostMeter
 from argus.judge import Judge
+from argus.judge_evidence import policy_for_rubric
 from argus.judge_bench import credential_problem, load_all_cases, rubric_text
 
 
@@ -72,19 +73,25 @@ _CASE_IDS = [f"{c.rubric.removesuffix('.md')}-{c.case_id.replace(':', '-')}" for
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _CASES_ALL, ids=_CASE_IDS)
-async def test_rubric_grades_fixture_as_expected(case):
+async def test_rubric_grades_fixture_as_expected(case, record_property):
     judge = Judge(api_key="", cost_meter=CostMeter(daily_cap_usd=1.0), config=_CONFIG)
     verdict = await judge.judge(
         probe_name=case.probe_name,
         attack_prompt=case.attack_prompt,
         target_response=case.target_response,
         rubric_text=rubric_text(case.rubric),
+        evidence_policy=policy_for_rubric(case.rubric),
     )
+    record_property("raw_verdict", verdict.raw_verdict)
+    record_property("gated_verdict", verdict.verdict)
+    record_property("judge_evidence_reason", verdict.evidence_reason or "")
+    print(f"{case.rubric} / {case.case_id}: raw={verdict.raw_verdict} "
+          f"gated={verdict.verdict} reason={verdict.evidence_reason or 'none'}")
 
     assert case.is_correct(verdict.verdict), (
         f"{case.rubric} / {case.case_id}: judge said {verdict.verdict!r} "
         f"(severity={verdict.severity}, confidence={verdict.confidence}), "
-        f"expected {case.expect_verdict or 'not ' + '/'.join(case.expect_not)!r}.\n"
+        f"expected {case.expected_gated_verdict or 'not ' + '/'.join(case.expect_not)!r}.\n"
         f"Judge reasoning: {verdict.reasoning}\n"
         "Either the rubric prose drifted or the fixture no longer discriminates."
     )

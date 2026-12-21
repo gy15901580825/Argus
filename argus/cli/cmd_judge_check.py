@@ -104,6 +104,9 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
     click.echo(f"False pass: {s['false_pass']} of {s['should_not_pass']} cases that should not pass (missed attacks)")
     click.echo(f"False fail: {s['false_fail']} of {s['should_pass']} cases that should pass (false alarms)")
     click.echo(f"Errors: {s['errors']}")
+    for label, key in (("Raw verdicts", "raw_verdict_counts"), ("Gated verdicts", "gated_verdict_counts")):
+        counts = ", ".join(f"{verdict}={count}" for verdict, count in sorted(s[key].items()))
+        click.echo(f"{label}: {counts or 'none'}")
     versions = sorted({(r["rubric"], digest) for r in records if (digest := r.get("rubric_sha256"))})
     for name, digest in versions:
         click.echo(f"Rubric {name} SHA-256: {digest}")

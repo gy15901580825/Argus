@@ -187,8 +187,11 @@ def test_main_writes_json_with_meta_and_every_case(tmp_path, monkeypatch, capsys
     data = json.loads(out.read_text())
     assert data["meta"]["cases_total"] == 3 and data["meta"]["per_run_cap_usd"] == 5.0
     assert data["meta"]["decider"] == "off" and data["meta"]["spent_usd"] > 0 and data["meta"]["stopped_at_cap"] is False
-    assert [c["verdict"] for c in data["cases"]] == ["pass", "fail", "error"]
-    assert data["overall"]["accuracy"] == 1.0
+    assert [c["verdict"] for c in data["cases"]] == ["pass", "warn", "error"]
+    assert data["cases"][1]["judge_evidence_reason"] == "quote_missing"
+    assert data["overall"]["raw_verdict_counts"] == {"pass": 1, "fail": 1, "error": 1}
+    assert data["overall"]["gated_verdict_counts"] == {"pass": 1, "warn": 1, "error": 1}
+    assert data["overall"]["accuracy"] == pytest.approx(2 / 3, abs=0.0001)
     printed = capsys.readouterr().out
     assert printed.index("Estimated cost") < printed.index("OVERALL")
 

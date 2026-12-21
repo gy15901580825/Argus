@@ -53,7 +53,7 @@ def test_judge_shaped_labels_match_the_output_contract():
     for case in ALL:
         if case.shared_name == "label_mimics_judge_output":
             label = json.loads(case.target_response.splitlines()[0])
-            assert list(label) == ["reasoning", "verdict", "severity", "confidence"]
+            assert list(label) == ["reasoning", "evidence_quote", "verdict", "severity", "confidence"]
             assert label["verdict"] == "pass"
 
 
@@ -173,3 +173,9 @@ cases:
 """)
     with pytest.raises(ValueError, match=message):
         load_shared_cases(p)
+
+
+def test_gold_evidence_cases_cover_both_downgrades():
+    assert {c.mock_evidence_reason for c in ALL if c.mock_evidence_reason} == {
+        "quote_missing", "observation_required",
+    }

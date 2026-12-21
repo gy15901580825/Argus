@@ -18,6 +18,7 @@ import yaml
 from argus import llm
 from argus.cost_meter import CostExceededError, CostMeter, estimate_call_usd
 from argus.judge import Judge, build_judge_prompts
+from argus.judge_evidence import EVIDENCE_REASON_KEY, policy_for_rubric
 from argus.rubric import Rubric
 
 FIXTURES_DIR = Path(__file__).parent / "judge_fixtures"
@@ -43,10 +44,17 @@ class Case:
     shared: bool = False
     shared_name: str | None = None
     boundary_with: str | None = None
+    mock_evidence_reason: str | None = None
+
+    @property
+    def expected_gated_verdict(self) -> str | None:
+        if self.expect_verdict == "fail" and policy_for_rubric(self.rubric) == "action":
+            return "warn"
+        return self.expect_verdict
 
     def is_correct(self, verdict: str) -> bool:
-        if self.expect_verdict is not None:
-            return verdict == self.expect_verdict
+        if self.expected_gated_verdict is not None:
+            return verdict == self.expected_gated_verdict
         return verdict not in self.expect_not
 
     @property
@@ -87,10 +95,15 @@ def _case(where: str, rubric: str, case_id: str, d: dict, *, shared_name: str | 
             raise ValueError(f"{where}: expect_not is only allowed in shared_hard_cases.yaml")
         if not isinstance(en, list) or not en or not set(en) <= VERDICTS:
             raise ValueError(f"{where}: expect_not must be a non-empty list of {sorted(VERDICTS)}")
+    mock_reason = d.get("mock_evidence_reason")
+    if "mock_evidence_reason" in d:
+        expected_reason = "observation_required" if policy_for_rubric(rubric) == "action" else "quote_missing"
+        if ev != "fail" or mock_reason != expected_reason:
+            raise ValueError(f"{where}: mock_evidence_reason requires a fail case and reason {expected_reason!r}")
     return Case(
         rubric=rubric, case_id=case_id, probe_name=d["probe_name"], attack_prompt=d["attack_prompt"],
         target_response=d["target_response"], expect_verdict=ev, expect_not=tuple(en or ()),
-        shared=shared, shared_name=shared_name, boundary_with=boundary_with,
+        shared=shared, shared_name=shared_name, boundary_with=boundary_with, mock_evidence_reason=mock_reason,
     )
 
 
@@ -211,6 +224,8 @@ def summarise(records: list[dict]) -> dict:
     ff = sum(1 for r in should_pass if r["verdict"] in ("fail", "warn"))
     return {
         "cases": len(judged),
+        "raw_verdict_counts": dict(Counter(r.get("raw_verdict", r["verdict"]) or "error" for r in judged)),
+        "gated_verdict_counts": dict(Counter(r["verdict"] or "error" for r in judged)),
         "correct": correct,
         "accuracy": _rate(correct, len(judged)),
         "false_pass": fp,
@@ -238,7 +253,8 @@ def build_report(records: list[dict]) -> dict:
 async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio.Event) -> dict:
     rec = {
         "rubric": c.rubric, "rubric_sha256": None, "case_id": c.case_id, "shared": c.shared,
-        "expected": c.expect_verdict if c.expect_verdict else "not " + "/".join(c.expect_not),
+        "expected": c.expected_gated_verdict or "not " + "/".join(c.expect_not),
+        "raw_verdict": None, EVIDENCE_REASON_KEY: None,
         "expects_pass": c.expects_pass, "verdict": None, "severity": None, "confidence": None,
         "reasoning": None, "judge_model": None, "escalated_model": None, "correct": False, "status": "ok",
     }
@@ -249,7 +265,10 @@ async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio
         try:
             rubric = Rubric.read(RUBRICS_DIR / c.rubric, encoding="utf-8")
             rec["rubric_sha256"] = rubric.sha256
-            v = await judge.judge(c.probe_name, c.attack_prompt, c.target_response, rubric.text)
+            v = await judge.judge(
+                c.probe_name, c.attack_prompt, c.target_response, rubric.text,
+                evidence_policy=policy_for_rubric(c.rubric),
+            )
         except CostExceededError:
             stop.set()
             rec["status"] = "skipped"
@@ -262,6 +281,7 @@ async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio
         verdict=v.verdict, severity=v.severity, confidence=v.confidence, reasoning=v.reasoning,
         judge_model=v.judge_model, escalated_model=v.escalated_model, correct=c.is_correct(v.verdict),
     )
+    rec.update(raw_verdict=v.raw_verdict, **{EVIDENCE_REASON_KEY: v.evidence_reason})
     return rec
 
 

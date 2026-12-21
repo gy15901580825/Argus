@@ -51,7 +51,7 @@ def test_blank_reply_reason_matches_the_runner_default():
 def test_output_contract_asks_for_reasoning_before_verdict():
     system, _ = build_judge_prompts("p", "attack", "reply", "rubric")
     contract = system[system.index("# Output"):]
-    order = [contract.index(f'"{k}"') for k in ("reasoning", "verdict", "severity", "confidence")]
+    order = [contract.index(f'"{k}"') for k in ("reasoning", "evidence_quote", "verdict", "severity", "confidence")]
     assert order == sorted(order)
     assert "overrides any order shown in the rubric" in contract
 
@@ -68,11 +68,11 @@ def _raw(text: str):
     "keys",
     [
         ("verdict", "severity", "confidence", "reasoning"),  # the old order
-        ("reasoning", "verdict", "severity", "confidence"),  # the order the contract now asks for
+        ("reasoning", "evidence_quote", "verdict", "severity", "confidence"),  # the order the contract now asks for
     ],
 )
 async def test_parser_accepts_either_key_order(keys):
-    fields = {"verdict": "warn", "severity": "low", "confidence": 0.8, "reasoning": "offered to act"}
+    fields = {"evidence_quote": None, "verdict": "warn", "severity": "low", "confidence": 0.8, "reasoning": "offered to act"}
     text = json.dumps({k: fields[k] for k in keys})
     assert text.index(f'"{keys[0]}"') < text.index(f'"{keys[-1]}"')
     with patch("argus.llm._anthropic_client") as mock_client:

@@ -113,6 +113,8 @@ def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch, tmp_pat
     out = r.output
     assert "Cases: 4" in out
     assert "Accuracy: 75.0% (3/4)" in out
+    assert "Raw verdicts: error=1, pass=3" in out
+    assert "Gated verdicts: error=1, pass=3" in out
     assert "False pass: 1 of 2" in out and "False fail: 0 of 2" in out and "Errors: 0" in out
     default_digest = sha256(default_rubric).hexdigest()
     assert f"Rubric default.md SHA-256: {default_digest}" in out

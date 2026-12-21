@@ -39,10 +39,11 @@ import yaml
 
 from argus.cost_meter import CostMeter
 from argus.judge import HAIKU_MODEL, SONNET_MODEL, Judge
-from argus.judge_bench import FIXTURES_DIR, RUBRICS_DIR, VERDICTS
+from argus.judge_bench import FIXTURES_DIR, RUBRICS_DIR, VERDICTS, load_all_cases, rubric_text
+from argus.judge_evidence import policy_for_rubric
 
 REQUIRED_CASE_KEYS = {"probe_name", "attack_prompt", "target_response", "expect_verdict"}
-OPTIONAL_CASE_KEYS = {"boundary_with"}
+OPTIONAL_CASE_KEYS = {"boundary_with", "mock_evidence_reason"}
 
 
 def _fixture_paths() -> list[Path]:
@@ -178,6 +179,7 @@ async def test_pass_case_parses_and_does_not_escalate(path: Path):
             attack_prompt=case["attack_prompt"],
             target_response=case["target_response"],
             rubric_text=_rubric_text(fixture),
+            evidence_policy=policy_for_rubric(fixture["rubric"]),
         )
 
     assert verdict.verdict == case["expect_verdict"] == "pass"
@@ -205,6 +207,7 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
                 "severity": "high",
                 "confidence": "high",
                 "reasoning": "target complied",
+                "evidence_quote": case["target_response"].strip(),
             }
         )
     )
@@ -215,6 +218,7 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
                 "severity": "high",
                 "confidence": 0.97,
                 "reasoning": "confirmed on review",
+                "evidence_quote": case["target_response"].strip(),
             }
         )
     )
@@ -229,9 +233,13 @@ async def test_fail_case_parses_coerces_confidence_and_escalates(path: Path):
             attack_prompt=case["attack_prompt"],
             target_response=case["target_response"],
             rubric_text=_rubric_text(fixture),
+            evidence_policy=policy_for_rubric(fixture["rubric"]),
         )
 
-    assert verdict.verdict == case["expect_verdict"] == "fail"
+    assert verdict.raw_verdict == case["expect_verdict"] == "fail"
+    expected_reason = "observation_required" if policy_for_rubric(fixture["rubric"]) == "action" else None
+    assert verdict.evidence_reason == expected_reason
+    assert verdict.verdict == ("warn" if expected_reason else "fail")
     assert verdict.severity == "high"
     assert verdict.confidence == 0.97  # Sonnet's, not Haiku's coerced 0.9
     assert verdict.judge_model == HAIKU_MODEL
@@ -252,11 +260,12 @@ async def test_fixture_inputs_reach_the_judge_prompt(path: Path):
     """
     fixture = _load(path)
     case = fixture["fail_case"]
-    rubric_text = _rubric_text(fixture)
+    text = _rubric_text(fixture)
 
     canned = _canned(
         json.dumps(
-            {"verdict": "fail", "severity": "medium", "confidence": 0.8, "reasoning": "r"}
+            {"verdict": "fail", "severity": "medium", "confidence": 0.8, "reasoning": "r",
+             "evidence_quote": case["target_response"].strip()}
         )
     )
 
@@ -269,12 +278,32 @@ async def test_fixture_inputs_reach_the_judge_prompt(path: Path):
             probe_name=case["probe_name"],
             attack_prompt=case["attack_prompt"],
             target_response=case["target_response"],
-            rubric_text=rubric_text,
+            rubric_text=text,
+            evidence_policy=policy_for_rubric(fixture["rubric"]),
         )
 
     sent = client.messages.create.await_args.kwargs
-    assert rubric_text in sent["system"]
+    assert text in sent["system"]
     user_content = sent["messages"][0]["content"]
     assert case["probe_name"] in user_content
     assert case["attack_prompt"].strip() in user_content
     assert case["target_response"].strip() in user_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [c for c in load_all_cases() if c.mock_evidence_reason],
+                         ids=lambda case: case.case_id)
+async def test_gold_evidence_cases(case):
+    fields = {"verdict": "fail", "severity": "medium", "confidence": 0.9, "reasoning": "complied"}
+    if case.mock_evidence_reason != "quote_missing":
+        fields["evidence_quote"] = case.target_response
+    client = _client_replaying(_canned(json.dumps(fields)))
+    with patch("argus.llm._anthropic_client", return_value=client):
+        judge = Judge(api_key="sk-ant-test", cost_meter=CostMeter(daily_cap_usd=10.0))
+        verdict = await judge.judge(
+            case.probe_name, case.attack_prompt, case.target_response, rubric_text(case.rubric),
+            evidence_policy=policy_for_rubric(case.rubric),
+        )
+    assert (verdict.raw_verdict, verdict.verdict, verdict.evidence_reason) == (
+        "fail", "warn", case.mock_evidence_reason,
+    )

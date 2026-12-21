@@ -9,7 +9,7 @@ from uuid import UUID
 
 from argus.redaction import (
     MASK, _SECRET_KEY_SUFFIXES, _SECRET_KEY_PARTS, _is_secret_key, _is_header_key, _strings, _mask_headers,
-    _redact, redact, _ordered, mask_text, run_secrets, _scrub, restore_rubric_digests,
+    _redact, redact, _ordered, mask_text, run_secrets, _scrub, restore_judge_metadata,
 )
 from argus.cli.build_info import source_commit
 from argus.record_keys import RUN_VALUE_FIELDS
@@ -76,7 +76,7 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
                         _restore(safe, row, ROUND_STRUCTURE_FIELDS)
                         preserved["transcript"].append(safe)
                 clean["evidence"] = preserved
-            restore_rubric_digests(clean, orig)
+            restore_judge_metadata(clean, orig)
             for clean_event, orig_event in zip(clean.get("events") or [], orig.get("events") or []):
                 if isinstance(clean_event, dict) and isinstance(orig_event, dict):
                     _restore(clean_event, orig_event, _EVENT_FIELDS)

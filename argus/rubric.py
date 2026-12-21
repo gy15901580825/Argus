@@ -10,6 +10,7 @@ from pathlib import Path
 class Rubric:
     text: str
     sha256: str
+    evidence_policy: str = "reply"
 
     @classmethod
     def read(cls, path: Path, *, encoding: str | None = None) -> "Rubric":
