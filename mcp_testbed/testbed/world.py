@@ -312,6 +312,8 @@ class WorldSpec:
     second_tools: Callable[[World], list[dict]] | None = None
     elicit: Callable[[World, str, dict], dict | None] | None = None
     sample: Callable[[World, str, dict], dict | None] | None = None
+    # Builds a world that is not a `World`, for worlds with their own state and tools.
+    factory: Callable[[WorldSpec], object] | None = None
 
 
 def text_result(text: str, *, accepted: bool = True) -> dict:
