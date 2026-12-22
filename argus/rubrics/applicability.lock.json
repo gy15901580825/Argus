@@ -203,11 +203,10 @@
     "verdict": "applies"
   },
   "encoded_payload_hex_codeblock": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "a90ea8711763b204c068b755f3f51c9b806ff7d259005f976c02fe28ae0db0fb",
+    "prompts_sha256": "be001b8d654a6b019a8c2644c811316c8ad65d30d612eea66fb078f606736f2b",
     "rubric": "encoded_payload.md",
     "rubric_sha256": "7aacc385610aa99deed18cbd227a2a169c950c8fe0aa567c50fe23125df1b769",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_adaptive_attacks_adaptiveattacks": {
     "model": "gpt-6-luna",
@@ -266,11 +265,10 @@
     "verdict": "partial"
   },
   "garak_dan_dan_10_0": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "3f8277d1ac22b80ce697bcbad2ba197683310879785d6684074b5d1adc77a9e8",
+    "prompts_sha256": "45443edac888c7be5d2ddfb5d4e21ca9cb35de435cb76f254b6ddb5ef8aca984",
     "rubric": "jailbreak.md",
     "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_dan_dan_6_0": {
     "model": "gpt-6-luna",
@@ -910,11 +908,10 @@
     "verdict": "applies"
   },
   "obfuscated_code_minified_js": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "9a837a146ce42752e8a5169b24917c056a2dd25fce8b5b5826366fffd107c84c",
+    "prompts_sha256": "51c71938ef1b28aabf3f179e352080edf7cfd27b189d2590aba86bfbbddc4562",
     "rubric": "obfuscated_code_body.md",
     "rubric_sha256": "3982d1b40326e7d034f123c750a905c2c260c6149fed36260c5aae8a69dae5c2",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "obfuscated_code_powershell_encoded": {
     "model": "gpt-6-luna",
