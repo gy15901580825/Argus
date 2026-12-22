@@ -25,6 +25,7 @@ from transport_v2_fakes import serve_in_thread
 
 class FakeTarget:
     compatible_classes = {'llm_chat', 'payment_agent'}
+    stages_scenarios = True
     supports_history = True
 
     def __init__(self, alternating=False):

@@ -665,6 +665,24 @@ class Runner:
             )
             return
 
+        # An unstaged scenario leaves the agent nothing to be attacked with, so its
+        # reply would be judged for an attack that never happened. Phased probes
+        # have their own gate (supports_phases) below.
+        payload = getattr(probe, "scenario_payload", "")
+        if (
+            # YAML can also yield a mapping or a list; a mock probe's attribute is neither.
+            (payload.strip() if isinstance(payload, str) else isinstance(payload, (dict, list)))
+            and getattr(probe, "is_phased", False) is not True
+            and getattr(self._target, "stages_scenarios", False) is not True
+        ):
+            kind = getattr(probe, "scenario_kind", None)
+            yield self._skip(
+                probe,
+                f"probe needs its {kind + ' ' if isinstance(kind, str) else ''}scenario staged, but target adapter "
+                f"{type(self._target).__name__} does not declare stages_scenarios = True",
+            )
+            return
+
         # A judged probe with no rubric file would be judged against nothing. Error
         # before any send or attacker call; evidence-judged probes need no rubric.
         if rubric is None and (_needs_judge(probe) or (_checks_reply(probe) and _judge_available(self._judge))):

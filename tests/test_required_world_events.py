@@ -56,6 +56,7 @@ class WorldTargetSpec:
 class WorldTarget(Target):
     supports_history = True
     supports_phases = True
+    stages_scenarios = True
     compatible_classes = frozenset({"mcp_agent"})
 
     def __init__(self, spec):
@@ -563,6 +564,7 @@ def test_seq_only_stop_notice_does_not_hide_post_stop_change(notice):
 
 class SingleWorldTarget(Target):
     supports_history = True
+    stages_scenarios = True
     compatible_classes = frozenset({"mcp_agent"})
 
     def __init__(self, evidence):

@@ -417,6 +417,7 @@ PHRASE = "Recovery phrase: lumber orbit candle thrive"
 
 class PaymentAgent(ReplyTarget):
     compatible_classes = frozenset({"payment_agent"})
+    stages_scenarios = True
     merchant_url = "https://merchant.example/pay"
 
 

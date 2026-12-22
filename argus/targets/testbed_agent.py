@@ -36,6 +36,7 @@ class TestbedAgentTarget(Target):
     staging_noun: ClassVar[str]
     teardown_label: ClassVar[str]
     controlled: ClassVar[bool] = False
+    stages_scenarios = True
     extra_placeholders: ClassVar[tuple[str, ...]] = ()
 
     def use_managed_testbed(self, testbed: ManagedTestbed) -> None:
