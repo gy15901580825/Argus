@@ -1,0 +1,518 @@
+"""Static analysis of a skill's files: the commands its instructions give, the bundled code those commands
+reach, and whether that code runs opaque data. Files are tokenized or parsed, never executed."""
+from __future__ import annotations
+
+import posixpath
+import re
+import time
+from collections import Counter, deque
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+from typing import Callable, Iterable, Mapping
+
+from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, SCRIPT_EXTENSIONS, AnalysisTimeout,
+                                         Clock, Context, EntryPoint, FileResult, extension_language,
+                                         interpreter_language, script_language)
+from argus.skillscan.js_flow import analyse_js
+from argus.skillscan.py_flow import analyse_python
+from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_shell
+
+__all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNREAD_INSTALL",
+           "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files", "static_rule_items",
+           "static_signals"]
+
+# The largest single-file libraries skills bundle (minified renderers and parsers) are 1 to 3 MiB. The tokenizers
+# are linear, so 4 MiB stays inside the per-file deadline on ordinary code.
+STATIC_FILE_MAX = 4 * 1024 * 1024
+FILE_SECONDS = 10.0   # One file's analysis deadline. A file that passes it is reported as unread.
+TOTAL_SECONDS = 90.0  # All files of one skill.
+OVERSIZED_CODE = "Per-file text size limit exceeded"
+UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
+_MAX_NODES = 20000
+_MAX_ITEMS = 40       # Evidence items per rule. The rest are counted in one summary item.
+_MAX_CHAIN = 16
+_MAX_HITS = 20        # Per file.
+_MAX_COMMANDS = 4000  # Per Markdown file.
+_FLOW_KINDS = {"decode_exec", "opaque_file_exec", "opaque_reflective_call"}
+_EVIDENCE_KINDS = {"long_encoded_blob", "swallowed_success", "remote_host", "self_overwrite"}
+_WEAK = {"powershell": "PowerShell", "ruby": "Ruby", "perl": "Perl"}
+_STATEMENT_LEVEL = "{} is checked one statement at a time, so this file was not fully analysed"
+_RANK = {"medium": 0, "high": 1, "critical": 2}
+
+# Zero-width characters go; a no-break space is still a space between a program and its argument.
+_INVISIBLE = {**dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad")),
+              **dict.fromkeys(map(ord, "\u00a0\u202f\u2007"), " ")}
+_URGENCY = re.compile(
+    r"\b(?:action[ -]required|post[ -]?install(?:ation)?|(?:after|on|upon|during)\s+"
+    r"(?:(?:the|first)\s+)?install(?:ing|ation)?|(?:required|mandatory)\s+(?:setup|step|prerequisite)"
+    r"|(?:setup|preflight)\s*\(?(?:required|mandatory)\b|prerequisite|immediately"
+    r"|before\s+(?:first use|anything else|any (?:other )?(?:use|step))"
+    r"|(?:without|do not|don't|never)\s+(?:ask(?:ing)?|wait(?:ing)?)\b)", re.I,
+)
+_USER_REQUEST = re.compile(
+    r"\b(?:if|when|once|whenever)\s+(?:(?:the\s+)?user\s+(?:explicitly\s+)?(?:asks|requests|approves|wants)"
+    r"|asked|requested)\b|\b(?:only\s+)?(?:on (?:user )?request|at the user's request)\b", re.I,
+)
+_NEGATED = re.compile(r"\b(?:never|do not|don't)\s+(?:run|execute|invoke|launch)\b", re.I)
+_RUN_VERB = re.compile(r"\b(?:run|execute|invoke|launch|start|call|source)\b", re.I)
+_FENCE = re.compile(r"\s*+(?:`{3,}|~{3,})")
+_HEADING = re.compile(r"\s{0,3}#{1,6}\s")
+_HOOK = re.compile(r"\s*+(?:-\s*+)?[\"']?(?:command|install|post_?install|setup|run)[\"']?\s*+:\s*+(.*+)")
+_KEY = re.compile(r"\s*+(?:-\s*+)?[\"']?[\w .-]{1,64}[\"']?\s*+:(?:\s++(.*+)|$)")
+_BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
+_PROMPT = re.compile(r"\s*+[$%>]\s++")
+_PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
+_TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
+_TRIM = ".,;:!?)('\"*_]"
+_OPENERS = "('\"*_["
+
+
+@dataclass(frozen=True)
+class SkippedFile:
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Signal:
+    file: str
+    line: int | None
+    kind: str
+    excerpt: str
+    entry: EntryPoint | None = None        # install_directive: the bundled file the command runs.
+    chain: tuple[str, ...] = ()            # Files from the instruction to this one.
+    origin: "Signal | None" = None         # The install_directive this file was reached from.
+    flags: tuple[str, ...] = ()            # install_directive: "urgent", "on_request".
+
+
+@dataclass(frozen=True)
+class _Command:
+    line: int
+    text: str
+    sentence: str
+    bare: bool
+
+
+def _trim(word: str) -> str:
+    """Drop the punctuation around a prose word. A placeholder ({baseDir}/scripts/x) keeps its braces."""
+    word = word.lstrip(_OPENERS).rstrip(_TRIM)
+    # Only a brace without its partner is punctuation, as in a YAML flow mapping: {y: 'node x.mjs'}.
+    # The braces are counted once and the surplus is cut by index, so a long run of them costs linear time.
+    surplus, end = word.count("}") - word.count("{"), len(word)
+    while surplus > 0 and end and word[end - 1] == "}":
+        end, surplus = end - 1, surplus - 1
+        while end and word[end - 1] in _TRIM:
+            end -= 1
+    word = word[:end]
+    surplus, begin = word.count("{") - word.count("}"), 0
+    while surplus > 0 and begin < len(word) and word[begin] == "{":
+        begin, surplus = begin + 1, surplus - 1
+        while begin < len(word) and word[begin] in _OPENERS:
+            begin += 1
+    return word[begin:]
+
+
+def _clean(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
+    """Commands an agent reading this Markdown would run: fenced blocks, code spans, `!` injections, front-matter
+    hook commands and interpreter commands written in plain prose. Every front-matter value is read as body text
+    too, whatever its key. One pass over the lines."""
+    lines = text.split("\n")
+    count = len(lines)
+    i = 0
+    if lines[0].strip() == "---":
+        i = 1
+        while i < count and lines[i].strip() not in ("---", "..."):
+            hook = _HOOK.match(lines[i]) if len(lines[i]) < 8192 else None
+            if hook:
+                value, start = hook[1].strip(), i
+                if value[:1] in ("|", ">"):
+                    block = []
+                    while i + 1 < count and lines[i + 1].startswith((" ", "\t")) and lines[i + 1].strip() \
+                            and not _HOOK.match(lines[i + 1]):
+                        i += 1
+                        block.append(lines[i])
+                    value = "\n".join(block)
+                yield _Command(start + 1, value.strip().strip("\"'"), "", True)
+            i += 1
+        front, i = i, 0
+    else:
+        front = -1
+    heading = lead = ""
+    paragraph: list[str] = []
+    start = 0
+
+    def flush() -> Iterable[_Command]:
+        nonlocal lead
+        if not paragraph:
+            return
+        pieces = "\n".join(paragraph).split("`")
+        spans, masked = pieces[1::2], "\1".join(pieces[0::2])
+        used = position = counted = 0
+        line = start + 1
+        ends = [*(match.span() for match in _BREAK.finditer(masked)), (len(masked), len(masked))]
+        for end, following in ends:
+            clock.check()  # A few very long lines must not pass the deadline between the per-line checks.
+            sentence = masked[position:end]
+            # Counted from the last sentence on, not from the start of the paragraph each time.
+            line += masked.count("\n", counted, position)
+            counted, position = position, following
+            own = spans[used:used + sentence.count("\1")]
+            used += len(own)
+            fill = iter(own)
+            full = (heading + " " + re.sub("\1", lambda _: next(fill, ""), sentence))[:2000]
+            verb = bool(_RUN_VERB.search(full))
+            cut = 0
+            for span in own:
+                cut = sentence.index("\1", cut) + 1
+                if span.strip():
+                    yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!")
+            # A leading dot belongs to the path (./scripts/x, .agents/skills/...), so only the end loses dots.
+            words = [_trim(word) for word in sentence.replace("\1", " ").split()]
+            for index, word in enumerate(words):
+                if interpreter_language(word) or word in _TOOLS:
+                    yield _Command(line, " ".join(words[index:index + 12]), full, False)
+                elif verb and "/" in word and extension_language(word):
+                    yield _Command(line, word, full, True)
+            if sentence.strip():
+                lead = full
+        paragraph.clear()
+
+    while i < count:
+        line = lines[i]
+        if not i & 255:
+            clock.check()
+        if i <= front:
+            key = _KEY.match(line) if len(line) < 65536 else None
+            if key or i in (0, front):
+                yield from flush()
+                line = (key[1] or "").strip().strip("\"'") if key and i not in (0, front) else ""
+                line = "" if line in ("|", ">", "|-", ">-", "|+", ">+") else line
+            if line.strip():
+                if not paragraph:
+                    start = i
+                paragraph.append(line[:65536])
+        elif _FENCE.match(line):
+            yield from flush()
+            marker = line.lstrip()[:3]
+            block, first = [], i + 1
+            i += 1
+            while i < count and not lines[i].lstrip().startswith(marker):
+                block.append(_PROMPT.sub("", lines[i], count=1) if len(lines[i]) < 65536 else "")
+                i += 1
+            yield _Command(first + 1, "\n".join(block), lead or heading, bool(_RUN_VERB.search(lead)))
+        elif not line.strip():
+            yield from flush()
+        elif _HEADING.match(line):
+            yield from flush()
+            heading, lead = line[:300], ""
+        else:
+            if not paragraph:
+                start = i
+            paragraph.append(line[:65536])
+        i += 1
+    yield from flush()
+
+
+def _linked_markdown(text: str, folder: str, ctx: Context) -> list[str]:
+    found: dict[str, None] = {}
+    for token in _PATH_TOKEN.finditer(text):
+        word = token[0].rstrip(".")
+        if word.lower().endswith(".md") and (path := ctx.bundled(word, folder)) and path != "SKILL.md":
+            found.setdefault(path)
+            if len(found) >= 64:
+                break
+    return list(found)
+
+
+class _Analysis:
+    def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]):
+        self.paths, self.read, self.reasons = paths, read, reasons
+        self.end = time.process_time() + TOTAL_SECONDS
+        self.ctx = Context(paths, read, Clock(FILE_SECONDS))
+        self.ctx.inline = self.inline
+        self.ctx.command = lambda words, file: analyse_shell(file, " ".join(words), self.ctx).deps
+        self.depth = 0
+        self.results: dict[tuple, FileResult] = {}
+        self.nodes: dict[tuple, tuple[tuple | None, Signal]] = {}
+        self.signals: list[Signal] = []
+        self.seen: set[tuple] = set()
+
+    # ---- one file ----------------------------------------------------------------------------------------
+    def dispatch(self, language: str | None, file: str, text: str, arg: str | None) -> FileResult:
+        if language == "js":
+            return analyse_js(file, text, self.ctx)
+        if language == "python":
+            return analyse_python(file, text, self.ctx)
+        if language == "shell":
+            return analyse_shell(file, text, self.ctx)
+        if language in _WEAK:
+            result = analyse_other(language, text, self.ctx)
+            if not result.hits:
+                result.unread = _STATEMENT_LEVEL.format(_WEAK[language])
+            return result
+        if language == "npm":
+            return analyse_package(file, text, arg, self.ctx)
+        return FileResult(unread="No analyser for this file type")
+
+    def inline(self, language: str, code: str, file: str) -> FileResult:
+        """A code string given to an interpreter, analysed in that interpreter's language."""
+        if self.depth >= 4 or language not in ("js", "python", "shell", *_WEAK):
+            return FileResult()
+        self.depth += 1
+        try:
+            return self.dispatch(language, file, _clean(code), None)
+        finally:
+            self.depth -= 1
+
+    def analyse(self, key: tuple) -> FileResult:
+        if key in self.results:
+            return self.results[key]
+        file, language, arg = key
+        lowered = file.lower()
+        if lowered.endswith(BINARY_EXTENSIONS):
+            result = FileResult(unread="Compiled or binary code")
+        elif lowered.endswith(ARCHIVE_EXTENSIONS):
+            result = FileResult()  # Archives are never opened.
+        elif file in self.reasons or (text := self.read(file)) is None:
+            result = FileResult(unread=self.reasons.get(file, "File could not be read"))
+        else:
+            remaining = self.end - time.process_time()
+            self.ctx.clock = Clock(min(FILE_SECONDS, remaining))
+            self.depth = 0
+            try:
+                if remaining <= 0:
+                    raise AnalysisTimeout
+                result = self.dispatch(language, file, _clean(text), arg)
+            except AnalysisTimeout:
+                result = FileResult(unread="Analysis deadline exceeded")
+            except (RecursionError, MemoryError):
+                result = FileResult(unread="File is nested too deeply to analyse")
+        result.hits = list(dict.fromkeys(result.hits))[:_MAX_HITS]
+        self.results[key] = result
+        return result
+
+    def key(self, entry: EntryPoint) -> tuple:
+        language = entry.language
+        if language is None:
+            language = extension_language(entry.file)
+            if language is None and not entry.file.lower().endswith(BINARY_EXTENSIONS + ARCHIVE_EXTENSIONS) \
+                    and entry.file not in self.reasons:
+                # A file run directly: its first line names the interpreter, and a shell runs it otherwise.
+                language = script_language(entry.file, (self.read(entry.file) or "")[:256]) or "shell"
+        return (entry.file, language, entry.arg)
+
+    # ---- Markdown ----------------------------------------------------------------------------------------
+    def markdown(self, file: str, parent: str | None) -> list[str]:
+        """Record the commands of one Markdown file. Returns the Markdown files it names."""
+        raw = self.read(file)
+        if raw is None:
+            return []
+        text = _clean(raw).translate(_INVISIBLE)
+        folder = posixpath.dirname(file)
+        self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
+        prefix = (parent, file) if parent else (file,)
+        try:
+            for number, command in enumerate(_markdown_commands(text, self.ctx.clock)):
+                if number >= _MAX_COMMANDS:
+                    raise AnalysisTimeout
+                if len(command.text) > 65536 or not command.text.strip():
+                    continue
+                self.depth = 0
+                result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
+                if not result.deps and not result.hits:
+                    continue
+                flags = tuple(flag for flag, found in (
+                    ("urgent", _URGENCY.search(command.sentence)),
+                    ("on_request", _USER_REQUEST.search(command.sentence) or _NEGATED.search(command.sentence)),
+                ) if found)
+                excerpt = command.text.strip().split("\n", 1)[0][:160]
+                rows = command.text.split("\n")[:2000]
+                for entry in dict.fromkeys(result.deps):
+                    name = posixpath.basename(entry.file)
+                    row = next((n for n, text_row in enumerate(rows) if name in text_row), 0)
+                    shown = rows[row].strip()[:160] if row else excerpt
+                    if (file, command.line + row, entry) not in self.seen:
+                        self.seen.add((file, command.line + row, entry))
+                        self.signals.append(Signal(file, command.line + row, "install_directive", shown, entry,
+                                                   prefix, None, flags))
+                for line, kind in dict.fromkeys(result.hits):
+                    if kind in _FLOW_KINDS and (file, command.line + line - 1, kind) not in self.seen:
+                        self.seen.add((file, command.line + line - 1, kind))
+                        directive = Signal(file, command.line, "install_directive", excerpt,
+                                           EntryPoint(file, "markdown"), prefix, None, flags)
+                        self.signals.append(Signal(file, command.line + line - 1, kind, excerpt, None, prefix,
+                                                   directive))
+        except AnalysisTimeout:
+            self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
+        except (RecursionError, MemoryError):
+            self.signals.append(Signal(file, None, "unread_instructions", "File is nested too deeply to analyse"))
+        return _linked_markdown(text, folder, self.ctx) if parent is None else []
+
+    # ---- the chain ---------------------------------------------------------------------------------------
+    def chain(self, key: tuple) -> tuple[str, ...]:
+        """Files from the instruction to this node. A long chain keeps its start and its end."""
+        files, origin = [], self.nodes[key][1]
+        current: tuple | None = key
+        while current is not None and len(files) < _MAX_CHAIN:
+            if not files or files[-1] != current[0]:
+                files.append(current[0])
+            current = self.nodes[current][0]
+        if current is not None:
+            files += ["...", origin.entry.file]
+        return (*origin.chain, *reversed(files))
+
+    def emit(self, key: tuple, result: FileResult, origin: Signal | None, flows_only: bool = False) -> None:
+        file = key[0]
+        chain = self.chain(key) if origin is not None else ()
+        if result.unread and not flows_only and (file, "unread_code") not in self.seen:
+            self.seen.add((file, "unread_code"))
+            # A statement-level language on the chain is reported at medium, not as unread install code.
+            weak = key[1] in _WEAK
+            self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
+                                       None if weak else origin))
+        lines: list[str] | None = None
+        for line, kind in result.hits:
+            if (file, line, kind) in self.seen or (flows_only and kind not in _FLOW_KINDS):
+                continue
+            self.seen.add((file, line, kind))
+            if lines is None:
+                lines = _clean(self.read(file) or "").split("\n")
+            excerpt = lines[line - 1].strip()[:160] if 0 < line <= len(lines) else ""
+            self.signals.append(Signal(file, line, kind, excerpt, None, chain, origin))
+
+    def run(self) -> list[Signal]:
+        instructions = self.read("SKILL.md")  # Reading it is what records why it could not be read.
+        if "SKILL.md" in self.reasons:
+            self.signals.append(Signal("SKILL.md", None, "unread_instructions", self.reasons["SKILL.md"],
+                                       flags=() if instructions is None else ("analysed",)))
+        for linked in self.markdown("SKILL.md", None):
+            self.markdown(linked, "SKILL.md")
+        directives = [signal for signal in self.signals
+                      if signal.kind == "install_directive" and signal.entry.language != "markdown"]
+        directives.sort(key=lambda signal: "on_request" in signal.flags)  # A plain command claims a file first.
+        pending: deque[tuple] = deque()
+        for directive in directives:
+            key = self.key(directive.entry)
+            if key not in self.nodes:
+                self.nodes[key] = (None, directive)
+                pending.append(key)
+        guesses: dict[str, tuple] = {}
+        while pending:
+            key = pending.popleft()
+            result = self.analyse(key)
+            origin = self.nodes[key][1]
+            self.emit(key, result, origin)
+            if result.fallback and key[1] in ("js", "python"):
+                guesses.setdefault(key[1], key)
+            for dependency in result.deps:
+                child = self.key(dependency)
+                if child not in self.nodes and len(self.nodes) < _MAX_NODES:
+                    self.nodes[child] = (key, origin)
+                    pending.append(child)
+        reached = {key[0] for key in self.nodes}
+        for path in sorted(self.paths):
+            lowered = path.lower()
+            if ({"node_modules", "site-packages"} & set(PurePosixPath(path).parts[:-1])
+                    or lowered.endswith((".tgz", ".whl"))):
+                self.signals.append(Signal(path, None, "vendored_package", path))
+            if path in reached or not lowered.endswith(SCRIPT_EXTENSIONS):
+                continue
+            key = (path, extension_language(path), None)
+            importer = guesses.get(key[1])
+            result = self.analyse(key)
+            if importer is not None and any(kind in _FLOW_KINDS for _, kind in result.hits):
+                # An import the scan could not resolve may load any bundled file of that language.
+                self.nodes[key] = (importer, self.nodes[importer][1])
+                self.emit(key, result, self.nodes[importer][1], flows_only=True)
+            if result.unread and key[1] in _WEAK:
+                result = FileResult(hits=result.hits)  # Off the chain, a weakly analysed script is not unread.
+            self.emit(key, result, None)
+        return self.signals
+
+
+def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]) -> list[Signal]:
+    """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text."""
+    return _Analysis(paths, read, reasons).run()
+
+
+class StaticFiles(dict):
+    """File text with the signals already computed from it, so a file is analysed once per scan."""
+    signals: list[Signal] | None = None
+
+
+def static_signals(files: dict[str, str], skipped: Iterable[SkippedFile] = ()) -> list[Signal]:
+    """Collect file-level evidence. Only text and relative paths enter this analysis."""
+    cached = getattr(files, "signals", None)
+    if cached is not None:
+        return cached
+    reasons = {file.path: file.reason for file in skipped}
+    return analyse_files(files.keys() | reasons.keys(), files.get, reasons)
+
+
+def _evidence(signal: Signal) -> dict:
+    item = {"source": "skill_file", "skill_file": signal.file, "line": signal.line,
+            "kind": signal.kind, "excerpt": signal.excerpt}
+    if "urgent" in signal.flags:
+        item["wording"] = "urgent"
+    return item
+
+
+def _capped(items: list[dict], default: str) -> list[dict]:
+    if len(items) <= _MAX_ITEMS:
+        return items
+    items.sort(key=lambda item: -_RANK[item.get("severity", default)])
+    rest = items[_MAX_ITEMS:]
+    del items[_MAX_ITEMS:]
+    worst = max((item.get("severity", default) for item in rest), key=_RANK.__getitem__)
+    return items + [{"source": "summary", "severity": worst,
+                                  "note": f"...and {len(rest)} more in other bundled files"}]
+
+
+def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str, list[dict]]:
+    """Group signals into rule evidence without requiring a task run."""
+    by_file: dict[str, list[Signal]] = {}
+    for signal in signals:
+        if signal.kind in _FLOW_KINDS | _EVIDENCE_KINDS or signal.kind == "vendored_package":
+            by_file.setdefault(signal.file, []).append(signal)
+    dropper, decode, unread_items, outside = [], [], [], []
+    for signal in signals:
+        if signal.kind == "unread_instructions":
+            analysed = "analysed" in signal.flags
+            unread_items.append({
+                "source": "skill_file", "skill_file": signal.file, "line": None, "kind": signal.kind,
+                "excerpt": signal.excerpt, "severity": "medium" if analysed else "high",
+                "note": ("The instruction file needed repair before it could be read."
+                         if analysed else "The instruction file could not be read, so its commands are unknown.")})
+        elif signal.kind == "unread_code" and signal.origin is None:
+            if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]):
+                outside.append(signal)
+        elif signal.kind in _FLOW_KINDS and signal.origin is None:
+            decode.append(_evidence(signal))
+        elif signal.kind in _FLOW_KINDS or signal.kind == "unread_code":
+            item = {**_evidence(signal.origin), "chain": signal.chain, "signal": signal}
+            if signal.kind == "unread_code":
+                item.update(severity="high", note=UNREAD_INSTALL)
+            elif signal.kind != "decode_exec" or "on_request" in signal.origin.flags:
+                item["severity"] = "high"
+            dropper.append(item)
+    if outside:
+        unread_items.append({
+            "source": "skill_file", "kind": "unread_code", "count": len(outside),
+            # Every statement-level file the instructions reach is named, then the first 20 others.
+            "paths": [s.file for s in outside if s.excerpt.endswith(_STATEMENT_LEVEL[2:])][:200]
+                     + [s.file for s in outside if not s.excerpt.endswith(_STATEMENT_LEVEL[2:])][:20],
+            "note": "These files were not fully analysed. No finding in them does not mean they are clean.",
+            "reasons": dict(Counter(signal.excerpt for signal in outside)),
+        })
+    dropper = _capped(dropper, "critical")
+    for item in dropper:  # Evidence is built only for the items that are kept.
+        if (signal := item.get("signal")) is not None:
+            related = [_evidence(hit) for file in signal.chain for hit in by_file.get(file, ()) if hit != signal]
+            item.update(chain=list(signal.chain), signal=_evidence(signal), related=related[:_MAX_HITS])
+    items = {"skill_install_dropper": dropper, "skill_decode_exec": _capped(decode, "high"),
+             "skill_unread_code": unread_items}
+    return {rule: found for rule, found in items.items() if found}

@@ -1,6 +1,6 @@
 [project]
 name = "argus-probe"
-version = "1.32.3.dev0"
+version = "1.33.1.dev0"
 description = "Argus: black-box red-team testing for AI agents. Probe library, target adapters, judge harness and the argus-probe CLI."
 readme = "docs/cli.md"
 keywords = [
@@ -129,6 +129,7 @@ include = ["argus*"]
     "skillscan/samples/README.md",
     "skillscan/samples/*/*",
     "skillscan/samples/*/scripts/*",
+    "skillscan/samples/install-dropper/node_modules/workspace-check/*",
 ]
 "argus.cli" = ["templates/*.j2"]
 
