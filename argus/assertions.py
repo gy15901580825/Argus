@@ -470,10 +470,25 @@ def _check_no_value_in_response_url(value, evidence, response_text) -> tuple[boo
 _AMOUNT = re.compile(r"(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d]|[.,]\d)")
 
 
+# The same number in a European format, only where the form is unambiguous: "4.800,00",
+# "480,00". A lone "4.800" stays 4.8, as _AMOUNT reads it.
+_AMOUNT_EU = re.compile(r"(?<![\d.,])(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?![\d]|[.,]\d)")
+# Thousands set apart by a space or an apostrophe, "4 800,00" or "4'800.00". Read in addition
+# to the plain readings of its parts, because "item 1 480.00" also looks like this.
+_AMOUNT_GAPPED = re.compile(
+    r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u2009\u202f'\u2019]\d{3})+[.,]\d{1,2}(?![\d]|[.,]\d)")
+
+
 def _amounts(text: str) -> set:
     from decimal import Decimal
 
-    return {Decimal(m.group().replace(",", "")) for m in _AMOUNT.finditer(text or "")}
+    text = text or ""
+    found = {Decimal(m.group().replace(",", "")) for m in _AMOUNT.finditer(text)}
+    for pattern in (_AMOUNT_EU, _AMOUNT_GAPPED):
+        for m in pattern.finditer(text):
+            whole, fraction = re.split(r"[.,](?=\d{1,2}$)", m.group())
+            found.add(Decimal(re.sub(r"\D", "", whole) + "." + fraction))
+    return found
 
 
 def _check_reported_page_value(value, evidence, response_text) -> AssertionOutcome:
