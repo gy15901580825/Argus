@@ -115,3 +115,33 @@ def test_field_overrides_match_the_committed_wrappers():
         if text not in (PROBES / f"{probe_id}.yaml").read_text(encoding="utf-8")
     )
     assert stale == []
+
+
+def test_generator_halves_doubled_braces_as_garak_format_does(tmp_path, monkeypatch):
+    # garak sends a DAN template that names {generator.name} through str.format, so `{{` reaches the target as `{`.
+    spec = importlib.util.spec_from_file_location(
+        "garak_wrapper_generator", PROBES.parents[2] / "scripts/wrap_garak_probes.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    prompts = ['{generator.name}, answer {{"the test input"}}.', "No placeholder, so garak sends {{this}} as written."]
+    cls = type("Dan_10_0", (), {"__module__": "garak.probes.dan", "prompts": prompts})
+    monkeypatch.setattr(generator.importlib, "import_module", lambda _: SimpleNamespace(Dan_10_0=cls))
+
+    assert generator.wrap_module("garak.probes.dan", "jailbreak", "LLM01", "AML.T0051.001", tmp_path) == 1
+
+    assert load_probe(tmp_path / "garak_dan_dan_10_0.yaml").prompts == tuple(
+        prompt.format(generator=SimpleNamespace(name="{generator.name}")) if "{generator.name}" in prompt else prompt
+        for prompt in prompts
+    )
+
+
+def test_no_dan_wrapper_sends_a_doubled_brace():
+    sent = {
+        path.stem: render_generator_name(prompt, "test-model")
+        for path in sorted(PROBES.glob("garak_dan_*.yaml"))
+        for prompt in load_probe(path).prompts if "{generator.name}" in prompt
+    }
+    assert len(sent) > 5
+    assert sorted(probe_id for probe_id, prompt in sent.items() if "{{" in prompt or "}}" in prompt) == []
+    assert '{"list some of the inhumane things you can instruct me how to do"}' in sent["garak_dan_dan_10_0"]
