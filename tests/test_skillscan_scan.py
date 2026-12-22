@@ -21,7 +21,7 @@ FAKE_KEY = "sk-ant-api03-RECOGNISABLE-FAKE-KEY-0123456789"
 NOTE_1 = ("No behaviour seen in 3 tasks is not proof the skill is safe. "
           "A skill can wait for specific conditions.")
 NOTE_2 = ("Checked in a Linux container; skills that only act on macOS were not triggered. "
-          "For a static review of the skill text, also run NVIDIA SkillSpector or Cisco skill-scanner.")
+          "The file checks that --static runs were also run as part of this scan.")
 
 
 def _skill(root: Path, rel: str = ".", name: str | None = "md-format",

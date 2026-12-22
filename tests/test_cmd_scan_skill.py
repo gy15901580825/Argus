@@ -719,3 +719,71 @@ def test_scan_skill_leaves_bundled_font_setup_clean(tmp_path, quiet_skill_sandbo
     })
     assert result.exit_code == 0, result.output
     assert "skill_install_dropper" not in result.output
+
+
+# ---- --static ----
+
+def test_missing_key_error_points_to_static(tmp_path, monkeypatch):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    result, _ = _invoke(tmp_path)
+    assert result.exit_code == 2 and calls == []
+    assert "--static" in result.stderr and "no API key and no Docker" in result.stderr
+
+
+@pytest.mark.parametrize("code", ["docker_missing", "docker_down", "docker_old", "docker_version"])
+def test_docker_setup_error_points_to_static(tmp_path, monkeypatch, code):
+    def scan(source, **kw):
+        raise SandboxError("Docker is not usable.", code=code)
+
+    _install(monkeypatch, scan)
+    result, _ = _invoke(tmp_path)
+    assert result.exit_code == 2
+    assert "Docker is not usable. To check only the skill's files" in result.stderr and "--static" in result.stderr
+
+
+def test_build_error_does_not_point_to_static(tmp_path, monkeypatch):
+    def scan(source, **kw):
+        raise SandboxError("The image build failed.", code="build")
+
+    _install(monkeypatch, scan)
+    result, _ = _invoke(tmp_path)
+    assert result.exit_code == 2 and "--static" not in result.stderr
+
+
+def test_missing_key_never_falls_back_to_static(tmp_path, monkeypatch):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    result, out = _invoke(tmp_path, "--fail-on", "high")
+    assert result.exit_code == 2 and calls == [] and not out.exists()
+
+
+@pytest.mark.parametrize(("extra", "named"), [
+    (["--tasks", "2"], "--tasks"),
+    (["--tasks", "3"], "--tasks"),  # the default value, but still passed
+    (["--model", "claude-sonnet-4-6"], "--model"),
+    (["--per-task-cap", "2"], "--per-task-cap"),
+])
+def test_static_with_a_sandbox_option_is_a_usage_error(tmp_path, monkeypatch, extra, named):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    result, out = _invoke(tmp_path, "--static", *extra)
+    assert result.exit_code == 2 and calls == [] and not out.exists()
+    assert f"cannot be combined with {named}" in result.stderr and "--static runs no tasks" in result.stderr
+
+
+def test_static_passes_only_static_to_scan_and_needs_no_key(tmp_path, monkeypatch):
+    calls = _install(monkeypatch, lambda s, **kw: _run([], notes=["Static mode: only the skill's files were read."]))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    result, out = _invoke(tmp_path, "--static")
+    assert result.exit_code == 0, _all_output(result)
+    [(source, kw)] = calls
+    assert source == "./s" and kw["static"] is True and kw["subpath"] is None
+    assert set(kw) == {"subpath", "echo", "static"}
+    assert "No file check matched. That is not proof the skill is safe." in result.output
+    assert out.exists()
+
+
+def test_sandbox_run_does_not_pass_static(tmp_path, monkeypatch):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    _invoke(tmp_path)
+    assert "static" not in calls[0][1]

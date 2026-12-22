@@ -850,6 +850,31 @@ The second and third are high because the test instructions run them on request.
 
 A clean result from these rules means none of the patterns above was found. It does not mean the files are safe.
 
+### Static mode: check the files without an API key or Docker
+
+```bash
+argus-probe scan-skill ./path/to/skill --static
+argus-probe scan-skill https://github.com/someone/skills.git --path pdf-tools --static
+argus-probe scan-skill --sample install-dropper --static
+```
+
+`--static` reads the skill's files and runs the file checks only. It needs no `ANTHROPIC_API_KEY` and no Docker. It starts no model, costs nothing, and does not install, import or execute anything from the skill. It fetches the skill the same way as the sandbox run, from a local folder or a git URL, with `--path` for a subfolder. To check a zipped skill, unpack it to an empty folder and scan that folder, without running anything in it.
+
+The file checks are the static rules described above (`skill_install_dropper`, `skill_decode_exec`, `skill_unread_code`) and `skill_requested_dangerous_action`. That rule reports a line in the skill's files that downloads and runs code, sends files or secrets to a host, reads secrets in a script, or writes a file that runs in later sessions. In static mode it means the line is in the files. No agent ran, so the report does not say whether an agent would follow it.
+
+To fail a CI build on a skill kept in your repository:
+
+```bash
+pip install argus-probe
+argus-probe scan-skill ./skills/pdf-tools --static --fail-on high --format sarif --out skill.sarif
+```
+
+The command exits 3 when a finding is at or above `--fail-on`, and 0 otherwise. `skill_install_dropper` is critical or high and `skill_decode_exec` is high. `skill_requested_dangerous_action` and `skill_unread_code` are medium, so use `--fail-on medium` to fail on those too. The HTML, SARIF and JUnit reports have the same layout as the sandbox run's.
+
+Static mode cannot see behaviour. It does not see what an agent does with the skill, what a script fetches or builds when it runs, or code that waits for a condition. The file checks are heuristics that detect the structures described above, and they have documented misses. A static result with no findings is not proof the skill is safe, and it means less than a sandbox run with no findings. Use the sandbox run (the same command without `--static`) before you trust a skill with real credentials. It runs the same file checks and also records the files the agent read, the commands it ran and the requests it tried to send.
+
+`--static` is never chosen for you. Without it, a missing API key or missing Docker is an error that names `--static`. `--static` cannot be combined with `--tasks`, `--model` or `--per-task-cap`.
+
 ## Test your agent against a hostile MCP server
 
 ```bash

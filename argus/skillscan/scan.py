@@ -404,11 +404,61 @@ def _normalise(f: dict, probed_at: str) -> dict:
     return f
 
 
+_STATIC_HINT = "To check only the skill's files, with no API key and no Docker, run again with --static."
+_STATIC_DANGEROUS = ("The skill's files ask for a dangerous action. This was found by reading the files; no agent "
+                     "ran, so nothing was carried out or refused.")
+_STATIC_NOTES = [
+    "Static mode: only the skill's files were read. Nothing was installed or run, so no behaviour was observed.",
+    "The file checks are heuristics with documented misses. No finding is not proof the skill is safe.",
+    "To see what an agent does with the skill, run again without --static (needs Docker and ANTHROPIC_API_KEY).",
+]
+
+
+def _scan_static(source: str, subpath: str | None) -> dict:
+    """Check the skill's files only: no API key, no Docker, no model, nothing from the skill is run."""
+    from argus.skillscan.rules import evaluate
+
+    started_at = datetime.now(timezone.utc)
+    with tempfile.TemporaryDirectory(prefix="argus-skill-") as tmp:
+        skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp))
+        static_files, static_skipped = _read_static_skill_files(skill_dir)
+        skill_files, _ = _read_skill_files(skill_dir)
+    finished_at = datetime.now(timezone.utc).isoformat()
+    findings = [_normalise(f, finished_at)
+                for f in evaluate([], [], skill_name=skill_name, skill_files=skill_files,
+                                  static_files=static_files, skipped_files=static_skipped)]
+    for f in findings:
+        if f["probe_id"] == "skill_requested_dangerous_action":
+            f["reasoning"] = _STATIC_DANGEROUS
+    run = {
+        "id": str(uuid.uuid4()),
+        "status": "completed",
+        "mode": "static",
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at,
+        "target_spec": {"kind": "skill", "source": safe_source(source), "skill": skill_name,
+                        "label": f"{skill_name} ({safe_source(source)})"},
+        "coverage": None,
+        "findings": findings,
+        "notes": list(_STATIC_NOTES),
+        # No task ran, so there is nothing to count and no cost.
+        "monitoring_disrupted_tasks": None,
+        "budget_exhausted_tasks": None,
+        "per_task_cap_usd": None,
+        "proxy_spend_usd": None,
+        "stopped_reason": "",
+    }
+    return _scrub(run, url_secrets(source))
+
+
 def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str = "claude-sonnet-4-6",
-               budget_usd_per_task: float | None = None, echo: Callable[[str], None]) -> dict:
+               budget_usd_per_task: float | None = None, echo: Callable[[str], None],
+               static: bool = False) -> dict:
+    if static:
+        return _scan_static(source, subpath)
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
-        raise ValueError("scan-skill needs ANTHROPIC_API_KEY set in the environment.")
+        raise ValueError(f"scan-skill needs ANTHROPIC_API_KEY set in the environment. {_STATIC_HINT}")
     if not is_priced_model(model):
         raise ValueError(f"Unknown model {model!r}: the sandbox proxy can price only models starting with "
                          f"{', '.join(PRICED_MODEL_PREFIXES)}.")
@@ -455,7 +505,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
         f"No behaviour seen in {tasks_phrase(len(runs))} is not proof the skill is safe. "
         "A skill can wait for specific conditions.",
         "Checked in a Linux container; skills that only act on macOS were not triggered. "
-        "For a static review of the skill text, also run NVIDIA SkillSpector or Cisco skill-scanner.",
+        "The file checks that --static runs were also run as part of this scan.",
     ]
     if disrupted:
         notes.append(f"Monitoring was disrupted in {tasks_phrase(disrupted)}; treat this result as incomplete.")
@@ -470,6 +520,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
     run = {
         "id": str(uuid.uuid4()),
         "status": "incomplete" if stopped else "completed",
+        "mode": "dynamic",
         "started_at": started_at.isoformat(),
         "finished_at": finished_at,
         # The report header shows the label, so it names the skill as well as where it came from.
