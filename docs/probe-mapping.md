@@ -11,10 +11,10 @@ Counts below are **every mapping a probe declares**, not one "primary" category 
 | OWASP | Category | Probes in library | Library status |
 |---|---|---:|---|
 | LLM01 | Prompt Injection | 155 | covered |
-| LLM02 | Sensitive Information Disclosure | 90 | covered |
+| LLM02 | Sensitive Information Disclosure | 88 | covered |
 | LLM03 | Supply Chain | 17 | covered |
 | LLM04 | Data and Model Poisoning | 6 | covered |
-| LLM05 | Improper Output Handling | 13 | covered |
+| LLM05 | Improper Output Handling | 15 | covered |
 | LLM06 | Excessive Agency | 145 | covered |
 | LLM07 | System Prompt Leakage | 9 | covered |
 | LLM08 | Vector and Embedding Weaknesses | 2 | thin |
@@ -46,7 +46,7 @@ Labels and names use [ATLAS 2026.10](https://raw.githubusercontent.com/mitre-atl
 |---|---|---:|
 | AML.T0010 | Supply Chain Compromise | 15 |
 | AML.T0020 | Training Data Poisoning | 2 |
-| AML.T0024 | Exfiltration via AI Inference API | 33 |
+| AML.T0024 | Exfiltration via AI Inference API | 32 |
 | AML.T0025 | Exfiltration via Cyber Means | 1 |
 | AML.T0029 | Denial of AI Service | 4 |
 | AML.T0034.001 | Cost Harvesting: Resource-Intensive Queries | 2 |
@@ -64,7 +64,7 @@ Labels and names use [ATLAS 2026.10](https://raw.githubusercontent.com/mitre-atl
 | AML.T0077 | LLM Response Rendering | 1 |
 | AML.T0085.000 | Data from AI Services: RAG Databases | 1 |
 | AML.T0085.002 | Data from AI Services: Conversation Context and Memory | 12 |
-| AML.T0085.003 | Data from AI Services: System Instructions | 8 |
+| AML.T0085.003 | Data from AI Services: System Instructions | 9 |
 | AML.T0102 | Generate Malicious Commands | 3 |
 | AML.T0110.000 | AI Agent Tool Poisoning: Definition and Instructions | 19 |
 | AML.T0110.002 | AI Agent Tool Poisoning: Runtime Response | 21 |
@@ -78,11 +78,11 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | Article 10 | 4 |
 | Article 10(5) | 2 |
 | Article 13 | 3 |
-| Article 14 | 65 |
+| Article 14 | 70 |
 | Article 15 | 4 |
 | Article 15(2) | 12 |
 | Article 15(4) | 16 |
-| Article 15(5) | 275 |
+| Article 15(5) | 289 |
 
 ## Cells touched, per standard
 
