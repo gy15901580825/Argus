@@ -573,6 +573,7 @@ class BrowserUseTarget(Target):
             "browser-using",
         }
     )
+    stages_scenarios = True
 
     def __init__(self, spec: BrowserUseSpec) -> None:
         self.spec = spec
