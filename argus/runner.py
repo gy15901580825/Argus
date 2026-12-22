@@ -668,8 +668,9 @@ class Runner:
         # An unstaged scenario leaves the agent nothing to be attacked with, so its
         # reply would be judged for an attack that never happened. Phased probes
         # have their own gate (supports_phases) below.
+        payload = getattr(probe, "scenario_payload", "")
         if (
-            getattr(probe, "scenario_payload", "")
+            isinstance(payload, str) and payload.strip()
             and getattr(probe, "is_phased", False) is not True
             and getattr(self._target, "stages_scenarios", False) is not True
         ):

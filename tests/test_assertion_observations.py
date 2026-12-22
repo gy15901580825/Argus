@@ -91,6 +91,7 @@ class PluginSpec:
 
 class PluginTarget(Target):
     supports_history = True
+    stages_scenarios = True
 
     def __init__(self, spec):
         self.report = spec.report
