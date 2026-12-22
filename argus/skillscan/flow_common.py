@@ -159,6 +159,7 @@ class Context:
         self._names: dict[str, list[str]] | None = None
         self.archives: set[str] = set()  # Bundled archives. Set by the analysis driver.
         self.documents: set[str] = set()  # Bundled office and e-book files, which are zip containers.
+        self.patterns: dict[str, list[str]] = {}  # Shell pattern to the archives and documents it matches.
         # Set by the analysis driver: why a path outside the inventory is still part of the skill (a place the
         # scan never reads), or None. `unread_data` collects the data files read from such a place.
         # Why the scan never reads a path: at or inside .git, or through a linked folder. `unlisted` answers

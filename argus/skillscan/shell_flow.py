@@ -150,12 +150,15 @@ def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *,
     # pip install ./pkg.whl, unzip payload.zip, --find-links=./wheels.zip, file:./pkg.tgz: any command that
     # names a bundled archive. unzip template.docx, pip install ./report.xlsx, java -jar deck.pptx: a command
     # that unpacks, installs or runs a document uses it as an archive.
-    unpacks = bool(ctx.archives or ctx.documents) and _unpacks(found, words)
-    for names in (ctx.archives, ctx.documents if unpacks else ()):
+    unpacked = _unpacked(found, words) if ctx.archives or ctx.documents else []
+    seen = {entry.file for entry in entries}
+    for names, named, patterns in ((ctx.archives, words[found.skip + 1:], False), (ctx.archives, unpacked, True),
+                                   (ctx.documents, unpacked, True)):
         if names:
-            for word in words[found.skip + 1:]:
-                for path in _named(word.rsplit("=", 1)[-1].removeprefix("file:"), folders, ctx, names, unpacks):
-                    if all(entry.file != path for entry in entries):
+            for word in named:
+                for path in _named(word.rsplit("=", 1)[-1].removeprefix("file:"), folders, ctx, names, patterns):
+                    if path not in seen:
+                        seen.add(path)
                         entries.append(EntryPoint(path, None))
     return entries
 
@@ -168,32 +171,55 @@ def _named(word: str, folders: tuple[str, ...], ctx: Context, names: set[str], p
         return [path] if path in names else []
     if not patterns or len(word) > MAX_PATH or word.startswith("/"):
         return []
-    ctx.clock.check()
     found = []
     for folder in dict.fromkeys((*folders, "")):
-        match = re.compile(fnmatch.translate(posixpath.normpath(posixpath.join(folder, word)))).match
-        found += [name for name in names if match(name)]
-    return sorted(set(found))
+        pattern = posixpath.normpath(posixpath.join(folder, word))
+        matched = ctx.patterns.get(pattern)
+        if matched is None:  # Each pattern is matched against the bundled archives and documents once.
+            ctx.clock.check()
+            match = re.compile(fnmatch.translate(pattern)).match
+            matched = ctx.patterns[pattern] = [name for name in sorted(ctx.archives | ctx.documents) if match(name)]
+        found += [name for name in matched if name in names]
+    return list(dict.fromkeys(found))
 
 
-_UNPACKERS = {"unzip", "funzip", "tar", "bsdtar", "gtar", "7z", "7za", "7zr", "7zz", "jar", "ditto"}
-_INSTALLERS = {"pip", "pip3", "pipx", "uv", "npm", "pnpm", "yarn", "bun", "easy_install"}
-_UNPACK_MODULES = {"zipfile", "tarfile", "zipapp", "pip", "uv", "easy_install"}
+_TAR = {"tar", "bsdtar", "gtar"}
+_SEVEN_ZIP = {"7z", "7za", "7zr", "7zz"}
+_INSTALLERS = {"uv", "npm", "pnpm", "yarn", "bun", "easy_install"}
+_RUNNERS = {"npx", "bunx", "pnpx", "uvx", "pipx"}  # They install what they are given, then run it.
+_INSTALL_VERBS = {"install", "i", "add", "wheel"}
 
 
-def _unpacks(found: Invocation, words: list[str]) -> bool:
-    """True when the command unpacks, installs or runs the archives it names. A script that is handed a
-    document as data (python scripts/fill.py template.docx) does not."""
+def _unpacked(found: Invocation, words: list[str]) -> list[str]:
+    """The words of a command that name what it unpacks, installs or runs. Empty for a command that only
+    lists an archive, packs one, or hands a file to a script as data (python scripts/fill.py template.docx)."""
     program, rest = found.program, words[found.skip + 1:]
-    if program == "busybox":
-        return bool(rest) and rest[0] in _UNPACKERS
-    if program == "java":
-        return any(word in ("-jar", "-cp", "-classpath", "--class-path") for word in rest)
-    if program in _INSTALLERS:
-        return any(word in ("install", "i", "add") for word in rest)
+    if program == "busybox" and rest:
+        program, rest = rest[0], rest[1:]
+    short = {letter for word in rest if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
     if found.module is not None:
-        return words[found.module].split(".")[0] in _UNPACK_MODULES
-    return program in _UNPACKERS
+        program, rest = words[found.module].split(".")[0], words[found.module + 1:]
+        if program in ("zipfile", "tarfile"):
+            return rest if {"-e", "--extract"} & set(rest) else []
+        return rest if program == "zipapp" or (program in ("pip", "uv") and _INSTALL_VERBS & set(rest)) else []
+    if program in _INSTALLERS or re.fullmatch(r"pip[\d.]*", program):
+        return rest if _INSTALL_VERBS & set(rest) else []
+    if program in _RUNNERS:
+        return rest
+    if program == "java":
+        # The archive that is run or loaded from, not the arguments of the program.
+        return [part for option, value in zip(rest, rest[1:])
+                if option in ("-jar", "-cp", "-classpath", "--class-path") for part in value.split(":")]
+    if program in ("unzip", "funzip"):
+        return [] if short & set("ltvZz") else rest
+    if program in _TAR or program == "jar":
+        mode = short | set(rest[0] if rest and not rest[0].startswith("-") else "")
+        return rest if "x" in mode or {"--extract", "--get"} & set(rest) else []
+    if program in _SEVEN_ZIP:
+        return rest if rest[:1] in (["x"], ["e"]) else []
+    if program == "ditto":
+        return rest if "x" in short else []
+    return []
 
 
 def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare: bool,

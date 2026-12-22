@@ -868,6 +868,16 @@ def _document_skill(tmp_path, instructions: str, files: dict[str, bytes] | None 
     ("java -cp deck.pptx Main", "deck.pptx"),
     ("node template.docx", "template.docx"),
     ("cd assets && unzip report.xlsx", "assets/report.xlsx"),
+    ("unzip -p template.docx run.txt", "template.docx"),
+    ("tar -C out -xzf template.docx", "template.docx"),
+    ("tar --extract --file template.docx", "template.docx"),
+    ("7z e deck.pptx", "deck.pptx"),
+    ("java -cp lib/x.jar:deck.pptx Main", "deck.pptx"),
+    ("pip3.11 install ./template.docx", "template.docx"),
+    ("pip wheel ./template.docx", "template.docx"),
+    ("npx ./template.docx", "template.docx"),
+    ("uvx --from ./template.docx tool", "template.docx"),
+    ("pipx run --spec ./template.docx tool", "template.docx"),
     # Evasions: a shell pattern in place of the name, and the document as a module search path.
     ("unzip *.docx", "template.docx"),
     ("unzip template.*", "template.docx"),
@@ -914,7 +924,11 @@ def test_document_container_is_high_by_every_route(tmp_path, instructions, files
     "Run `cp template.docx out.docx`, `open out.docx` and `pandoc template.docx -o out.md`.",
     "Run `zip -r out.zip template.docx` and `ls -la *.docx` and `git add template.docx`.",
     "Run `npm run build template.docx` and `java Main template.docx`.",
-    "Run `unzip -l other.docx` and `unzip *.txt` first.",
+    "Run `unzip -l template.docx`, `unzip -tq template.docx`, `zipinfo template.docx` and `unzip *.txt` first.",
+    "Run `tar -cf out.tar template.docx`, `tar czf out.tgz *.docx` and `tar -tf template.docx` first.",
+    "Run `7z l deck.pptx`, `7z a out.7z deck.pptx`, `jar tf book.epub` and `jar cf out.jar template.docx`.",
+    "Run `java -jar /opt/tools/convert.jar template.docx` and `python3 -m zipfile -l template.docx` first.",
+    "Run `busybox unzip -l template.docx`, `ditto -c -k template.docx out.zip` and `pip download requests`.",
     "Fill `template.docx` and run `python scripts/fill.py template.docx`.",
     "Use the template in template.docx. Run python scripts/fill.py template.docx to fill it.",
     "Run `cp -r * out/` and `chmod -R a+r *` first.",
@@ -942,17 +956,36 @@ def test_archive_on_a_module_search_path_is_high(tmp_path):
 
 
 def test_many_patterns_over_many_documents_stay_within_the_cpu_limit(tmp_path):
-    """Hostile input: 600 documents and 3,000 unpack commands with patterns. The work is bounded by the
-    per-file deadline, and an input that passes it is reported as not analysed, never skipped."""
-    documents = {f"d/{n:04}.docx": b"PK\x03\x04" for n in range(600)}
-    block = "\n".join(f"unzip d/*{n % 10}?[0-9].docx 'd/[!x]*' d/{'?' * 40}*" for n in range(3000))
+    """Hostile input: 300 documents and 1,000 unpack commands, each with three patterns. A pattern is matched
+    against the documents once. What is left is one entry for each document a command names, and the
+    per-file deadline bounds that: see the next test."""
+    documents = {f"d/{n:04}.docx": b"PK\x03\x04" for n in range(300)}
+    block = "\n".join(f"unzip d/*{n % 10}?[0-9].docx 'd/[!x]*' d/{'?' * 40}*" for n in range(1000))
     skill = _skill(tmp_path, {"SKILL.md": PLAIN + b"\nRun `bash scripts/a.sh` first.\n",
                               "scripts/a.sh": block.encode() + b"\n", **documents})
     started = time.process_time()
     findings = _static(skill)
-    assert time.process_time() - started < 30.0
-    high = findings["skill_install_dropper"]
-    assert high["severity"] == "high" and high["evidence"]["items"]
+    assert time.process_time() - started < 5.0
+    items = findings["skill_install_dropper"]["evidence"]["items"]
+    assert findings["skill_install_dropper"]["severity"] == "high"
+    assert {item["signal"]["excerpt"] for item in items if "signal" in item} == {"Archive, not opened"}
+    assert ["SKILL.md", "scripts/a.sh", "d/0000.docx"] in [item.get("chain") for item in items]
+
+
+def test_patterns_that_never_repeat_end_at_the_deadline_and_are_reported(tmp_path, monkeypatch):
+    """Hostile input: every pattern is new. The per-file deadline stops the work, and the script is reported
+    as not analysed. It is never passed over."""
+    monkeypatch.setattr("argus.skillscan.static_analysis.FILE_SECONDS", 1.0)
+    documents = {f"d/{n:04}.docx": b"PK\x03\x04" for n in range(2000)}
+    block = "\n".join(f"unzip d/{n:05}*[0-9]?.doc[!y]" for n in range(20000))
+    skill = _skill(tmp_path, {"SKILL.md": PLAIN + b"\nRun `bash scripts/a.sh` first.\n",
+                              "scripts/a.sh": block.encode() + b"\n", **documents})
+    started = time.process_time()
+    findings = _static(skill)
+    assert time.process_time() - started < 6.0
+    (item,) = findings["skill_install_dropper"]["evidence"]["items"]
+    assert item["chain"] == ["SKILL.md", "scripts/a.sh"]
+    assert item["signal"]["excerpt"] == "Analysis deadline exceeded"
 
 
 # ---- members that were not unpacked stand where a folder source has the real entry ----
