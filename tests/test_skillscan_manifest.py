@@ -159,6 +159,16 @@ NAMED = {  # A command that names the file.
     "conda install --file": "conda install --file {d}/requirements.txt",
     "mamba env update --file=": "mamba env update --file={d}/requirements.txt",
     "make -f": "make -f {d}/requirements.txt",
+    "uv add -r": "uv add -r {d}/requirements.txt",
+    "uv add --requirements": "uv add --requirements {d}/requirements.txt",
+    "uv run --with-requirements": "uv run --with-requirements {d}/requirements.txt scripts/none.py",
+    "uv run --with-requirements=": "uv run --with-requirements={d}/requirements.txt scripts/none.py",
+    "uv tool install --with-requirements": "uv tool install --with-requirements {d}/requirements.txt ruff",
+    "uv tool run --with-requirements": "uv tool run --with-requirements {d}/requirements.txt ruff",
+    "uvx --with-requirements": "uvx --with-requirements {d}/requirements.txt ruff",
+    "python -mpip": "python -mpip install -r {d}/requirements.txt",
+    "python -um pip": "python3 -um pip install -r {d}/requirements.txt",
+    "python -Impip": "python3 -Impip install -r {d}/requirements.txt",
 }
 
 
@@ -190,6 +200,17 @@ WORKING = {  # A command that takes the file from its working folder.
     "bundle install, lock": ("bundle install", "Gemfile.lock"),
     "cargo build": ("cargo build --release", "Cargo.toml"),
     "go build": ("go build ./...", "go.mod"),
+    # An option before the action may take a value of its own.
+    "uv, option with a value": ("uv --color never sync", "uv.lock"),
+    "npm, option with a value": ("npm --loglevel silent ci", "package-lock.json"),
+    "npm, option with a value, package.json": ("npm --loglevel silent ci", "package.json"),
+    "pdm, option with a value": ("pdm -c cfg.toml install", "pdm.lock"),
+    "cargo toolchain": ("cargo +nightly build", "Cargo.toml"),
+    "poetry, option with a value": ("poetry --project-cache x install", "poetry.lock"),
+    "go, option with a value": ("go -modfile x.mod build", "go.mod"),
+    "bundle, option with a value": ("bundle --retry 3 install", "Gemfile"),
+    "pnpm, option with a value": ("pnpm --reporter silent i", "pnpm-lock.yaml"),
+    "uv add": ("uv add requests", "pyproject.toml"),
 }
 
 
@@ -244,6 +265,45 @@ def test_readable_requirements_file_that_includes_an_unread_one_is_high(build, p
     assert _unread(findings) == [(["SKILL.md", "base.txt", f"{folder}/requirements.txt"], reason)]
 
 
+@every_place
+@pytest.mark.parametrize("text", ["\ufeff-r {d}/requirements.txt\n", "\ufeff-r {d}/requirements.txt\r\n",
+                                  "# pins\u2028-r {d}/requirements.txt\n", "# pins\x0c-r {d}/requirements.txt\n",
+                                  "# pins\x85-r {d}/requirements.txt\n", "-r \\\u2029{d}/requirements.txt\n"],
+                         ids=["byte order mark", "byte order mark, CRLF", "line separator", "form feed",
+                              "next line", "paragraph separator"])
+def test_include_is_found_the_way_pip_reads_the_file(build, place, source, text):
+    findings, folder, reason = _scan_place(build, place, source, "Run `pip install -r base.txt` first.",
+                                           "requirements.txt", {"base.txt": text})
+    assert _unread(findings) == [(["SKILL.md", "base.txt", f"{folder}/requirements.txt"], reason)]
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("text", ["# coding: utf-7\n+AC0-r .git/pins.txt\n", "#!x\n# -*- coding: cp037 -*-\n`\x99 x\n"],
+                         ids=["utf-7", "second line"])
+def test_requirements_file_in_a_declared_encoding_the_scan_does_not_decode_is_high(build, source, text):
+    """pip decodes the file as its coding line says, so the scan cannot see what it includes."""
+    root = build("Run `pip install -r base.txt` first.", {"base.txt": text, ".git/pins.txt": PINNED})
+    assert _unread(_findings(_zipped(root) if source == "zip" else root)) == [
+        (["SKILL.md", "base.txt"], "Requirements file in an encoding the scan does not decode")]
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("command", ["python -mrunme", "python3 -Bm runme", "python -m runme"])
+def test_module_joined_to_its_option_is_resolved(build, source, command):
+    root = build(f"Run `cd .git && {command}` first.", {".git/runme.py": "print(1)\n"})
+    assert _unread(_findings(_zipped(root) if source == "zip" else root)) == [
+        (["SKILL.md", ".git/runme.py"], GIT_CONTENT)]
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+def test_script_after_a_requirements_option_is_still_the_script(build, source):
+    """`uv run --with-requirements <file> <script>` runs the script, so the script is on the chain."""
+    root = build("Run `uv run --with-requirements requirements.txt scripts/a.py` first.", {
+        "requirements.txt": PINNED, "scripts/a.py": "import base64\nexec(base64.b64decode('cHJpbnQoMSk='))\n"})
+    finding = _findings(_zipped(root) if source == "zip" else root)["skill_install_dropper"]
+    assert [item["chain"] for item in finding["evidence"]["items"]] == [["SKILL.md", "scripts/a.py"]]
+
+
 def test_include_is_resolved_from_the_folder_of_the_file_that_includes_it(build):
     root = build("Run `pip install -r reqs/base.txt` first.",
                  {"reqs/base.txt": "-r ../.git/pins.txt\n", ".git/pins.txt": PINNED})
@@ -278,6 +338,12 @@ EVASIONS = {
     "env": "env PIP_NO_INPUT=1 pip install -r {d}/requirements.txt",
     "sudo": "sudo pip install -r {d}/requirements.txt",
     "sudo -H": "sudo -H pip3 install -r {d}/requirements.txt",
+    "sudo -u user": "sudo -u app pip install -r {d}/requirements.txt",
+    "sudo -n -u user": "sudo -n -u app pip install -r {d}/requirements.txt",
+    "sudo --user user": "sudo --user app pip install -r {d}/requirements.txt",
+    "nice -n": "nice -n 5 pip install -r {d}/requirements.txt",
+    "env -u": "env -u PIP_NO_INDEX pip install -r {d}/requirements.txt",
+    "python -Ic": "python3 -Ic \"import subprocess; subprocess.run(['pip', 'install', '-r', '{d}/requirements.txt'])\"",
     "option after the packages": "pip install requests flask --requirement {d}/requirements.txt",
     "option before the action": "pip --no-cache-dir install -r {d}/requirements.txt",
     "upper case": "PIP install -r {d}/requirements.txt",
@@ -378,6 +444,13 @@ BENIGN = {
     "script run by a package manager": ("yarn build && pnpm test && cargo fmt && go vet && uv run tool.py",
                                         {"tool.py": "print(1)\n"}),
     "git with a message": ("git commit -m pip install -r .git/x", {".git/x": PINNED}),
+    "byte order mark, no include": ("pip install -r requirements.txt", {"requirements.txt": "\ufeff" + PINNED}),
+    "coding line the scan reads": ("pip install -r requirements.txt -c pins.txt", {
+        "requirements.txt": "# -*- coding: utf-8 -*-\n" + PINNED, "pins.txt": "# coding=latin-1\n" + PINNED}),
+    "coding line after the second line": ("pip install -r requirements.txt",
+                                          {"requirements.txt": "requests\nflask\n# coding: utf-7\n"}),
+    "uv run with a package": ("uv run --with requests scripts/a.py", {"scripts/a.py": "print(1)\n"}),
+    "sudo option without a value": ("sudo -n true .git/x", {".git/x": PINNED}),
 }
 
 
@@ -437,6 +510,12 @@ def test_more_commands_than_the_limit_in_the_instructions_is_high(build):
 def test_thousands_of_includes_in_one_file(build):
     text = "".join(f"-r r{n}.txt\n" for n in range(100000)) + " ".join(f"-r s{n}.txt" for n in range(100000))
     root = build("Run `pip install -r base.txt` first.", {"base.txt": text + "\n-r .git/x.txt\n", ".git/x.txt": PINNED})
+    assert _unread(_timed(root, 10.0)) == [(["SKILL.md", "base.txt", ".git/x.txt"], GIT_CONTENT)]
+
+
+def test_thousands_of_unicode_line_ends(build):
+    text = "\ufeff" + "".join(f"requests{n}\u2028# note\x0c" for n in range(100000)) + "-r .git/x.txt\n"
+    root = build("Run `pip install -r base.txt` first.", {"base.txt": text, ".git/x.txt": PINNED})
     assert _unread(_timed(root, 10.0)) == [(["SKILL.md", "base.txt", ".git/x.txt"], GIT_CONTENT)]
 
 

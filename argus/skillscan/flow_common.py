@@ -88,7 +88,9 @@ def code_flag(language: str | None, flag: str) -> bool:
         return bool(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag))
     if language == "powershell":
         return flag.lower() in ("-command", "-c", "-encodedcommand", "-enc", "-ec", "-e")
-    return flag in {"js": ("-e", "--eval", "-p", "--print"), "python": ("-c",), "php": ("-r",),
+    if language == "python":  # -c, and -Ic: the options before `c` in one word take no value.
+        return bool(re.fullmatch(r"-[bBdEhiIOqsSuvx]*c", flag))
+    return flag in {"js": ("-e", "--eval", "-p", "--print"), "php": ("-r",),
                     "applescript": ("-e",)}.get(language or "", ("-e", "-E"))
 
 

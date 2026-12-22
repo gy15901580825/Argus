@@ -23,6 +23,7 @@ _VALUE_FLAGS = {
     "ruby": {"-I", "-r", "-C"}, "perl": {"-I", "-M", "-m"},
 }
 _RUN_FLAGS = {"--with", "--python", "-p", "--project", "--directory", "--from", "--group", "--extra", "--env-file",
+              "--with-requirements", "--with-editable",
               "-n", "--name", "--package", "--cwd", "--prefix", "-C", "--filter", "-w", "--workspace"}
 _LIFECYCLE = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
 _NPM_INSTALL = {"install", "i", "ci", "add", "rebuild", "install-test", "it", "install-ci-test", "cit", "link"}
@@ -37,6 +38,12 @@ _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
 _MAX_NESTING = 4
+# python -m pip, -mpip, -um pip: the options before `m` in one word take no value.
+_MODULE = re.compile(r"-[bBdEhiIOqsSuvx]*m(.*)", re.S)
+# Options of a command prefix that take the next word as their value: sudo -u app pip install.
+_PREFIX_VALUES = {"sudo": "ugChprtUDT", "doas": "uC", "env": "uC", "nice": "n", "time": "of", "exec": "a"}
+_PREFIX_LONG = {"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--unset",
+                "--adjustment"}
 
 
 class Invocation:
@@ -51,6 +58,11 @@ class Invocation:
         self.encoded = self.stdin = False
         self.requires: list[int] = []
 
+    def module_name(self) -> str:
+        """The module after -m. It may be joined to the option, as in -mpip."""
+        word = self.words[self.module]
+        return _MODULE.fullmatch(word)[1] if word.startswith("-") else word
+
 
 def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | None:
     size = len(words)
@@ -59,9 +71,10 @@ def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | 
         if "=" in word and _ASSIGNMENT.match(word):
             skip += 1
         elif word in _PREFIXES or ("/" in word and posixpath.basename(word) in _PREFIXES):
+            values = _PREFIX_VALUES.get(posixpath.basename(word), "")
             skip += 1
             while skip < size and words[skip].startswith("-"):
-                skip += 1
+                skip += 2 if len(words[skip]) == 2 and words[skip][1] in values or words[skip] in _PREFIX_LONG else 1
         else:
             break
     if skip >= size or not words[skip] or depth > 4:
@@ -109,8 +122,8 @@ def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | 
                 found.code = i + 1 if i + 1 < size else None
                 found.encoded = language == "powershell" and flag in ("-encodedcommand", "-enc", "-ec", "-e")
                 break
-            if language == "python" and word == "-m":
-                found.module = i + 1 if i + 1 < size else None
+            if language == "python" and (module := _MODULE.fullmatch(word)):
+                found.module = i if module[1] else i + 1 if i + 1 < size else None
                 break
             if language == "shell" and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", word):
                 found.stdin = True
@@ -207,7 +220,7 @@ def _unpacked(found: Invocation, words: list[str]) -> list[str]:
         program, rest = rest[0], rest[1:]
     short = {letter for word in rest if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
     if found.module is not None:
-        program, rest = words[found.module].split(".")[0], words[found.module + 1:]
+        program, rest = found.module_name().split(".")[0], words[found.module + 1:]
         if program in ("zipfile", "tarfile"):
             return rest if {"-e", "--extract"} & set(rest) else []
         return rest if program == "zipapp" or (program in ("pip", "uv") and _INSTALL_VERBS & set(rest)) else []
@@ -239,13 +252,13 @@ _FOLDER_OPTIONS = ("C", ("directory", "project", "prefix", "cwd", "dir"))
 # Program: the actions that install or build ("" is the program with no action, None is any), and the files
 # in the working folder that say what to install or build.
 _WORKING_MANIFESTS = {
-    "uv": ({"sync"}, ("pyproject.toml", "uv.lock")),
+    "uv": ({"sync", "add"}, ("pyproject.toml", "uv.lock")),
     "poetry": ({"install", "sync"}, ("pyproject.toml", "poetry.lock")),
     "pdm": ({"install", "sync"}, ("pyproject.toml", "pdm.lock")),
-    "npm": (_NPM_INSTALL, ("package-lock.json", "npm-shrinkwrap.json")),
-    "pnpm": (_NPM_INSTALL | {""}, ("pnpm-lock.yaml",)),
-    "yarn": (_NPM_INSTALL | {""}, ("yarn.lock",)),
-    "bun": (_NPM_INSTALL, ("bun.lock", "bun.lockb")),
+    "npm": (_NPM_INSTALL, ("package.json", "package-lock.json", "npm-shrinkwrap.json")),
+    "pnpm": (_NPM_INSTALL | {""}, ("package.json", "pnpm-lock.yaml")),
+    "yarn": (_NPM_INSTALL | {""}, ("package.json", "yarn.lock")),
+    "bun": (_NPM_INSTALL, ("package.json", "bun.lock", "bun.lockb")),
     "bundle": ({"install", ""}, ("Gemfile", "Gemfile.lock")),
     "cargo": ({"build", "install", "run", "test"}, ("Cargo.toml", "Cargo.lock")),
     "go": ({"build", "run", "install", "generate", "test"}, ("go.mod", "go.sum")),
@@ -279,35 +292,41 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
     and only for the files it includes. The others count when the scan could not read them."""
     program, args = found.program.removesuffix(".exe"), words[found.skip + 1:]
     if found.module is not None:  # python -m pip
-        program, args = words[found.module].lower(), words[found.module + 1:]
+        program, args = found.module_name().lower(), words[found.module + 1:]
     elif found.language and found.operand is not None:  # uv run pip
         program, args = posixpath.basename(words[found.operand]).lower(), words[found.operand + 1:]
     for wrapper, inner in (("uv", "pip"), ("pipx", "runpip")):
         if program == wrapper and inner in args:
             program, args = "pip", args[args.index(inner) + 1:]
     named: list[tuple[str, str]] = []
+    if found.program in ("uv", "uvx"):  # uv run, uv tool install, uv tool run, uvx; and uv add -r
+        given = words[found.skip + 1:]
+        named = [(value, "requirements") for value in _option_values(given, "", ("with-requirements",))
+                 + (_option_values(given, *_PIP_FILES) if "add" in given else [])]
     if _PIP.fullmatch(program):
         if _PIP_VERBS & set(args):
-            named = [(value, "requirements") for value in _option_values(args, *_PIP_FILES)]
+            named += [(value, "requirements") for value in _option_values(args, *_PIP_FILES)]
         if "sync" in args:  # uv pip sync requirements.txt
             named += [(word, "requirements") for word in args[args.index("sync") + 1:] if not word.startswith("-")]
     elif program == "pip-sync":
-        named = [(word, "requirements") for word in args if not word.startswith("-")] or [
+        named += [(word, "requirements") for word in args if not word.startswith("-")] or [
             ("requirements.txt", "requirements")]
     elif program in _CONDA:
         if {"create", "install", "update"} & set(args):
             values = _option_values(args, "f", ("file",))
             if "env" in args and not values:
                 values = ["environment.yml", "environment.yaml"]
-            named = [(value, "manifest") for value in values]
+            named += [(value, "manifest") for value in values]
     elif program in _WORKING_MANIFESTS:
         actions, names = _WORKING_MANIFESTS[program]
         base = next(iter(_option_values(args, *_FOLDER_OPTIONS)), "")
-        action = next((word for word in args if not word.startswith("-") and word != base), "")
-        if actions is None or action in actions:
+        # The action is taken wherever it stands: an option before it may have a value of its own, as in
+        # `uv --color never sync`. A wrong match only counts when the manifest could not be read.
+        plain = [word for word in args if word != base and not word.startswith("-")]
+        if actions is None or actions & set(args) or ("" in actions and not plain):
             if program in ("make", "gmake"):
                 names = tuple(_option_values(args, "f", ("file", "makefile"))) or names
-            named = [(posixpath.join(base, name), "manifest") for name in names]
+            named += [(posixpath.join(base, name), "manifest") for name in names]
     entries = []
     for word, language in dict.fromkeys(named):
         ctx.clock.check()
@@ -316,9 +335,19 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
     return entries
 
 
+_LINE_ENDS = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+_CODING = re.compile(r"coding[:=]\s*([-\w.]+)")
+
+
 def analyse_requirements(path: str, text: str, ctx: Context) -> FileResult:
     """The requirements and constraints files this one includes. What it installs is not analysed."""
     result, folder = FileResult(), posixpath.dirname(path)
+    # As pip reads the file: a byte order mark is dropped, and every Unicode line end ends a line.
+    text = _LINE_ENDS.sub("\n", text.removeprefix("\ufeff"))
+    for line in text.split("\n", 2)[:2]:
+        if line.startswith("#") and (coding := _CODING.search(line)) and coding[1].lower().replace("_", "-") not in (
+                "utf-8", "utf8", "ascii", "us-ascii", "latin-1", "latin1", "iso-8859-1"):
+            return FileResult(unread="Requirements file in an encoding the scan does not decode")
     for number, line in enumerate(text.replace("\\\n", "").split("\n")):
         if not number & 255:
             ctx.clock.check()
@@ -344,7 +373,7 @@ def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare:
             if path := ctx.bundled(words[index], *folders):
                 entries.append(EntryPoint(path, "js"))
         if found.module is not None:
-            module = words[found.module]
+            module = found.module_name()
             relative = module.replace(".", "/")
             for candidate in (relative + ".py", relative + "/__main__.py"):
                 if path := ctx.bundled(candidate, *folders):
