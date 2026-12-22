@@ -884,7 +884,7 @@ argus-probe scan-skill ./skills-bundle.zip --path skills/pdf-tools --static
 
 SOURCE can be a local zip file. The file is recognised by its content, so the name can end in `.zip`, `.skill` or anything else. The scan unpacks it into a temporary folder, removes that folder when it finishes, and from there treats it as a folder source in both modes: `--path` picks a skill, and a zip with several skills lists them. The skill is named by its front matter, else by its top-level folder, else by the zip file's name.
 
-The archive is untrusted input, and the scan reads it only when every unzip tool would unpack it to the same files. Otherwise it stops with one `Error:` line that says why, exits 1, and writes no report. It never scans a part of an archive and reports the rest as clean.
+The archive is untrusted input, and the scan reads it only when every unzip tool would unpack it to the same files. Otherwise it stops with one `Error:` line that says why, exits 1, and writes no report. It never scans a part of an archive and reports the rest as clean. A member that cannot be unpacked, for example because the disk is full, refuses the whole archive with one error line. A member that unpacks but cannot be copied into the scan's working folder is reported as unread: at high when a route on the chain leads to it, and at medium by `skill_unread_code` otherwise.
 
 Limits:
 
