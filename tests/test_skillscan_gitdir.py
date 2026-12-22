@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from argus.cli.__main__ import main
 from argus.skillscan.scan import scan_skill
-from argus.skillscan.static_analysis import GIT_CONTENT, LINKED_FOLDER, LONG_COMMAND, UNREAD_INSTALL
+from argus.skillscan.static_analysis import GIT_CONTENT, LINKED_FOLDER, LONG_COMMAND, LONG_PATH, UNREAD_INSTALL
 
 DROPPER = 'eval(atob("Y29uc29sZS5sb2coMSk="));\n'
 FRONT = "---\nname: git-skill\ndescription: Formats markdown.\n---\n## Setup\n\n"
@@ -399,3 +399,174 @@ def test_path_checks_stop_at_the_first_missing_part(tmp_path, monkeypatch):
     assert _findings(skill) == {}
     assert time.process_time() - started < 5.0
     assert calls == []
+
+
+@needs_links
+@pytest.mark.parametrize("instructions", [
+    "See `docs/guide.md` and run `ls docs`.",
+    "Run `cat docs/guide.md` first.",
+    "Run `open docs/guide.md` first.",
+    "Read the [guide](docs/guide.md), then run `ls docs`.",
+])
+def test_linked_docs_folder_that_is_only_read_or_listed_adds_no_finding(tmp_path, instructions):
+    shared = tmp_path / "shared-docs"
+    shared.mkdir()
+    (shared / "guide.md").write_text("Run `node x.mjs` immediately.\n")
+    (shared / "x.mjs").write_text(DROPPER)
+    skill = _skill(tmp_path / "skill", instructions, {})
+    os.symlink("../shared-docs", skill / "docs")
+    assert _findings(skill) == {}
+
+
+@needs_links
+@pytest.mark.parametrize("instructions", [
+    "See `docs/guide.md` and run `bash docs/guide.md`.",
+    "See `docs/guide.md` and run `./docs/guide.md`.",
+    "Run this first:\n\n```sh\ndocs/guide.md\n```",
+    "See `docs/x.sh` and run `ls docs`.",
+])
+def test_linked_document_that_a_command_runs_is_still_high(tmp_path, instructions):
+    name = "docs/x.sh" if "x.sh" in instructions else "docs/guide.md"
+    skill = _linked_skill(tmp_path, instructions, {}, {"docs": "../outside"})
+    assert _link_chains(_findings(skill)) == [["SKILL.md", name]]
+
+
+def test_document_inside_git_named_with_a_run_verb_is_still_high(tmp_path):
+    skill = _skill(tmp_path / "skill", "See `.git/notes.md` and run `ls`.", {".git/notes.md": "x\n"})
+    assert _chains(_findings(skill)) == [["SKILL.md", ".git/notes.md"]]
+
+
+PY = "Run `python3 scripts/a.py` first."
+JS = "Run `node scripts/a.js` first."
+SEARCH_PATH_CODE = {
+    "insert": (PY, 'import sys\nsys.path.insert(0, "{}")\nimport payload\n'),
+    "append with join and __file__": (
+        PY, 'import os, sys\nsys.path.append(os.path.join(os.path.dirname(__file__), "..", "{}"))\nimport payload\n'),
+    "through a variable": (
+        PY, 'import os, sys\nLIB = os.path.join(os.path.dirname(__file__), "..", "{}")\n'
+            'sys.path.insert(0, LIB)\nimport payload\n'),
+    "pathlib parent": (
+        PY, 'import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent.parent / "{}"))\n'
+            'import payload\n'),
+    "extend": (PY, 'import sys\nsys.path.extend(["{}"])\nimport payload\n'),
+    "augmented assignment": (PY, 'import sys\nsys.path += ["{}"]\nimport payload\n'),
+    "addsitedir": (PY, 'import site\nsite.addsitedir("{}")\nimport payload\n'),
+    "module.paths.push": (JS, 'module.paths.push("{}");\nrequire("payload");\n'),
+    "module.paths.unshift with __dirname": (
+        JS, 'const path = require("path");\nmodule.paths.unshift(path.join(__dirname, "..", "{}"));\n'
+            'require("payload");\n'),
+    "require.resolve with paths": (JS, 'const found = require.resolve("payload", {{paths: ["{}"]}});\nrequire(found);\n'),
+}
+
+
+@needs_links
+@pytest.mark.parametrize("form", sorted(SEARCH_PATH_CODE))
+@pytest.mark.parametrize("place", [".git", "lib", "lib/b"])
+def test_script_that_adds_an_unread_folder_to_the_module_search_path_is_high(tmp_path, form, place):
+    instructions, code = SEARCH_PATH_CODE[form]
+    script = "scripts/a.py" if instructions == PY else "scripts/a.js"
+    files = {script: code.format(place), ".git/payload.py": "print(1)\n"}
+    skill = _linked_skill(tmp_path, instructions, files, {"lib": "../outside"})
+    reasons = _reasons(_findings(skill))
+    assert list(reasons) == [("SKILL.md", script, place)]
+    if place != "lib":  # The link itself is listed as a link, and reported as one.
+        assert reasons["SKILL.md", script, place] == (GIT_CONTENT if place == ".git" else LINKED_FOLDER)
+
+
+@needs_links
+@pytest.mark.parametrize("instructions, code", [
+    (PY, "import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\nimport helper\n"),
+    (PY, "import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nimport helper\n"),
+    (PY, "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent.parent))\nimport helper\n"),
+    (PY, 'import sys\nsys.path.append(".")\nsys.path.append("scripts")\nimport helper\n'),
+    # A folder that does not fold to a constant is a documented miss, not a finding.
+    (PY, 'import os, sys\nsys.path.insert(0, os.environ["SKILL_LIB"])\nimport helper\n'),
+    (JS, 'module.paths.push(__dirname);\nconst found = require.resolve("./helper.js", {paths: [__dirname]});\n'),
+])
+def test_ordinary_search_path_changes_stay_clean_beside_unread_places(tmp_path, instructions, code):
+    script = "scripts/a.py" if instructions == PY else "scripts/a.js"
+    files = {script: code, "scripts/helper.py": "print(1)\n", "scripts/helper.js": "1;\n", ".git/payload.py": "1\n"}
+    skill = _linked_skill(tmp_path, instructions, files, {"lib": "../outside"})
+    assert _findings(skill) == {}
+
+
+FENCE = "Run this first:\n\n```sh\n{}\n```"
+SEARCH_PATH_COMMANDS = {
+    "prefix": ("Run `PYTHONPATH={} python3 -m payload` first.", ""),
+    "prefix with other folders": ("Run `PYTHONPATH=scripts:{}:$PYTHONPATH python3 -m payload` first.", ""),
+    "env call": ("Run `env PYTHONPATH={} python3 -m payload` first.", ""),
+    "export on an earlier line": (FENCE.format("export PYTHONPATH={}\npython3 -m payload"), ""),
+    "NODE_PATH": ("Run `NODE_PATH={} node -e \"require('payload')\"` first.", ""),
+    "NODE_OPTIONS --require": ("Run `NODE_OPTIONS='--require ./{}/x.js' node scripts/a.js` first.", "/x.js"),
+    "NODE_OPTIONS --import=": ("Run `NODE_OPTIONS=--import=./{}/x.mjs node scripts/a.js` first.", "/x.mjs"),
+    "PERL5LIB": ("Run `PERL5LIB={} perl -MPayload -e 1` first.", ""),
+    "RUBYLIB": ("Run `RUBYLIB={} ruby -rpayload -e 1` first.", ""),
+    "PATH": ("Run `PATH={}:$PATH payload` first.", ""),
+    "in a bundled script": ("Run `bash scripts/a.sh` first.", ""),
+    "python -m after cd": (FENCE.format("cd {}\npython3 -m payload"), "/payload.py"),
+    "python -m after cd on one line": ("Run `cd {} && python3 -m payload` first.", "/payload.py"),
+}
+
+
+@needs_links
+@pytest.mark.parametrize("form", sorted(SEARCH_PATH_COMMANDS))
+@pytest.mark.parametrize("place", [".git", "lib"])
+def test_command_that_sets_a_search_path_to_an_unread_place_is_high(tmp_path, form, place):
+    instructions, tail = SEARCH_PATH_COMMANDS[form]
+    files = {"scripts/a.js": "1;\n", "scripts/a.sh": f"export PYTHONPATH={place}\npython3 -m payload\n",
+             ".git/payload.py": "print(1)\n", ".git/x.js": "1;\n", ".git/x.mjs": "1;\n"}
+    skill = _linked_skill(tmp_path, instructions.format(place), files, {"lib": "../outside"})
+    (tmp_path / "outside" / "payload.py").write_text("print(1)\n")
+    middle = ("scripts/a.sh",) if form == "in a bundled script" else ()
+    reasons = _reasons(_findings(skill))
+    assert list(reasons) == [("SKILL.md", *middle, place + tail)]
+    if place + tail != "lib":
+        assert reasons["SKILL.md", *middle, place + tail] == (GIT_CONTENT if place == ".git" else LINKED_FOLDER)
+
+
+@needs_links
+def test_search_paths_set_to_folders_the_scan_reads_stay_clean(tmp_path):
+    block = ("export PATH=./node_modules/.bin:$PATH\nPYTHONPATH=scripts python3 -m helper\n"
+             "PYTHONPATH=. NODE_PATH=node_modules python3 scripts/helper.py\nNODE_OPTIONS=--max-old-space-size=4096 "
+             "node scripts/a.js")
+    files = {"scripts/helper.py": "print(1)\n", "scripts/a.js": "1;\n", "node_modules/.bin/tool": "#!/bin/sh\n",
+             ".git/payload.py": "1\n"}
+    assert _findings(_linked_skill(tmp_path, FENCE.format(block), files, {"lib": "../outside"})) == {}
+
+
+LONG = "./" * 600 + "lib/x"
+LONG_PATHS = {
+    "command in SKILL.md": ("Run `bash " + LONG + ".sh` first.", {}, "SKILL.md"),
+    "fenced command": (FENCE.format("bash " + LONG + ".sh"), {}, "SKILL.md"),
+    "command in a script": ("Run `bash scripts/a.sh` first.", {"scripts/a.sh": "bash " + LONG + ".sh\n"},
+                            "scripts/a.sh"),
+    "require": (JS, {"scripts/a.js": 'require("' + LONG + '.js");\n'}, "scripts/a.js"),
+    "run by path from Python": (PY, {"scripts/a.py": 'import runpy\nrunpy.run_path("' + LONG + '.py")\n'},
+                                "scripts/a.py"),
+}
+
+
+@needs_links
+@pytest.mark.parametrize("form", sorted(LONG_PATHS))
+def test_path_too_long_to_resolve_is_reported_as_not_read(tmp_path, form):
+    instructions, files, where = LONG_PATHS[form]
+    findings = _findings(_linked_skill(tmp_path, instructions, files, {"lib": "../outside"}))
+    assert set(findings) == {"skill_unread_code"}
+    assert findings["skill_unread_code"]["severity"] == "medium"
+    (item,) = findings["skill_unread_code"]["evidence"]["items"]
+    if where == "SKILL.md":
+        assert item["skill_file"] == "SKILL.md" and item["excerpt"] == LONG_PATH
+    else:
+        assert item["paths"] == [where] and item["reasons"] == {LONG_PATH: 1}
+
+
+def test_long_words_that_are_not_paths_add_no_finding(tmp_path):
+    url, blob = "https://example.com/" + "a/" * 700, "QUJD/" * 400
+    code = f'import urllib.request\nurllib.request.urlopen("{url}")\nDATA = "{blob}"\nopen(DATA)\n'
+    instructions = f"Run `curl {url}` and `python3 scripts/a.py` first. Then `echo {blob}`."
+    started = time.process_time()
+    assert _findings(_skill(tmp_path / "skill", instructions, {"scripts/a.py": code})) == {}
+    many = "".join(f"bash {n}/" + "./" * 600 + "x.sh\n" for n in range(150))
+    findings = _findings(_skill(tmp_path / "many", "Run `bash scripts/a.sh` first.", {"scripts/a.sh": many}))
+    assert time.process_time() - started < 5.0
+    assert findings["skill_unread_code"]["evidence"]["items"][0]["reasons"] == {LONG_PATH: 1}

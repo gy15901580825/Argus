@@ -16,6 +16,10 @@ BINARY_EXTENSIONS = (".node", ".wasm", ".so", ".dll", ".dylib", ".exe", ".pyc", 
 # Archives are never opened, and an archive an instruction installs or runs is a documented miss.
 ARCHIVE_EXTENSIONS = (".whl", ".tgz", ".tar.gz", ".tar", ".zip", ".pyz", ".egg", ".gz", ".bz2", ".xz")
 
+MAX_PATH = 1024  # Characters. A longer path is not resolved, and is reported.
+# Files a sentence names to be read, not run.
+DOCUMENT_EXTENSIONS = (".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc", ".html", ".htm", ".pdf", ".json",
+                       ".yaml", ".yml", ".toml", ".csv", ".xml", ".png", ".jpg", ".jpeg", ".gif", ".svg")
 DECODED, FILE = 1, 2  # Opaque sources: decoded or decompressed data, and a bundled non-script file.
 REAL = DECODED | FILE
 PARAM_SHIFT, PARAM_COUNT = 2, 4  # One bit for each of a function's first four parameters.
@@ -123,6 +127,23 @@ def is_blob(text: str) -> bool:
     return len(text) >= BLOB_MIN and bool(ENCODED.fullmatch(text))
 
 
+def is_long_path(word: str) -> bool:
+    """A word too long to resolve that reads as a path, not as a URL, encoded data or code."""
+    return "/" in word and not re.match(r"(?!file:)[A-Za-z][\w+.-]*:", word) \
+        and not re.search(r"\s", word) and not ENCODED.fullmatch(word)
+
+
+def unread_folders(values: list[str], folders: tuple[str, ...], ctx: "Context") -> list[EntryPoint]:
+    """Folders added to a module or program search path that lie in a place the scan never reads. Code loaded
+    from one is unread code, whatever its name."""
+    found = []
+    for value in values[:64]:
+        target = ctx.bundled(value, *folders)
+        if target and ctx.unread_place(target):
+            found.append(EntryPoint(target, None))
+    return found
+
+
 class Context:
     """The skill's file inventory, as seen from one file under analysis."""
 
@@ -134,8 +155,12 @@ class Context:
         self._names: dict[str, list[str]] | None = None
         # Set by the analysis driver: why a path outside the inventory is still part of the skill (a place the
         # scan never reads), or None. `unread_data` collects the data files read from such a place.
+        # Why the scan never reads a path: at or inside .git, or through a linked folder. `unlisted` answers
+        # only for a path that is not a listed file.
+        self.unread_place: Callable[[str], str | None] = lambda path: None
         self.unlisted: Callable[[str], str | None] = lambda path: None
         self.unread_data: list[str] = []
+        self.long_path = False  # A path too long to resolve was seen.
 
     def named(self, name: str) -> list[str]:
         """Bundled files with this base name, for imports after a search-path change."""
@@ -147,7 +172,10 @@ class Context:
 
     def bundled(self, word: str, *folders: str) -> str | None:
         """Resolve a path as written in a command or a script to a bundled file."""
-        if not word or len(word) > 1024 or "\n" in word:
+        if not word or "\n" in word:
+            return None
+        if len(word) > MAX_PATH:
+            self.long_path = self.long_path or is_long_path(word)
             return None
         word = word.removeprefix("file://")
         anchored = word.startswith(ROOT + "/")

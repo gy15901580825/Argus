@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
 
-from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, SCRIPT_EXTENSIONS, AnalysisTimeout,
-                                         Clock, Context, EntryPoint, FileResult, extension_language,
+from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
+                                         SCRIPT_EXTENSIONS, AnalysisTimeout, Clock, Context, EntryPoint, FileResult, extension_language,
                                          interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
@@ -37,6 +37,7 @@ _MAX_HITS = 20        # Per file.
 _MAX_COMMANDS = 4000  # Per Markdown file.
 _MAX_COMMAND = 65536  # Characters, for one command and for one line. Longer text is cut or skipped, and reported.
 LONG_COMMAND = "A line or command longer than 65,536 characters was too long to analyse"
+LONG_PATH = "A path longer than 1,024 characters was not resolved"
 _FLOW_KINDS = {"decode_exec", "opaque_file_exec", "opaque_reflective_call"}
 _EVIDENCE_KINDS = {"long_encoded_blob", "swallowed_success", "remote_host", "self_overwrite"}
 _WEAK = {"powershell": "PowerShell", "ruby": "Ruby", "perl": "Perl"}
@@ -106,6 +107,7 @@ class _Command:
     text: str
     sentence: str
     bare: bool
+    span: bool = False  # A code span inside a sentence.
 
 
 def _trim(word: str) -> str:
@@ -184,7 +186,7 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             for span in own:
                 cut = sentence.index("\1", cut) + 1
                 if span.strip():
-                    yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!")
+                    yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!", True)
             # A leading dot belongs to the path (./scripts/x, .agents/skills/...), so only the end loses dots.
             words = [_trim(word) for word in sentence.replace("\1", " ").split()]
             for index, word in enumerate(words):
@@ -261,6 +263,7 @@ class _Analysis:
         self.end = time.process_time() + TOTAL_SECONDS
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
         if unlisted is not None:
+            self.ctx.unread_place = unlisted
             self.ctx.unlisted = lambda path: None if path in self.listed else unlisted(path)
         self.ctx.inline = self.inline
         self.ctx.command = lambda words, file: analyse_shell(file, " ".join(words), self.ctx).deps
@@ -323,8 +326,12 @@ class _Analysis:
                 if remaining <= 0:
                     raise AnalysisTimeout
                 self.ctx.unread_data.clear()
+                self.ctx.long_path = False
                 result = self.dispatch(language, file, _clean(text), arg)
                 self.unread_sources(result)
+                if self.ctx.long_path and (file, "long_path") not in self.seen:
+                    self.seen.add((file, "long_path"))
+                    self.signals.append(Signal(file, None, "unread_code", LONG_PATH))
             except AnalysisTimeout:
                 result = FileResult(unread="Analysis deadline exceeded")
             except (RecursionError, MemoryError):
@@ -355,6 +362,7 @@ class _Analysis:
         prefix = (parent, file) if parent else (file,)
         # The command reader cuts or drops a line this long, so part of the file is not analysed.
         long = any(end - start >= _MAX_COMMAND for start, end in _line_spans(text))
+        self.ctx.long_path = False
         try:
             for number, command in enumerate(_markdown_commands(text, self.ctx.clock)):
                 if number >= _MAX_COMMANDS:
@@ -368,6 +376,12 @@ class _Analysis:
                 self.ctx.unread_data.clear()
                 result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
                 self.unread_sources(result)
+                if command.span and not re.search(r"\s", name := command.text.strip()) \
+                        and name.lower().endswith(DOCUMENT_EXTENSIONS) and not name.startswith(("./", "../")):
+                    # "See `docs/guide.md` and run ..." names a document to read. Its folder being a link
+                    # does not make it a command.
+                    result.deps = [entry for entry in result.deps
+                                   if self.ctx.unlisted(entry.file) != LINKED_FOLDER]
                 if not result.deps and not result.hits:
                     continue
                 flags = tuple(flag for flag, found in (
@@ -391,9 +405,10 @@ class _Analysis:
                                            EntryPoint(file, "markdown"), prefix, None, flags)
                         self.signals.append(Signal(file, command.line + line - 1, kind, excerpt, None, prefix,
                                                    directive))
-            if long:
-                self.signals.append(Signal(file, None, "unread_instructions", LONG_COMMAND,
-                                           flags=("analysed", "command")))
+            for found, reason in ((long, LONG_COMMAND), (self.ctx.long_path, LONG_PATH)):
+                if found:
+                    self.signals.append(Signal(file, None, "unread_instructions", reason,
+                                               flags=("analysed", "command")))
         except AnalysisTimeout:
             self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
         except (RecursionError, MemoryError):
@@ -540,7 +555,8 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                          "The instruction file needed repair before it could be read."
                          if analysed else "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
-            if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]):
+            if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
+                    or signal.excerpt == LONG_PATH:
                 outside.append(signal)
         elif signal.kind in _FLOW_KINDS and signal.origin is None:
             decode.append(_evidence(signal))

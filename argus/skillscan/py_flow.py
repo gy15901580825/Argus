@@ -10,7 +10,7 @@ import warnings
 
 from argus.skillscan.flow_common import (AnalysisTimeout, Clock, DECODED, FILE, PARAM_COUNT, PARAM_SHIFT, PARAMS, REAL, ROOT, Context,
                                          EntryPoint, FileResult, code_flag, command_verdict, extension_language,
-                                         interpreter_language, is_blob, is_host, is_success)
+                                         interpreter_language, is_blob, is_host, is_success, unread_folders)
 
 _DECODERS = {
     "binascii.unhexlify", "binascii.a2b_hex", "binascii.a2b_base64", "binascii.a2b_uu", "binascii.a2b_qp",
@@ -40,6 +40,7 @@ _PATH_LOADERS = {"importlib.util.spec_from_file_location": 1, "importlib.machine
                  "runpy.run_path": 0, "imp.load_source": 1}  # Index of the path argument.
 _PATH_JOIN = {"os.path.join", "posixpath.join", "pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath"}
 _PATH_SAME = {"os.path.abspath", "os.path.realpath", "os.path.normpath", "os.path.expanduser", "str", "os.fspath"}
+_SEARCH_PATH = {"sys.path.insert", "sys.path.append", "sys.path.extend", "site.addsitedir"}
 _COPIES = {"shutil.copy", "shutil.copyfile", "shutil.copy2", "shutil.move", "os.replace", "os.rename"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
@@ -247,6 +248,16 @@ class _Python:
                 taint |= self.taint(child, env)
         return taint
 
+    def search_path(self, nodes: list[ast.expr], env: _Env) -> None:
+        """Folders the file adds to the import path. A module imported from one the scan never reads is unread
+        code. A folder that does not fold to a constant is not reported."""
+        values = []
+        for node in nodes[:16]:
+            for item in (node.elts[:16] if isinstance(node, (ast.List, ast.Tuple)) else [node]):
+                if (value := self.fold(item, env)) is not None:
+                    values.append(value)
+        self.deps.extend(unread_folders(values, (self.folder,), self.ctx))
+
     def is_decoder(self, name: str, node: ast.Call, env: _Env) -> bool:
         if name in _DECODERS or (name.startswith("base64.") and "decode" in name):
             return True
@@ -265,6 +276,8 @@ class _Python:
         for keyword in node.keywords:
             union |= self.taint(keyword.value, env)
         first = node.args[0] if node.args else None
+        if name in _SEARCH_PATH:
+            self.search_path(node.args, env)
         if name is None and isinstance(node.func, ast.Name) and node.func.id in self.defs:
             bound = env.get(node.func.id)
             if bound is None or isinstance(bound.node, ast.Lambda):
@@ -484,6 +497,8 @@ class _Python:
                 if statement.value is not None:
                     self.bind(statement.target, statement.value, self.taint(statement.value, env), env)
             elif isinstance(statement, ast.AugAssign):
+                if self.resolve(statement.target, env) == "sys.path":
+                    self.search_path([statement.value], env)
                 taint = self.taint(statement.value, env) | self.taint(statement.target, env)
                 self.bind(statement.target, None, taint, env)
             elif isinstance(statement, (ast.For, ast.AsyncFor)):
