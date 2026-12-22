@@ -21,8 +21,8 @@ from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
-from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, OVERSIZED_CODE, SkippedFile, StaticFiles,
-                                             analyse_files)
+from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE,
+                                             SkippedFile, StaticFiles, analyse_files)
 from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
@@ -282,12 +282,24 @@ def _read_static_skill_files(skill_dir: Path, origin: Path | None = None) -> tup
     The returned mapping carries the analysis, so the rules do not analyse a file a second time.
     `origin` is the folder the skill was copied from. It still has the `.git` entries the copy leaves out."""
     origin = origin or skill_dir
+    states: dict[str, str] = {}
 
-    def inside_git(relative: str) -> bool:
-        # Only whether the skill has a .git folder or file at that place. Nothing in it is listed or opened.
+    def unlisted(relative: str) -> str | None:
+        """Why a path the walk did not list is part of the skill: it is at or inside a .git entry, or it goes
+        through a linked folder. Each part is checked with lstat. Nothing is followed, listed or opened."""
         parts = relative.split("/")
-        depth = next(n for n, part in enumerate(parts) if part.lower() == ".git")
-        return os.path.lexists(os.path.join(origin, *parts[:depth + 1]))
+        if relative.startswith("/") or ".." in parts:
+            return None
+        path = str(origin)
+        for part in parts:
+            path = os.path.join(path, part)
+            state = states.get(path)
+            if state is None:
+                state = states[path] = LINKED_FOLDER if os.path.islink(path) else GIT_CONTENT if (
+                    part.lower() == ".git" and os.path.lexists(path)) else ""
+            if state:
+                return state
+        return None
 
     paths = {}
     text, reasons = StaticFiles(), {}
@@ -342,7 +354,7 @@ def _read_static_skill_files(skill_dir: Path, origin: Path | None = None) -> tup
         text[relative] = data.decode("utf-8", errors="replace")
         return text[relative]
 
-    text.signals = analyse_files(paths.keys() | reasons.keys(), read, reasons, inside_git)
+    text.signals = analyse_files(paths.keys() | reasons.keys(), read, reasons, unlisted)
     for relative in paths.keys() - reasons.keys():
         text.setdefault(relative, "")  # Keeps the file inventory complete. Unread files hold no text.
     return text, [SkippedFile(relative, reason) for relative, reason in reasons.items()]

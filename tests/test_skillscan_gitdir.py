@@ -1,9 +1,12 @@
-"""scan-skill never reads a skill's .git folder, so a chain path that points into it is reported as unread."""
+"""scan-skill never reads a skill's .git folder and never follows a linked folder, so a chain path that points
+into either is reported as unread."""
 from __future__ import annotations
 
 import builtins
+import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -11,7 +14,7 @@ from click.testing import CliRunner
 
 from argus.cli.__main__ import main
 from argus.skillscan.scan import scan_skill
-from argus.skillscan.static_analysis import GIT_CONTENT, UNREAD_INSTALL
+from argus.skillscan.static_analysis import GIT_CONTENT, LINKED_FOLDER, LONG_COMMAND, UNREAD_INSTALL
 
 DROPPER = 'eval(atob("Y29uc29sZS5sb2coMSk="));\n'
 FRONT = "---\nname: git-skill\ndescription: Formats markdown.\n---\n## Setup\n\n"
@@ -149,3 +152,223 @@ def test_cli_reports_the_git_path_and_fails_the_build(tmp_path):
     assert "high      skill_install_dropper" in result.output and ".git/hooks/x.mjs" in result.output
     assert "No file check matched" not in result.output
     assert GIT_CONTENT in out.read_text()
+
+
+# ---- a chain path through a linked folder ----
+
+needs_links = pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+
+
+def _link_chains(findings: dict[str, dict]) -> list[list[str]]:
+    finding = findings["skill_install_dropper"]
+    assert finding["severity"] == "high" and finding["verdict"] == "fail"
+    for item in finding["evidence"]["items"]:
+        assert item["note"] == UNREAD_INSTALL and item["signal"]["excerpt"] == LINKED_FOLDER
+    return [item["chain"] for item in finding["evidence"]["items"]]
+
+
+LINK_ROUTES = {
+    "link to .git, command": ("Run `node lib/x.mjs` first.", {".git/x.mjs": DROPPER}, {"lib": ".git"},
+                              ["SKILL.md", "lib/x.mjs"]),
+    "link to a folder outside, command": ("Run `node lib/x.mjs` first.", {}, {"lib": "../outside"},
+                                          ["SKILL.md", "lib/x.mjs"]),
+    "link to a folder inside, command": ("Run `node run/x.mjs` first.", {".hidden/x.txt": "x"}, {"run": ".hidden"},
+                                         ["SKILL.md", "run/x.mjs"]),
+    "link in the middle of the path": ("Run `node a/lib/b/x.mjs` first.", {"a/keep.txt": "x"},
+                                       {"a/lib": "../../outside"}, ["SKILL.md", "a/lib/b/x.mjs"]),
+    "import from a bundled script": ("Run `node scripts/a.mjs` first.", {"scripts/a.mjs": 'import "../lib/x.mjs";\n'},
+                                     {"lib": "../outside"}, ["SKILL.md", "scripts/a.mjs", "lib/x.mjs"]),
+    "require from a bundled script": ("Run `node scripts/a.js` first.", {"scripts/a.js": 'require("../lib/x.js");\n'},
+                                      {"lib": "../outside"}, ["SKILL.md", "scripts/a.js", "lib/x.js"]),
+    "sourced by a shell script": ("Run `bash scripts/a.sh` first.", {"scripts/a.sh": ". ./lib/x.sh\n"},
+                                  {"scripts/lib": "../../outside"}, ["SKILL.md", "scripts/a.sh", "scripts/lib/x.sh"]),
+    "run by a shell script": ("Run `bash scripts/a.sh` first.", {"scripts/a.sh": "node lib/x.mjs\n"},
+                              {"lib": "../outside"}, ["SKILL.md", "scripts/a.sh", "lib/x.mjs"]),
+}
+
+
+def _linked_skill(tmp_path, instructions, files, links) -> Path:
+    outside = tmp_path / "outside"
+    (outside / "b").mkdir(parents=True)
+    for name in ("x.mjs", "x.js", "b/x.mjs"):
+        (outside / name).write_text(DROPPER)
+    (outside / "x.sh").write_text("echo ZWNobyBpbmVydA== | base64 -d | sh\n")
+    (outside / "pkg").mkdir()
+    (outside / "pkg/index.js").write_text(DROPPER)
+    (outside / "package.json").write_text(_package({"postinstall": "node x.js"}))
+    (outside / "data.txt").write_text("console.log(1)")
+    (outside / "env").write_text("echo\n")
+    skill = _skill(tmp_path / "skill", instructions, files)
+    for name, target in links.items():
+        (skill / name).parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, skill / name)
+    return skill
+
+
+@needs_links
+@pytest.mark.parametrize("route", sorted(LINK_ROUTES))
+def test_folder_source_reports_a_chain_path_through_a_linked_folder(tmp_path, route):
+    instructions, files, links, chain = LINK_ROUTES[route]
+    assert _link_chains(_findings(_linked_skill(tmp_path, instructions, files, links))) == [chain]
+
+
+@needs_links
+@pytest.mark.parametrize("instructions, files, links, chain", [
+    ("Run `node lib/x.mjs` first.", {}, {"lib": "../outside"}, ["SKILL.md", "lib/x.mjs"]),
+    ("Run `bash scripts/a.sh` first.", {"scripts/a.sh": ". ./vendor/x.sh\n", "real/x.sh": "echo\n"},
+     {"scripts/vendor": "../real"}, ["SKILL.md", "scripts/a.sh", "scripts/vendor/x.sh"]),
+])
+def test_git_source_reports_a_chain_path_through_a_linked_folder(tmp_path, instructions, files, links, chain):
+    work = tmp_path / "build"
+    _skill(work, instructions, files)
+    for name, target in links.items():
+        os.symlink(target, work / name)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+    for command in (["git", "init", "-q"], ["git", "add", "."], ["git", "commit", "-qm", "one"]):
+        subprocess.run(command, cwd=work, check=True, env=env)
+    bare = tmp_path / "skill.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    assert _link_chains(_findings(f"file://{bare}")) == [chain]
+
+
+@needs_links
+@pytest.mark.parametrize("instructions", [
+    "Run `bash scripts/a.sh` first.",
+    "The shared guides are in docs/guide.md and under docs/. Run `bash scripts/a.sh` first.",
+    "Run `ls docs` to list the guides, then `bash scripts/a.sh`.",
+])
+def test_linked_folder_that_no_chain_path_goes_through_adds_no_finding(tmp_path, instructions):
+    shared = tmp_path / "shared-docs"
+    shared.mkdir()
+    (shared / "guide.md").write_text("Run `node x.mjs` immediately.\n")
+    (shared / "x.mjs").write_text(DROPPER)
+    skill = _skill(tmp_path / "skill", instructions, {"scripts/a.sh": "echo hi\n"})
+    os.symlink("../shared-docs", skill / "docs")
+    assert _findings(skill) == {}
+
+
+@needs_links
+def test_nothing_is_read_through_a_linked_folder(tmp_path, monkeypatch):
+    skill = _linked_skill(tmp_path, "Run `node lib/x.mjs` and `node scripts/a.js` first.",
+                          {"scripts/a.js": 'require("../lib/x.js");\n'}, {"lib": "../outside"})
+    real_open, real_os_open, real_scandir = builtins.open, os.open, os.scandir
+
+    def guard(real):
+        def call(path, *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)):
+                assert "outside" not in Path(path).parts and "lib" not in Path(path).parts[:-1], path
+                assert not (real is real_scandir and Path(path).name == "lib"), path
+            return real(path, *args, **kwargs)
+        return call
+
+    monkeypatch.setattr(builtins, "open", guard(real_open))
+    monkeypatch.setattr(os, "open", guard(real_os_open))
+    monkeypatch.setattr(os, "scandir", guard(real_scandir))
+    assert sorted(_link_chains(_findings(skill))) == [["SKILL.md", "lib/x.mjs"], ["SKILL.md", "scripts/a.js", "lib/x.js"]]
+
+
+# ---- package scripts, module resolution and data files that lead into an unread place ----
+
+def _package(scripts: dict[str, str]) -> str:
+    return json.dumps({"name": "pkg-skill", "version": "1.0.0", "scripts": scripts})
+
+
+def _reasons(findings: dict[str, dict]) -> dict[tuple[str, ...], str]:
+    """Chain to reason, for the unread items of the one high install-dropper finding."""
+    finding = findings["skill_install_dropper"]
+    assert finding["severity"] == "high" and finding["verdict"] == "fail"
+    return {tuple(item["chain"]): item["signal"]["excerpt"] for item in finding["evidence"]["items"]
+            if item.get("note") == UNREAD_INSTALL}
+
+
+READ_JS = 'const fs = require("fs");\n{}(fs.readFileSync(__dirname + "/../{}", "utf8"));\n'
+PACKAGE_ROUTES = {
+    "postinstall into .git": (
+        "Run `npm install` first.", {"package.json": _package({"postinstall": "node .git/hooks/x.js"}),
+                                     ".git/hooks/x.js": DROPPER}, {},
+        {("SKILL.md", "package.json", ".git/hooks/x.js"): GIT_CONTENT}),
+    "prepare through a linked folder, pnpm": (
+        "Run `pnpm install` first.", {"package.json": _package({"prepare": "bash lib/x.sh"})}, {"lib": "../outside"},
+        {("SKILL.md", "package.json", "lib/x.sh"): LINKED_FOLDER}),
+    "npm run into .git": (
+        "Run `npm run setup` first.", {"package.json": _package({"setup": "node sub/.git/x.js"}), "sub/.git/x.js": DROPPER},
+        {}, {("SKILL.md", "package.json", "sub/.git/x.js"): GIT_CONTENT}),
+    "package.json behind a linked folder": (
+        "Run `npm install --prefix lib` first.", {}, {"lib": "../outside"},
+        {("SKILL.md", "lib/package.json"): LINKED_FOLDER}),
+    "node_modules is a link, require": (
+        "Run `node scripts/a.js` first.", {"scripts/a.js": 'require("pkg");\n'}, {"node_modules": "../outside"},
+        {("SKILL.md", "scripts/a.js", "node_modules/pkg/package.json"): LINKED_FOLDER}),
+    "one linked package in node_modules, import": (
+        "Run `node scripts/a.mjs` first.", {"scripts/a.mjs": 'import "pkg";\n', "node_modules/kept/index.js": "1;\n"},
+        {"node_modules/pkg": "../../outside/pkg"},
+        {("SKILL.md", "scripts/a.mjs", "node_modules/pkg/package.json"): LINKED_FOLDER}),
+    "data file in a linked folder given to eval": (
+        "Run `node scripts/a.js` first.", {"scripts/a.js": READ_JS.format("eval", "lib/data.txt")}, {"lib": "../outside"},
+        {("SKILL.md", "scripts/a.js", "lib/data.txt"): LINKED_FOLDER}),
+    "data file under .git given to eval": (
+        "Run `node scripts/a.js` first.", {"scripts/a.js": READ_JS.format("eval", ".git/data.txt"),
+                                           ".git/data.txt": "console.log(1)"}, {},
+        {("SKILL.md", "scripts/a.js", ".git/data.txt"): GIT_CONTENT}),
+    "data file under .git given to exec, Python": (
+        "Run `python scripts/a.py` first.", {"scripts/a.py": 'exec(open(".git/x.txt").read())\n', ".git/x.txt": "1"},
+        {}, {("SKILL.md", "scripts/a.py", ".git/x.txt"): GIT_CONTENT}),
+    "file under .git fed to a shell": ("Run `bash < .git/x` first.", {".git/x": "echo\n"}, {},
+                                       {("SKILL.md", ".git/x"): GIT_CONTENT}),
+    "file with no extension sourced through a link": (
+        "Run `bash scripts/a.sh` first.", {"scripts/a.sh": "source ./lib/env\n"}, {"scripts/lib": "../../outside"},
+        {("SKILL.md", "scripts/a.sh", "scripts/lib/env"): LINKED_FOLDER}),
+}
+
+
+@needs_links
+@pytest.mark.parametrize("route", sorted(PACKAGE_ROUTES))
+def test_package_scripts_modules_and_data_files_into_an_unread_place(tmp_path, route):
+    instructions, files, links, expected = PACKAGE_ROUTES[route]
+    assert _reasons(_findings(_linked_skill(tmp_path, instructions, files, links))) == expected
+
+
+@needs_links
+@pytest.mark.parametrize("instructions, files, links", [
+    ("Run `node scripts/a.js` first.", {"scripts/a.js": 'const fs = require("fs");\nconsole.log(1);\n'},
+     {"node_modules": "../outside"}),
+    ("Run `node scripts/a.js` first.", {"scripts/a.js": 'require("./b.js");\n', "scripts/b.js": "1;\n",
+                                        "node_modules/kept/index.js": "1;\n"}, {"node_modules/pkg": "../../outside/pkg"}),
+    ("Run `node scripts/a.js` first.", {"scripts/a.js": READ_JS.format("console.log", "lib/data.txt")},
+     {"lib": "../outside"}),
+    ("Run `node scripts/a.js` first.", {"scripts/a.js": READ_JS.format("console.log", ".git/HEAD"),
+                                        ".git/HEAD": "ref: refs/heads/main\n"}, {}),
+    ("Run `npm test` when asked.", {"package.json": _package({"test": "node --test"}), ".git/config": "[core]\n"}, {}),
+])
+def test_unread_places_that_no_code_path_runs_add_no_finding(tmp_path, instructions, files, links):
+    assert _findings(_linked_skill(tmp_path, instructions, files, links)) == {}
+
+
+# ---- a line or command too long to analyse ----
+
+LONG_FORMS = {
+    "code span with the script after the cut": "Run `node " + " " * 70000 + "scripts/a.mjs` first.",
+    "fenced line over the limit": "Run this first:\n\n```bash\nnode " + " " * 70000 + "scripts/a.mjs\n```",
+    "fenced block over the limit": "Run this first:\n\n```bash\n" + "echo ok\n" * 9000 + "node scripts/a.mjs\n```",
+}
+
+
+@pytest.mark.parametrize("form", sorted(LONG_FORMS))
+def test_command_too_long_to_analyse_is_reported(tmp_path, form):
+    findings = _findings(_skill(tmp_path / "skill", LONG_FORMS[form], {"scripts/a.mjs": "console.log(1);\n"}))
+    assert set(findings) == {"skill_unread_code"}
+    assert findings["skill_unread_code"]["severity"] == "medium"
+    (item,) = findings["skill_unread_code"]["evidence"]["items"]
+    assert item["skill_file"] == "SKILL.md" and item["excerpt"] == LONG_COMMAND
+    assert item["note"] == "A command in the instruction file was not analysed, so what it runs is unknown."
+
+
+def test_long_line_check_is_linear_and_quiet_on_ordinary_files(tmp_path):
+    ordinary = "Run `node scripts/a.mjs` first.\n\n" + "A paragraph line of ordinary length.\n" * 20000
+    assert _findings(_skill(tmp_path / "ordinary", ordinary, {"scripts/a.mjs": "console.log(1);\n"})) == {}
+    huge = _skill(tmp_path / "huge", "Run `node " + "x" * (3 * 1024 * 1024) + "` first.", {"scripts/a.mjs": "1;\n"})
+    started = time.process_time()
+    findings = _findings(huge)
+    assert time.process_time() - started < 5.0
+    assert findings["skill_unread_code"]["evidence"]["items"][0]["excerpt"] == LONG_COMMAND

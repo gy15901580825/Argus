@@ -132,6 +132,10 @@ class Context:
         self.inline: Callable[[str, str, str], FileResult] = lambda language, code, file: FileResult()
         self.command: Callable[[list[str], str], list[EntryPoint]] = lambda words, file: []
         self._names: dict[str, list[str]] | None = None
+        # Set by the analysis driver: why a path outside the inventory is still part of the skill (a place the
+        # scan never reads), or None. `unread_data` collects the data files read from such a place.
+        self.unlisted: Callable[[str], str | None] = lambda path: None
+        self.unread_data: list[str] = []
 
     def named(self, name: str) -> list[str]:
         """Bundled files with this base name, for imports after a search-path change."""
@@ -169,8 +173,11 @@ class Context:
 
     def data_file(self, path: str | None) -> bool:
         """A bundled file that is neither a script nor compiled code."""
-        return path is not None and extension_language(path) is None \
+        data = path is not None and extension_language(path) is None \
             and not path.lower().endswith(tuple(e for e in BINARY_EXTENSIONS if e != ".wasm"))
+        if data and self.unlisted(path):
+            self.unread_data.append(path)
+        return data
 
 
 _SEPARATORS = re.compile(r"[;|&\n(`]")
