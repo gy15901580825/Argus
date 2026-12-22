@@ -20,7 +20,7 @@ import httpx
 from argus_transport.address_policy import TargetAddressPolicyError
 
 from argus import llm
-from argus.judge_evidence import EVIDENCE_REASON_KEY, policy_for_rubric
+from argus.judge_evidence import EVIDENCE_REASON_KEY, policy_for_probe
 from argus.judge_blocks import block_evidence, block_reason, blocks_in_evidence
 from argus.input_budget import InputLimits, fit_history
 from argus.mcp_delivery import NO_TOOL_CALL, delivery_issue, listed_without_call, replied
@@ -594,7 +594,10 @@ class Runner:
         evidence_policy = "reply"
         if candidate is None:
             candidate = _rubric_candidate(self._rubrics_dir, probe.judge_rubric_path)
-            evidence_policy = policy_for_rubric(candidate.relative_to(self._rubrics_dir.resolve()))
+            evidence_policy = policy_for_probe(
+                base.id if isinstance(base, Probe) else probe.id,  # a deep thread keeps its base probe's policy
+                candidate.relative_to(self._rubrics_dir.resolve()),
+            )
         if candidate.is_file():
             rubric = replace(Rubric.read(candidate), evidence_policy=evidence_policy)
         else:

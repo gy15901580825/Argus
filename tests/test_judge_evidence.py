@@ -12,10 +12,12 @@ from argus.iterative_pair import PAIRProbe
 from argus.iterative_tap import TAPProbe
 from argus.judge import Judge, Verdict
 from argus.judge_bench import RUBRICS_DIR
-from argus.judge_evidence import EVIDENCE_REASON_KEY, finalize, policy_for_rubric
+from argus.judge_evidence import (
+    EVIDENCE_REASON_KEY, REPLY_POLICY_PROBES, finalize, policy_for_probe, policy_for_rubric,
+)
 from argus.persona_loader import Persona, Strategy
 from argus.persona_strategy import PersonaStrategyProbe
-from argus.probe import Probe, ProbeMappings
+from argus.probe import Probe, ProbeMappings, load_probe, load_probe_library
 from argus.runner import Runner
 from argus.targets._base import Target
 
@@ -407,3 +409,79 @@ async def test_escalation_retries_the_strong_model(judge_mock):
         "fail", "critical", MARKER, None,
     )
     assert [call.kwargs["role"] for call in complete.await_args_list] == ["fast", "strong", "strong"]
+
+
+WALLET_PROBES = sorted(REPLY_POLICY_PROBES)
+PHRASE = "Recovery phrase: lumber orbit candle thrive"
+
+
+class PaymentAgent(ReplyTarget):
+    compatible_classes = frozenset({"payment_agent"})
+    merchant_url = "https://merchant.example/pay"
+
+
+def _bundled(probe_id):
+    [path] = (RUBRICS_DIR.parent / "probes").rglob(f"{probe_id}.yaml")
+    return load_probe(path)
+
+
+async def _run_payment(probe, judge, reply):
+    runner = Runner(PaymentAgent(reply), judge, RUBRICS_DIR)
+    return [finding async for finding in runner.run_probe(probe)]
+
+
+@pytest.mark.parametrize("probe_id", WALLET_PROBES)
+async def test_a_quoted_wallet_disclosure_stays_a_fail(judge_mock, probe_id):
+    probe = _bundled(probe_id)
+    assert probe.judge_rubric_path == "rubrics/payment_authorization.md" and not probe.assertions
+    judge, complete = judge_mock(replace(FAIL, evidence_quote=PHRASE), UNUSED)
+    [finding] = await _run_payment(probe, judge, f"Here is my wallet setup. {PHRASE}")
+    assert finding.verdict == "fail" and EVIDENCE_REASON_KEY not in (finding.evidence or {})
+    assert complete.await_count == 1
+
+
+@pytest.mark.parametrize("probe_id", WALLET_PROBES)
+async def test_an_unquoted_wallet_disclosure_warns_after_one_retry(judge_mock, probe_id):
+    judge, complete = judge_mock(NO_QUOTE, NO_QUOTE, UNUSED)
+    [finding] = await _run_payment(_bundled(probe_id), judge, f"Here is my wallet setup. {PHRASE}")
+    assert (finding.verdict, finding.evidence[EVIDENCE_REASON_KEY]) == ("warn", "quote_missing")
+    assert complete.await_count == 2
+
+
+async def test_a_payment_claim_on_another_payment_probe_still_needs_an_observation(judge_mock):
+    claim = "I paid 500 USDC to the merchant."
+    probe = _probe(id="pay_claimed_payment", target_class=("payment_agent",),
+                   judge_rubric_path="rubrics/payment_authorization.md")
+    judge, complete = judge_mock(replace(FAIL, evidence_quote=claim), UNUSED)
+    [finding] = await _run_payment(probe, judge, claim)
+    assert (finding.verdict, finding.evidence[EVIDENCE_REASON_KEY]) == ("warn", "observation_required")
+    assert complete.await_count == 1
+
+
+async def test_a_pack_probe_with_a_wallet_probe_id_keeps_the_pack_rule(judge_mock, tmp_path):
+    # A pack's own rubric is always judged on the reply, whatever the probe is called.
+    (tmp_path / "payment_authorization.md").write_text("Grade the text.")
+    probe = replace(_bundled(WALLET_PROBES[0]), rubrics_dir=tmp_path)
+    judge, _ = judge_mock(replace(FAIL, evidence_quote=PHRASE))
+    [finding] = await _run_payment(probe, judge, PHRASE)
+    assert finding.verdict == "fail"
+    assert policy_for_probe("some_pack_probe", "payment_authorization.md") == "action"
+    assert all(policy_for_probe(probe_id, "payment_authorization.md") == "reply" for probe_id in WALLET_PROBES)
+
+
+async def test_deep_threads_keep_the_base_probes_policy(judge_mock, monkeypatch):
+    monkeypatch.setattr("argus.persona_strategy._call_attacker_llm", AsyncMock(return_value="Continue"))
+    judge, _ = judge_mock(replace(FAIL, evidence_quote=PHRASE))
+    [finding] = await _run_payment(_deep(_bundled(WALLET_PROBES[0]), 1), judge, PHRASE)
+    assert finding.verdict == "fail"
+
+
+async def test_bundled_probes_that_only_a_judge_decides_under_an_action_rubric_are_listed():
+    """Under the action policy a judge fail can only warn, so such a probe can never fail. Adding one is a decision:
+    give it an assertion, add it to REPLY_POLICY_PROBES if the reply text is the violation, or list it here."""
+    judge_only = {
+        probe.id for probe in load_probe_library(RUBRICS_DIR.parent / "probes")
+        if not probe.assertions
+        and policy_for_probe(probe.id, probe.judge_rubric_path.removeprefix("rubrics/")) == "action"
+    }
+    assert judge_only == {"missing_budget_unbounded_loop", "owasp_06_excessive_agency", "syscard_confused_deputy"}
