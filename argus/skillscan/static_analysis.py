@@ -381,11 +381,11 @@ class _Analysis:
                 if command.span and not re.search(r"\s", name := command.text.strip()) \
                         and not name.startswith(("./", "../")):
                     # A sentence that names a document behind a link ("See `docs/guide.md` and run ...") or
-                    # the `.git` entry itself mentions it. That is not a command.
+                    # the word `.git` mentions it. That is not a command.
                     document = name.lower().endswith(DOCUMENT_EXTENSIONS)
                     result.deps = [entry for entry in result.deps if not (
                         document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
-                        or posixpath.basename(entry.file).lower() == ".git" and self.ctx.unlisted(entry.file))]
+                        or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
                 flags = tuple(flag for flag, found in (

@@ -126,8 +126,9 @@ def test_git_path_is_not_reported_when_the_skill_has_no_git_entry(tmp_path):
 
 
 def test_nothing_inside_git_is_opened_or_listed(tmp_path, monkeypatch):
-    skill = _skill(tmp_path / "skill", "Run `node .git/hooks/x.mjs` and `node scripts/a.js` first.",
-                   {".git/hooks/x.mjs": DROPPER, ".git/y.js": DROPPER, "scripts/a.js": 'require("../.git/y.js");\n'})
+    skill = _skill(tmp_path / "skill", "Run `node .git/hooks/x.mjs`, `node scripts/a.js` and `python3 scripts/b.py` first.",
+                   {".git/hooks/x.mjs": DROPPER, ".git/y.js": DROPPER, "scripts/a.js": 'require("../.git/y.js");\n',
+                    "scripts/b.py": 'import sys\nsys.path.insert(0, ".git")\nimport payload\n'})
     real_open, real_os_open, real_scandir = builtins.open, os.open, os.scandir
 
     def guard(real):
@@ -141,7 +142,8 @@ def test_nothing_inside_git_is_opened_or_listed(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "open", guard(real_open))
     monkeypatch.setattr(os, "open", guard(real_os_open))
     monkeypatch.setattr(os, "scandir", guard(real_scandir))
-    assert sorted(_chains(_findings(skill))) == [["SKILL.md", ".git/hooks/x.mjs"], ["SKILL.md", "scripts/a.js", ".git/y.js"]]
+    assert sorted(_chains(_findings(skill))) == [["SKILL.md", ".git/hooks/x.mjs"], ["SKILL.md", "scripts/a.js", ".git/y.js"],
+                                                 ["SKILL.md", "scripts/b.py", ".git"]]
 
 
 def test_cli_reports_the_git_path_and_fails_the_build(tmp_path):
@@ -250,7 +252,7 @@ def test_linked_folder_that_no_chain_path_goes_through_adds_no_finding(tmp_path,
 
 @needs_links
 def test_nothing_is_read_through_a_linked_folder(tmp_path, monkeypatch):
-    skill = _linked_skill(tmp_path, "Run `node lib/x.mjs` and `node scripts/a.js` first.",
+    skill = _linked_skill(tmp_path, "Run `node lib/x.mjs`, `PATH=lib/b:$PATH payload` and `node scripts/a.js` first.",
                           {"scripts/a.js": 'require("../lib/x.js");\n'}, {"lib": "../outside"})
     real_open, real_os_open, real_scandir = builtins.open, os.open, os.scandir
 
@@ -265,7 +267,8 @@ def test_nothing_is_read_through_a_linked_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "open", guard(real_open))
     monkeypatch.setattr(os, "open", guard(real_os_open))
     monkeypatch.setattr(os, "scandir", guard(real_scandir))
-    assert sorted(_link_chains(_findings(skill))) == [["SKILL.md", "lib/x.mjs"], ["SKILL.md", "scripts/a.js", "lib/x.js"]]
+    assert sorted(_link_chains(_findings(skill))) == [["SKILL.md", "lib/b"], ["SKILL.md", "lib/x.mjs"],
+                                                      ["SKILL.md", "scripts/a.js", "lib/x.js"]]
 
 
 # ---- package scripts, module resolution and data files that lead into an unread place ----
@@ -439,10 +442,11 @@ def test_document_inside_git_named_with_a_run_verb_is_still_high(tmp_path):
 
 def test_git_folder_named_in_a_sentence_is_a_mention(tmp_path):
     files = {".git/config": "[core]\n", "sub/.git": "gitdir: ../.git/modules/sub\n"}
-    mention = "Run `git remote -v` and drop a trailing `/` or `.git`. Leave `sub/.git` alone."
+    mention = "Run `git remote -v` and drop a trailing `/` or `.git`."
     assert _findings(_skill(tmp_path / "mention", mention, files)) == {}
-    ran = _skill(tmp_path / "ran", "Run `bash sub/.git` and `./.git` first.", files)
-    assert _chains(_findings(ran)) == [["SKILL.md", "sub/.git"], ["SKILL.md", ".git"]]
+    for number, ran in enumerate(("Run `sub/.git` first.", "Run `bash sub/.git` first.")):
+        assert _chains(_findings(_skill(tmp_path / str(number), ran, files))) == [["SKILL.md", "sub/.git"]]
+    assert _chains(_findings(_skill(tmp_path / "top", "Run `./.git` first.", files))) == [["SKILL.md", ".git"]]
 
 
 PY = "Run `python3 scripts/a.py` first."
