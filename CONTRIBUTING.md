@@ -96,6 +96,11 @@ default expectation for a PR.
 CI runs from the repository-root `.github/workflows/ci.yml`. Run the checks
 locally before opening a PR.
 
+CI runs the `tests/` suite as four parallel shards. `scripts/ci_shard.py` puts each
+test file in exactly one shard, so a new test file needs no registration, and a
+guard job fails if the shards together differ from the full collection. To run one
+shard locally: `python3 -m pytest $(python3 scripts/ci_shard.py files 1 4) -q`.
+
 The dependency security workflow (`.github/workflows/security.yml`) builds a wheel,
 installs its `[local]` extra into a fresh venv, and runs pip-audit on that installed
 environment for pull requests, pushes to main, weekly runs, and manual runs.
