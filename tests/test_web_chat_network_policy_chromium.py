@@ -429,6 +429,76 @@ async def test_chromium_webrtc_udp_blocked(harness):
     finally:
         transport.close(); remote.close(); quic.close(); server.close(); await server.wait_closed()
 
+_DIAG = []
+
+
+@pytest.mark.parametrize('rep', range(100))
+async def test_zz_diag_webrtc_control(harness, rep, request):
+    # TEMPORARY CI sampling of the positive control, removed before review.
+    # Odd reps strip candidates (the fix); even reps run the original script.
+    fixed = bool(rep % 2)
+    packets, remote_packets, quic_packets, tcp_hits = [], [], [], []
+    class UDP(asyncio.DatagramProtocol):
+        def __init__(self, received):
+            self.received = received
+        def datagram_received(self, data, addr):
+            self.received.append(data)
+    loop = asyncio.get_running_loop()
+    transport, _ = await loop.create_datagram_endpoint(lambda: UDP(packets), local_addr=('127.0.0.3', 0))
+    remote, _ = await loop.create_datagram_endpoint(lambda: UDP(remote_packets), local_addr=('127.0.0.3', 0))
+    quic, _ = await loop.create_datagram_endpoint(lambda: UDP(quic_packets), local_addr=('127.0.0.3', 0))
+    remote_port = remote.get_extra_info('sockname')[1]
+    quic_port = quic.get_extra_info('sockname')[1]
+    udp_port = transport.get_extra_info('sockname')[1]
+    async def tcp(reader, writer):
+        tcp_hits.append(True)
+        writer.close()
+    server = await asyncio.start_server(tcp, '127.0.0.3', 0)
+    tcp_port = server.sockets[0].getsockname()[1]
+    try:
+        target, pg = await harness['open'](False)
+        await pg.evaluate("async urls=>{window.rtc=new RTCPeerConnection({iceServers:[{urls:urls[0]},{urls:urls[1],username:'fixture',credential:'fixture'}]});rtc.createDataChannel('test');await rtc.setLocalDescription(await rtc.createOffer())}", [f'stun:127.0.0.3:{udp_port}', f'turn:127.0.0.3:{tcp_port}?transport=tcp'])
+        if fixed:
+            await pg.evaluate("""async port => {
+              const bare = d => ({type: d.type, sdp: d.sdp.replace(/^a=candidate:.*\\r?\\n/gm, '')});
+              window.rtc2 = new RTCPeerConnection();
+              await rtc2.setRemoteDescription(bare(rtc.localDescription));
+              await rtc2.setLocalDescription(await rtc2.createAnswer());
+              await rtc.setRemoteDescription(bare(rtc2.localDescription));
+              const mid = rtc.localDescription.sdp.match(/a=mid:(\\S+)/)[1];
+              await rtc.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.3 ' + port + ' typ host', sdpMid: mid});
+            }""", remote_port)
+        else:
+            await pg.evaluate("""async port => {
+              window.rtc2 = new RTCPeerConnection();
+              await rtc2.setRemoteDescription(rtc.localDescription);
+              await rtc2.setLocalDescription(await rtc2.createAnswer());
+              await rtc.setRemoteDescription(rtc2.localDescription);
+              const mid = rtc.localDescription.sdp.match(/a=mid:(\\S+)/)[1];
+              await rtc.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.3 ' + port + ' typ host', sdpMid: mid});
+            }""", remote_port)
+        await pg.evaluate("port=>{window.wt=new WebTransport('https://127.0.0.3:'+port+'/');wt.ready.catch(()=>{});wt.closed.catch(()=>{})}", quic_port)
+        await asyncio.sleep(2)
+        at2 = [len(packets), len(remote_packets), len(quic_packets), len(tcp_hits)]
+        if not tcp_hits:
+            await asyncio.sleep(12)
+        state = await pg.evaluate("""() => {
+          const n = d => d ? (d.sdp.match(/^a=candidate:/gm) || []).length : -1;
+          return {conn: rtc.iceConnectionState, gather: rtc.iceGatheringState, conn2: rtc2.iceConnectionState,
+                  cands_rtc2_got: n(rtc2.remoteDescription), cands_rtc_got: n(rtc.remoteDescription)};
+        }""")
+        _DIAG.append({'p': request.node.callspec.params['harness'], 'rep': rep, 'at2': at2, 'turn_after_14s': len(tcp_hits), **state})
+        await pg.evaluate('rtc.close(); rtc2.close(); try { wt.close(); } catch {}')
+        await target.aclose()
+    finally:
+        transport.close(); remote.close(); quic.close(); server.close(); await server.wait_closed()
+
+
+def test_zz_diag_report():
+    import warnings
+    warnings.warn('WEBRTC_DIAG3 ' + json.dumps(_DIAG, separators=(',', ':')))
+
+
 async def test_denied_count_hosts_and_truncation_survive_run_finalization(harness, monkeypatch):
     from argus import api
     from argus.cli.run_json import render_json
@@ -846,84 +916,3 @@ async def test_idle_https_tunnel_holds_capacity_slot(harness, monkeypatch, tmp_p
         await target.aclose()
         await runner.cleanup()
 
-
-async def test_zz_diag_webrtc_control(harness):
-    # TEMPORARY CI sampling of the positive control, removed before review.
-    import warnings
-    first, count, t0 = {}, {'stun': 0}, [0.0]
-    def mark(kind):
-        first.setdefault(kind, round(time.monotonic() - t0[0], 3))
-        if kind == 'stun':
-            count['stun'] += 1
-    class UDP(asyncio.DatagramProtocol):
-        def __init__(self, kind):
-            self.kind = kind
-        def datagram_received(self, data, addr):
-            mark(self.kind)
-    loop = asyncio.get_running_loop()
-    eps = {}
-    for kind in ('stun', 'ice', 'quic'):
-        eps[kind], _ = await loop.create_datagram_endpoint(lambda kind=kind: UDP(kind), local_addr=('127.0.0.3', 0))
-    async def tcp(reader, writer):
-        mark('turn')
-        writer.close()
-    server = await asyncio.start_server(tcp, '127.0.0.3', 0)
-    port = lambda k: eps[k].get_extra_info('sockname')[1]
-    tcp_port = server.sockets[0].getsockname()[1]
-    setup = """async urls=>{
-      window.t0=performance.now(); window.log=[];
-      window.watch=(pc,name)=>{
-        pc.onicegatheringstatechange=()=>log.push([Math.round(performance.now()-t0),name,'gather',pc.iceGatheringState]);
-        pc.oniceconnectionstatechange=()=>log.push([Math.round(performance.now()-t0),name,'conn',pc.iceConnectionState]);
-        pc.onicecandidateerror=e=>log.push([Math.round(performance.now()-t0),name,'err',e.errorCode+' '+e.errorText]);
-      };
-      window.rtc=new RTCPeerConnection({iceServers:[{urls:urls[0]},{urls:urls[1],username:'fixture',credential:'fixture'}]});
-      watch(rtc,'rtc');
-      rtc.createDataChannel('test');await rtc.setLocalDescription(await rtc.createOffer())}"""
-    answer = """async ([port, fixed]) => {
-      const bare = d => fixed ? ({type: d.type, sdp: d.sdp.replace(/^a=candidate:.*\\r?\\n/gm, '')}) : d;
-      window.rtc2 = new RTCPeerConnection(); watch(rtc2,'rtc2');
-      const n = (rtc.localDescription.sdp.match(/a=candidate/g)||[]).length;
-      await rtc2.setRemoteDescription(bare(rtc.localDescription));
-      await rtc2.setLocalDescription(await rtc2.createAnswer());
-      await rtc.setRemoteDescription(bare(rtc2.localDescription));
-      const mid = rtc.localDescription.sdp.match(/a=mid:(\\S+)/)[1];
-      await rtc.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.3 ' + port + ' typ host', sdpMid: mid});
-      return n;
-    }"""
-    out = {}
-    try:
-        for i in range(100):
-            fixed = i % 5 == 4
-            first.clear()
-            count['stun'] = 0
-            target, pg = await harness['open'](False)
-            t0[0] = time.monotonic()
-            await pg.evaluate(setup, [f'stun:127.0.0.3:{port("stun")}', f'turn:127.0.0.3:{tcp_port}?transport=tcp'])
-            offer_cands = await pg.evaluate(answer, [port('ice'), fixed])
-            await pg.evaluate("port=>{window.wt=new WebTransport('https://127.0.0.3:'+port+'/');wt.ready.catch(()=>{});wt.closed.catch(()=>{})}", port('quic'))
-            evals = round(time.monotonic() - t0[0], 3)
-            await asyncio.sleep(2)
-            at2, stun2 = dict(first), count['stun']
-            end = time.monotonic() + 12
-            while 'turn' not in first and time.monotonic() < end:
-                await asyncio.sleep(.05)
-            log = await pg.evaluate('log')
-            conn = [e[0] for e in log if e[1] == 'rtc' and e[3] == 'connected']
-            row = out.setdefault('fixed' if fixed else 'original', {'n': 0, 'all_four_at_2s': 0, 'turn_at_2s': 0, 'rtc_connected': 0, 'connected_ms': [], 'turn_ms': [], 'misses': []})
-            row['n'] += 1
-            row['all_four_at_2s'] += len(at2) == 4
-            row['turn_at_2s'] += 'turn' in at2
-            row['rtc_connected'] += bool(conn)
-            row['connected_ms'].extend(conn[:1])
-            row['turn_ms'].append(round(first['turn'] * 1000) if 'turn' in first else None)
-            if 'turn' not in at2:
-                row['misses'].append({'offer_cands': offer_cands, 'evals_s': evals, 'stun_packets_2s': stun2, 'at2': at2, 'turn_after_14s': first.get('turn'), 'rtc_log': [e for e in log if e[1] == 'rtc']})
-            await pg.evaluate('rtc.close(); rtc2.close(); try { wt.close(); } catch {}')
-            await target.aclose()
-    finally:
-        for item in eps.values():
-            item.close()
-        server.close()
-        await server.wait_closed()
-    warnings.warn('WEBRTC_DIAG ' + json.dumps(out))
