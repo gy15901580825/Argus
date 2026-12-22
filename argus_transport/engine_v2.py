@@ -42,6 +42,8 @@ _BoundScalar = str | int | float | bool
 _BOUND_SCALAR_TYPES = frozenset({str, int, float, bool})
 _ScalarObserver = Callable[[_InputPath, dict, _BoundScalar], None]
 _JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+# Seam: tests replace the poll wait so deadline checks need no wall clock.
+_sleep = asyncio.sleep
 
 
 def bind_v2(
@@ -947,7 +949,7 @@ class TransportEngineV2:
                 if delay >= self.spec.timeout.total_deadline_s - (time.monotonic() - start):
                     raise TimeoutError
                 if delay > 0:
-                    await asyncio.sleep(delay)
+                    await _sleep(delay)
                 polled = await self._exchange(
                     client,
                     poll_request,
