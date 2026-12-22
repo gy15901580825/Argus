@@ -184,7 +184,9 @@ def test_source_below_a_folder_that_cannot_be_entered_is_one_error_line(skill, t
     skill("x", ["."], tmp_path / "outer")  # Locks the parent, and unlocks it afterwards.
     result = CliRunner().invoke(main, ["scan-skill", str(root), "--static"])
     assert result.exit_code == 1 and "Traceback" not in result.output
-    assert result.output.startswith("Error: ") and "could not be read" in result.output
+    # Newer Python versions answer "not a directory" for it and raise nothing.
+    assert result.output.startswith("Error: ") and result.output.strip().count("\n") == 0
+    assert "could not be read" in result.output or "neither a directory" in result.output
 
 
 def test_file_whose_copy_was_cut_short_is_not_analysed_as_whole(skill, monkeypatch):
@@ -222,7 +224,7 @@ def test_default_mode_runs_without_the_unreadable_file_and_reports_it(skill, mon
     monkeypatch.setattr(scan_mod, "check_docker", lambda: None)
     monkeypatch.setattr(scan_mod, "ensure_images", lambda echo: ("a", "p"))
     monkeypatch.setattr(scan_mod, "sandbox", sandbox)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-FAKE-KEY-FOR-TESTS-0123456789")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-RECOGNISABLE-FAKE-KEY-0123456789")
     root = skill("Run `bash scripts/a.sh` first.", ["scripts/a.sh", "sub"])
     run = scan_skill(str(root), subpath=None, n_tasks=1, echo=lambda text: None)
     assert "scripts/a.sh" not in seen["files"] and "scripts/b.sh" in seen["files"]
