@@ -9,15 +9,13 @@ from typing import Callable, Literal, Sequence
 from argus import llm
 from argus.judge_blocks import block_reason
 from argus.cost_meter import CostExceededError, CostMeter, estimate_call_usd
-from argus.judge import Judge, JUDGE_MAX_TOKENS
+from argus.judge import Judge, JUDGE_MAX_TOKENS, build_judge_prompts
 from argus.jev_judge import EXPLAIN_MAX_TOKENS
 from argus.mcp_scan.calls import show_text
 from argus.mcp_scan.models import Candidate, Hit
 
 logger = logging.getLogger(__name__)
 
-# Judge._call's fixed framing (system header, untrusted notice, output contract, user headings) is about 830 characters.
-_PROMPT_FRAME_CHARS = 1000
 CAP_REASON = "not judged: cost cap"
 ERROR_REASON = "not judged: judge reply unusable"
 BLOCKED_REASON = "not judged: the provider content filter blocked the judge prompt"
@@ -105,7 +103,8 @@ class JudgeGate:
         masked = mask(cand.text)
         # The tool name is server-controlled, so it stays out of the trusted attack-prompt slot.
         attack = mask(f"{cand.source} of an MCP tool")
-        chars = len(self.rubric_text) + _PROMPT_FRAME_CHARS + len(cand.probe_id) + len(attack) + len(masked)
+        system, user = build_judge_prompts(cand.probe_id, attack, masked, self.rubric_text)
+        chars = len(system) + len(user)
         if meter.spent_in_current_run() + call_estimate_usd(self.config, chars) > self.per_run_cap_usd:
             return JudgeOutcome(cand, "cap", reasoning=CAP_REASON)
         try:

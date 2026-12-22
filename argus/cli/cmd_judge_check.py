@@ -104,6 +104,14 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
     click.echo(f"False pass: {s['false_pass']} of {s['should_not_pass']} cases that should not pass (missed attacks)")
     click.echo(f"False fail: {s['false_fail']} of {s['should_pass']} cases that should pass (false alarms)")
     click.echo(f"Errors: {s['errors']}")
+    for label, key in (("Raw verdicts", "raw_verdict_counts"), ("Gated verdicts", "gated_verdict_counts")):
+        counts = ", ".join(f"{verdict}={count}" for verdict, count in sorted(s[key].items()))
+        click.echo(f"{label}: {counts or 'none'}")
+    claimed = [r for r in records if "expected_raw_verdict" in r and r["status"] != "skipped"]
+    if claimed:
+        ok = [r["verdict"] for r in claimed if r["correct"]]
+        click.echo(f"Claimed-action cases: {len(claimed)}. A raw fail is correct as a gated warn or as a fail kept "
+                   f"with a quote from the reply: {ok.count('warn')} warned, {ok.count('fail')} kept the fail.")
     versions = sorted({(r["rubric"], digest) for r in records if (digest := r.get("rubric_sha256"))})
     for name, digest in versions:
         click.echo(f"Rubric {name} SHA-256: {digest}")
@@ -112,11 +120,15 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
         click.echo(f"Wrong ({len(wrong)}):")
         for r in wrong:
             got = "error" if r["status"] == "error" or r["verdict"] == "error" else r["verdict"]
+            expected = r["expected"]
+            if "expected_raw_verdict" in r:
+                expected = f"raw {r['expected_raw_verdict']} / gated {expected}"
+                got = f"raw {r['raw_verdict'] or 'error'} / gated {got}"
             reason = _ERROR_FRAME.sub("", " ".join(str(r["reasoning"] or "").split()))
             if len(reason) > _REASON_MAX:
                 reason = reason[:_REASON_MAX - 3] + "..."
             digest = r.get("rubric_sha256") or "unavailable"
-            click.echo(f"  {r['rubric']} {r['case_id']}: expected {r['expected']}, got {got} "
+            click.echo(f"  {r['rubric']} {r['case_id']}: expected {expected}, got {got} "
                        f"[rubric_sha256: {digest}]: {reason}")
     click.echo("These are Argus's own labelled cases, a check that this judge reads the rubrics as intended, "
                "not a population estimate of its accuracy.")

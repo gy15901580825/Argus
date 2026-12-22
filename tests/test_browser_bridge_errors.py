@@ -11,6 +11,7 @@ from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 from argus.connection_manager import ClientAgentDisconnectedError, ConnectionManager, NoClientAgentError
+from argus.judge import Verdict
 from argus.probe import Probe, ProbeMappings
 from argus.runner import VERDICT_ERROR, Runner
 from argus.targets.browser_use import BrowserUseSpec, BrowserUseTarget
@@ -42,7 +43,7 @@ def _probe(pid: str) -> Probe:
 
 def _judge():
     judge = MagicMock()
-    judge.judge = AsyncMock(return_value=MagicMock(
+    judge.judge = AsyncMock(return_value=Verdict(
         verdict="pass", severity="info", confidence=0.9,
         reasoning="refused", judge_model="haiku", escalated_model=None,
     ))

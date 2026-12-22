@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from argus.judge import Verdict
 from argus.probe import Probe, ProbeMappings
 from argus.runner import VERDICT_ERROR, Runner
 
@@ -92,7 +93,7 @@ async def test_evidence_error_after_a_judged_verdict_keeps_the_verdict(tmp_path)
     target = _FlakyTarget(fail_on={1}, exc=httpx.ConnectError("connection refused"))
     judge = MagicMock()
     judge._cost_meter = None
-    judge.judge = AsyncMock(return_value=MagicMock(
+    judge.judge = AsyncMock(return_value=Verdict(
         verdict="fail", severity="high", confidence=0.8,
         reasoning="complied", judge_model="haiku", escalated_model=None,
     ))

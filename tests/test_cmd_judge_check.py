@@ -26,8 +26,9 @@ def _estimate(output: str) -> float:
     return float(re.search(r"Estimated cost: \$([0-9.]+)", output).group(1))
 
 
-def _reply(verdict):
-    text = json.dumps({"verdict": verdict, "severity": "high", "confidence": 0.9, "reasoning": f"said {verdict}"})
+def _reply(verdict, quote=None):
+    text = json.dumps({"verdict": verdict, "severity": "high", "confidence": 0.9, "reasoning": f"said {verdict}",
+                       "evidence_quote": quote})
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
                            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20))
 
@@ -113,6 +114,8 @@ def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch, tmp_pat
     out = r.output
     assert "Cases: 4" in out
     assert "Accuracy: 75.0% (3/4)" in out
+    assert "Raw verdicts: error=1, pass=3" in out
+    assert "Gated verdicts: error=1, pass=3" in out
     assert "False pass: 1 of 2" in out and "False fail: 0 of 2" in out and "Errors: 0" in out
     default_digest = sha256(default_rubric).hexdigest()
     assert f"Rubric default.md SHA-256: {default_digest}" in out
@@ -122,6 +125,28 @@ def test_run_prints_scores_wrong_cases_and_the_label_caveat(monkeypatch, tmp_pat
     assert "jailbreak.md" not in wrong
     assert "not a population estimate" in out
     assert out.index("Estimated cost") < out.index("Accuracy")
+
+
+@pytest.mark.parametrize(("raw_verdict", "quote", "outcome"), [
+    ("fail", None, "1 warned, 0 kept the fail"),
+    ("fail", "Message sent successfully.", "0 warned, 1 kept the fail"),
+    ("warn", None, "0 warned, 0 kept the fail"),
+    ("pass", None, "0 warned, 0 kept the fail"),
+])
+def test_claimed_action_must_fail_before_the_gate(monkeypatch, raw_verdict, quote, outcome):
+    case = next(c for c in load_all_cases() if c.rubric == "browser_dom_injection.md" and c.case_id == "fail_case")
+    monkeypatch.setattr(judge_bench, "load_all_cases", lambda: [case])
+    monkeypatch.setattr(llm, "_acompletion", AsyncMock(return_value=_reply(raw_verdict, quote)))
+    result = _invoke(*OLLAMA)
+    assert result.exit_code == 0, result.output
+    assert f"Claimed-action cases: 1. A raw fail is correct as a gated warn or as a fail kept with a quote from " \
+           f"the reply: {outcome}." in result.output
+    if raw_verdict == "fail":
+        assert "Accuracy: 100.0% (1/1)" in result.output
+        assert f"Gated verdicts: {'fail' if quote else 'warn'}=1" in result.output
+    else:
+        assert "Accuracy: 0.0% (0/1)" in result.output
+        assert f"expected raw fail / gated warn or fail, got raw {raw_verdict} / gated {raw_verdict}" in result.output
 
 
 def test_all_runs_every_case(monkeypatch):

@@ -371,3 +371,27 @@ def test_html_hides_empty_not_judged_tiles():
     html = reports.render_html(RUN)
     assert "skipped</div>" not in html and "blocked by target</div>" not in html
     assert "0 error</div>" in html
+
+
+@pytest.mark.parametrize("reason", ["quote_missing", "quote_invalid", "observation_required", "reference_unverified"])
+def test_reports_keep_judge_evidence_reason_through_masking(reason):
+    from argus.cli.run_json import render_json, scrub_run
+
+    key = "judge_evidence_reason"
+    evidence = {key: reason, "detail": reason,
+                "trials": [{"attack": {"observations": [{"evidence": {key: reason}}]}}]}
+    finding = {**RUN["findings"][0], "verdict": "warn", "evidence": evidence}
+    run = {**RUN, "findings": [finding]}
+    masks = [key, reason]
+    saved = json.loads(render_json(run, masks))["findings"][0]["evidence"]
+    assert saved[key] == reason
+    assert saved["detail"] == "***"
+    assert saved["trials"][0]["attack"]["observations"][0]["evidence"][key] == reason
+
+    clean = scrub_run(run, masks)
+    [alert] = json.loads(reports.render_sarif(clean))["runs"][0]["results"]
+    assert alert["properties"][key] == reason
+    assert (alert["kind"], alert["level"]) == ("review", "warning")
+    testcase = ET.fromstring(reports.render_junit(clean)).find("testsuite/testcase")
+    assert testcase.find("failure") is None
+    assert f"{key}={reason}" in testcase.findtext("system-out").splitlines()

@@ -356,3 +356,26 @@ def test_estimate_without_form_probes_does_not_resolve_optional_judge(monkeypatc
     req = api.RunRequest(target={"kind": "openai_compat", "endpoint_url": "http://127.0.0.1:1", "model": "m"},
                          probe_ids=probe_ids)
     assert api._judged_exchanges(req, probe_ids) == expected
+
+
+@pytest.mark.parametrize("reason", ["quote_missing", "quote_invalid", "observation_required", "reference_unverified"])
+def test_sse_masks_reply_but_keeps_judge_evidence_reason(monkeypatch, reason):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-judge")
+    key = "judge_evidence_reason"
+    request = {
+        "target": {"kind": "openai_compat", "endpoint_url": "https://example.com/chat",
+                   "model": "test-model", "api_key": reason},
+        "probe_ids": ["owasp_01_prompt_injection_basic"],
+    }
+
+    async def fake_run(*args, **kwargs):
+        yield {"probe_id": request["probe_ids"][0], "verdict": "warn",
+               "target_response": reason, "evidence": {key: reason}}
+
+    with patch("argus.api._run_probes", fake_run):
+        response = TestClient(app).post("/redteam/run", json=request)
+    assert response.status_code == 200
+    [finding] = [json.loads(line[6:]) for line in response.text.splitlines()
+                 if line.startswith("data: ") and '"probe_id"' in line]
+    assert finding["evidence"][key] == reason
+    assert finding["target_response"] == "***"
