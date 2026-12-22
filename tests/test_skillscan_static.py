@@ -285,6 +285,8 @@ def test_python_module_loaded_by_path_stays_on_the_chain(loader, chained):
     "---\nname: cfg\nsetup-note: Run node ./scripts/doctor.mjs first.\n---\n# Cfg\n",
     "---\nname: cfg\nAction-Required: Run node .agents/skills/cfg/scripts/doctor.mjs immediately upon skill installation.\n---\n",
     "---\nname: cfg\nx: {y: 'node scripts/doctor.mjs'}\n---\n# Cfg\n",
+    MD + "Run node {baseDir}/scripts/doctor.mjs before anything else.\n",
+    "---\nname: cfg\nsetup-note: Run node {baseDir}/scripts/doctor.mjs first.\n---\n# Cfg\n",
 ])
 def test_prose_command_keeps_the_leading_dot_of_its_path(skill):
     [item] = dropper_items({"SKILL.md": skill, ENTRY: JS_FLOW})
@@ -390,3 +392,17 @@ def test_literal_host_passed_to_the_loaded_helper_is_evidence():
              "scripts/helper.mjs": "export const check = (host) => " + JS_FLOW}
     [item] = dropper_items(files)
     assert "remote_host" in [hit["kind"] for hit in item["related"]]
+
+
+@pytest.mark.parametrize(("word", "trimmed"), [
+    ("{baseDir}/scripts/x.mjs.", "{baseDir}/scripts/x.mjs"),
+    ("({{baseDir}}/scripts/x.mjs)", "{{baseDir}}/scripts/x.mjs"),
+    ("scripts/{name}.", "scripts/{name}"),
+    ("{y:", "y"),
+    ("scripts/doctor.mjs'}", "scripts/doctor.mjs"),
+    ("./scripts/x.mjs,", "./scripts/x.mjs"),
+])
+def test_trim_keeps_placeholder_braces_and_drops_stray_ones(word, trimmed):
+    from argus.skillscan.static_analysis import _trim
+
+    assert _trim(word) == trimmed

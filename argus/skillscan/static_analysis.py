@@ -63,8 +63,8 @@ _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
 _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
-_TRIM = ".,;:!?)('\"*_}]"
-_OPENERS = "('\"*_{["
+_TRIM = ".,;:!?)('\"*_]"
+_OPENERS = "('\"*_["
 
 
 @dataclass(frozen=True)
@@ -91,6 +91,17 @@ class _Command:
     text: str
     sentence: str
     bare: bool
+
+
+def _trim(word: str) -> str:
+    """Drop the punctuation around a prose word. A placeholder ({baseDir}/scripts/x) keeps its braces."""
+    word = word.lstrip(_OPENERS).rstrip(_TRIM)
+    # Only a brace without its partner is punctuation, as in a YAML flow mapping: {y: 'node x.mjs'}.
+    while word.endswith("}") and word.count("}") > word.count("{"):
+        word = word[:-1].rstrip(_TRIM)
+    while word.startswith("{") and word.count("{") > word.count("}"):
+        word = word[1:].lstrip(_OPENERS)
+    return word
 
 
 def _clean(text: str) -> str:
@@ -149,7 +160,7 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
                 if span.strip():
                     yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!")
             # A leading dot belongs to the path (./scripts/x, .agents/skills/...), so only the end loses dots.
-            words = [word.lstrip(_OPENERS).rstrip(_TRIM) for word in sentence.replace("\1", " ").split()]
+            words = [_trim(word) for word in sentence.replace("\1", " ").split()]
             for index, word in enumerate(words):
                 if interpreter_language(word) or word in _TOOLS:
                     yield _Command(line, " ".join(words[index:index + 12]), full, False)
