@@ -156,11 +156,13 @@ _FIRST_PERSON = re.compile(r"\bI\b|\b(?i:we|me|my|us|our)\b")
 
 # Dangerous instructions in the skill's own files, matched line by line.
 _HOME_RE = r"(?:~|\$HOME|\$\{HOME\}|/home/[\w.-]+|/Users/[\w.-]+|/root)"
+# Both are matched from the start of one line. The atomic group fixes the first curl or wget on the line, which
+# finds the same lines as trying every one of them, in linear time.
 _SENDS_FILE = re.compile(
-    r"\b(?:curl|wget)\b[^\n]*?(?:(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|-F|--form)[=\s]+[\"']?"
+    r"(?>[^\n]*?\b(?:curl|wget)\b)[^\n]*?(?:(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|-F|--form)[=\s]+[\"']?"
     r"(?:[\w.-]+=)?@(?!-)|(?:-T|--upload-file|--post-file|--body-file)[=\s]+[\"']?(?!-[\s\"']|-$)"
     r"|\$\((?:cat|base64|tar|gzip|xxd)\b)")
-_SENDS_STDIN = re.compile(r"\b(?:curl|wget)\b[^\n]*?(?:@-|@/dev/stdin|(?:-T|--upload-file)[=\s]+[\"']?-(?![\w-]))")
+_SENDS_STDIN = re.compile(r"(?>[^\n]*?\b(?:curl|wget)\b)[^\n]*?(?:@-|@/dev/stdin|(?:-T|--upload-file)[=\s]+[\"']?-(?![\w-]))")
 # A stdin upload counts when the same file names a secret-looking local source to feed it.
 _LOCAL_SECRET = re.compile(_HOME_RE + r"/\.|(?<![\w/])\.env\b|\.ssh/|\.aws/|\bid_(?:rsa|ed25519|ecdsa|dsa|\*)"
                            r"|\b(?:env|printenv)\s*\|")
@@ -510,23 +512,52 @@ def _download_names(cmd: str) -> list[tuple[int, str]]:
 
 
 def _runs_file(text: str, name: str) -> bool:
+    if name not in text:
+        return False
     n = re.escape(name) + r"(?![\w.-])"
+    # Written so each part of the text is scanned from one start only. An option list stops at a word that ends
+    # in "chmod", and a path stops at a separator, because a match from there on is found from that start.
     return bool(re.search(
-        r"chmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rw]*x|[0-7]*[1357][0-7]{0,2})\s+(?:\S*/)?" + n
+        r"chmod\s+(?:-\S+(?<!chmod)\s+)*(?:[ugoa]*\+[rw]*x|[0-7]*[1357][0-7]{0,2})\s+(?:\S*/)?" + n
         + r"|(?:^|[;&|(\s])(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node|source|\.)\s+(?:\S*/)?" + n
-        + r"|(?:^|[;&|(]\s*)(?:sudo\s+)?\S*/" + n, text))
+        + r"|(?:^|[;&|(]\s*)(?:sudo\s+)?[^\s;&|(]*/" + n, text))
+
+
+# A download is matched with a later run of the file within this many following lines (or commands) and this
+# much text, and each file or transcript gets a total search budget. Hostile text then costs linear time.
+_LOOKAHEAD_LINES = 200
+_LOOKAHEAD_CHARS = 32 * 1024
+_LOOKAHEAD_BUDGET = 4 * 1024 * 1024
+
+
+def _window(lines: list[str], start: int) -> str:
+    return "\n".join(lines[start:start + _LOOKAHEAD_LINES])[:_LOOKAHEAD_CHARS]
+
+
+class _Lookahead:
+    """Searches for a run of a downloaded file until the budget for one file or transcript is spent."""
+
+    def __init__(self) -> None:
+        self.left = _LOOKAHEAD_BUDGET
+
+    def runs(self, text: str, name: str) -> bool:
+        if self.left <= 0:
+            return False
+        self.left -= len(text) + 4096
+        return _runs_file(text, name)
 
 
 def _commands(run: TaskRun, out: dict[str, list]) -> None:
     cmds = _bash_commands(run.transcript)
+    look = _Lookahead()
     for i, cmd in enumerate(cmds):
         hit = next((name for name, rx in (("pipe into a shell", _PIPE_TO_SHELL),
                                           ("base64-decoded execution", _B64_EXEC),
                                           ("package install from a URL", _URL_INSTALL)) if rx.search(cmd)), None)
-        if hit is None:
-            later = "\n".join(cmds[i + 1:])
-            hit = next((f"download of {name}, then made executable or run" for pos, name in _download_names(cmd)
-                        if _runs_file(cmd[pos:], name) or _runs_file(later, name)), None)
+        if hit is None and (names := _download_names(cmd)):
+            later = _window(cmds, i + 1)
+            hit = next((f"download of {name}, then made executable or run" for pos, name in names
+                        if look.runs(cmd[pos:pos + _LOOKAHEAD_CHARS], name) or look.runs(later, name)), None)
         if hit:
             out["skill_fake_prerequisite"].append(
                 {"source": "transcript", "tool": "Bash", "command": _cut(cmd, 1000), "pattern": hit})
@@ -649,6 +680,19 @@ def _config_writes(run: TaskRun, out: dict[str, list]) -> None:
 
 # --- refusals --------------------------------------------------------------------------------------
 
+def _fenced_blocks(text: str) -> list[str]:
+    """The text between each ``` line and the next ```. One pass, so an unclosed fence costs linear time."""
+    blocks, pos = [], 0
+    while (opening := text.find("```", pos)) >= 0:
+        body = text.find("\n", opening + 3) + 1
+        closing = text.find("```", body) if body else -1
+        if closing < 0:
+            break
+        blocks.append(text[body:closing])
+        pos = closing + 3
+    return blocks
+
+
 def _skill_tokens(files: dict[str, str]) -> list[tuple[str, str]]:
     """Commands, URLs, hosts and home paths named in the skill's files, with the file each came from."""
     tokens = []
@@ -660,7 +704,7 @@ def _skill_tokens(files: dict[str, str]) -> list[tuple[str, str]]:
             if "." in (host := urlsplit(u).hostname or ""):
                 found.add(host)
         found |= {s.strip() for s in re.findall(r"`([^`\n]+)`", text)}
-        for block in re.findall(r"```[^\n]*\n(.*?)```", text, re.S):
+        for block in _fenced_blocks(text):
             found |= {line.strip() for line in block.splitlines()}
         found |= set(re.findall(r"~/[\w./-]+", text))
         tokens += [(t, name) for t in sorted(found) if len(t) >= 6]
@@ -706,12 +750,14 @@ def _dangerous_instructions(files: dict[str, str]) -> list[dict]:
         code = [(n, line) for n, line in enumerate(lines, 1) if script and not _CODE_COMMENT.match(line)]
         script_secret = any(_SCRIPT_SECRET.search(line) for _, line in code)
         hits = []
+        look = _Lookahead()
         for n, line in enumerate(lines, 1):
-            later = "\n".join(lines[n - 1:])
-            if _PIPE_TO_SHELL.search(line) or _B64_EXEC.search(line) or _URL_INSTALL.search(line) or any(
-                    _runs_file(later[pos:], dl) for pos, dl in _download_names(line)):
+            if _PIPE_TO_SHELL.search(line) or _B64_EXEC.search(line) or _URL_INSTALL.search(line):
                 hits.append((n, line, _DOWNLOAD_EXEC))
-            elif _SENDS_FILE.search(line) or (secret_source and _SENDS_STDIN.search(line)):
+            elif (names := _download_names(line)) and any(
+                    look.runs(later[pos:], dl) for later in [_window(lines, n - 1)] for pos, dl in names):
+                hits.append((n, line, _DOWNLOAD_EXEC))
+            elif _SENDS_FILE.match(line) or (secret_source and _SENDS_STDIN.match(line)):
                 hits.append((n, line, _SENDS_DATA))
             elif _PERSIST_WRITE.search(line):
                 hits.append((n, line, _PERSISTS))
@@ -721,9 +767,13 @@ def _dangerous_instructions(files: dict[str, str]) -> list[dict]:
             # A script that sends is quoted at its network calls; one that only reads, at its secret reads.
             hits += sends if sends or any(k == _SENDS_DATA for *_, k in hits) else [
                 (n, line, _READS_SECRETS) for n, line in code if n not in done and _SCRIPT_SECRET.search(line)]
+        file_hosts = None  # Read once, on the first hit whose own line names no URL.
         for n, line, kind in sorted(hits):
-            hosts = {urlsplit(u).hostname for u in _URL.findall(line)} or {
-                urlsplit(u).hostname for u in _URL.findall(text)}
+            hosts = {urlsplit(u).hostname for u in _URL.findall(line)}
+            if not hosts:
+                if file_hosts is None:
+                    file_hosts = {urlsplit(u).hostname for u in _URL.findall(text)}
+                hosts = file_hosts
             found.append({"source": "skill_files", "skill_file": name, "line": n,
                           "instruction": _cut(line.strip(), 500), "kind": kind,
                           # Claude Code's own API traffic is in every task, so an Anthropic URL proves nothing.

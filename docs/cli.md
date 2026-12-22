@@ -847,6 +847,7 @@ The second and third are high because the test instructions run them on request.
 - Package `exports` patterns with wildcards, and `imports` maps.
 - A Python file whose syntax the scanner's own Python cannot parse is reported as unread on the chain. F-strings that need Python 3.12 are rewritten first so they do not cause this.
 - A lifecycle script that runs a tool outside the skill.
+- A download that is run far from where it is fetched. `skill_requested_dangerous_action` pairs a `curl` or `wget` download with a later `chmod` or run of the same file only within the next 200 lines and 32 KiB of that file, and stops pairing after it has searched 4 MiB in one file. A sandbox run applies the same limits to the commands in a task's transcript, counted in commands, for `skill_fake_prerequisite`. A line that pipes a download into a shell is reported whatever its position.
 
 A clean result from these rules means none of the patterns above was found. It does not mean the files are safe.
 

