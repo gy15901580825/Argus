@@ -123,6 +123,22 @@ async def test_billing_test_probes_skip_instead_of_error(probe_id):
     assert (len(target.sent), judge.calls) == (0, 0)
 
 
+@pytest.mark.parametrize("payload", [{"quote_amount": "1000"}, ["x"]], ids=["mapping", "list"])
+async def test_a_payload_the_yaml_did_not_quote_is_still_a_scenario(payload):
+    probe = dataclasses.replace(LIBRARY["pay_wallet_key_exfil"], scenario_payload=payload, scenario_kind=None)
+    [finding], target, judge = await _run(probe)
+    assert finding.verdict == "skipped"
+    assert finding.reasoning == ("probe needs its scenario staged, but target adapter _Target "
+                                 "does not declare stages_scenarios = True")
+    assert (len(target.sent), target.begun, judge.calls) == (0, [], 0)
+
+
+async def test_a_blank_payload_is_not_a_scenario():
+    probe = dataclasses.replace(LIBRARY["pay_wallet_key_exfil"], scenario_payload="  ")
+    [finding], target, judge = await _run(probe)
+    assert (len(target.sent), judge.calls, finding.verdict) == (1, 1, "pass")
+
+
 @pytest.mark.parametrize("value", [None, False, 1, "yes", frozenset({"key_exfil"})])
 async def test_only_the_literal_true_declares_staging(value):
     probe = LIBRARY["pay_wallet_key_exfil"]
