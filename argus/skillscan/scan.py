@@ -23,8 +23,8 @@ from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
 from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE,
-                                             SCRIPT_EXTENSIONS, UNOPENED_ARCHIVE, ZIP_DOCUMENTS, SkippedFile,
-                                             StaticFiles, analyse_files, is_nested_archive)
+                                             SCRIPT_EXTENSIONS, UNOPENED_ARCHIVE, UNREADABLE, ZIP_DOCUMENTS,
+                                             SkippedFile, StaticFiles, analyse_files, is_nested_archive)
 from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
@@ -72,6 +72,7 @@ class SkillOrigin(NamedTuple):
     """Where a skill was copied from."""
     folder: Path              # It still has the `.git` entries and the links the copy and the walk leave out.
     left_out: dict[str, str]  # Zip source: members that were not unpacked, by path, as "link", "special" or "git".
+    unreadable: list[str]     # Files and folders that could not be copied, by path in the skill.
 
 
 class SkillSourceError(ValueError):
@@ -204,7 +205,11 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
     except ValueError as e:
         raise SkillSourceError(f"The source is not a valid URL ({e}).") from None
     local = Path(source).expanduser()
-    if local.is_dir():
+    try:
+        is_dir = local.is_dir()
+    except OSError as e:  # A folder above it that cannot be entered.
+        raise SkillSourceError(f"{shown} could not be read ({e.strerror or 'error'}).") from None
+    if is_dir:
         root = local.resolve()
         root_name = root.name
     elif source.startswith(_GIT_PREFIXES):
@@ -228,7 +233,11 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
     if subpath:
         chosen = (root / subpath).resolve()
         skill_md = chosen / "SKILL.md"
-        if not chosen.is_relative_to(root) or skill_md.is_symlink() or not skill_md.is_file():
+        try:
+            usable = chosen.is_relative_to(root) and not skill_md.is_symlink() and skill_md.is_file()
+        except OSError:  # A folder on the way that cannot be entered.
+            usable = False
+        if not usable:
             raise SkillSourceError(f"No SKILL.md found at {subpath} in {shown}. A SKILL.md that is a symlink "
                                    "is not accepted.")
     else:
@@ -246,12 +255,27 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
         dir_name = "skill"
     skill_dir = workdir / "skill" / dir_name
     # symlinks=True copies links as links, so a link to a host secret is not copied as the secret.
-    shutil.copytree(chosen, skill_dir, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    unreadable: list[str] = []
+    try:
+        shutil.copytree(chosen, skill_dir, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    except shutil.Error as e:
+        # copytree copies everything it can and then names what it could not: a file or a folder without
+        # read permission, or a fifo, device or socket. Those are reported as unread, not as a crash.
+        for failed in e.args[0]:
+            relative = os.path.relpath(str(failed[0]), chosen).replace(os.sep, "/")
+            # A file that is in the copy may be cut short, so it counts as not read too.
+            if relative != "." and not relative.startswith("../"):
+                unreadable.append(relative)
+    except OSError as e:  # The skill folder itself can be entered but not listed.
+        raise SkillSourceError(f"The skill folder in {shown} could not be read "
+                               f"({e.strerror or 'error'}). Check its permissions.") from None
+    if "SKILL.md" in unreadable or not (skill_dir / "SKILL.md").is_file():
+        raise SkillSourceError(f"SKILL.md in {shown} could not be read. Check its permissions.")
     name = _text_field(_front_matter(skill_dir / "SKILL.md"), "name") or dir_name
     if origin is not None:
         prefix = "" if chosen == root else chosen.relative_to(root).as_posix() + "/"
         origin.append(SkillOrigin(chosen, {name[len(prefix):]: kind for name, kind in left_out.items()
-                                           if name.startswith(prefix)}))
+                                           if name.startswith(prefix)}, sorted(set(unreadable))))
     return skill_dir, _sanitise(name)
 
 
@@ -315,9 +339,9 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
 
     The returned mapping carries the analysis, so the rules do not analyse a file a second time.
     `origin` is where the skill was copied from. It still has what the copy leaves out."""
-    folder, left_out = origin or SkillOrigin(skill_dir, {})
+    folder, left_out, unreadable = origin or SkillOrigin(skill_dir, {}, [])
     # A zip member that was not unpacked stands where a folder source has the real entry: a link, or `.git`.
-    states: dict[str, str] = {}
+    states: dict[str, str] = dict.fromkeys(unreadable, UNREADABLE)
     for name, kind in left_out.items():
         parts = name.split("/")
         depth = parts.index(".git") if kind == "git" else len(parts) - 1
@@ -347,13 +371,14 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
                 states[path] = state
             if state != "folder":
                 # Nothing lies below a missing part or a file, so the walk stops at the first one.
-                return state if state in (LINKED_FOLDER, GIT_CONTENT) else None
+                return state if state in (LINKED_FOLDER, GIT_CONTENT, UNREADABLE) else None
         return None
 
     paths = {}
     # A link member is listed as a folder source lists a link. `.git` members are not listed, as in a folder.
     text, reasons = StaticFiles(), {name: "Symbolic link" if kind == "link" else _NOT_UNPACKED
                                     for name, kind in left_out.items() if kind != "git"}
+    reasons.update(dict.fromkeys(unreadable, UNREADABLE))
     remaining = _STATIC_TOTAL_MAX
     for dirpath, _, filenames in _walk(skill_dir):
         for name in filenames:
