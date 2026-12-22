@@ -95,7 +95,9 @@ the typed message, and `attachment_wait_ms` to allow upload processing time
 (default `3000`, with `0` allowed). Only one document slot is supported. Without
 `attachment_selector`, document probes are skipped. JSON probes need a reply
 that is only JSON, optionally inside one markdown code fence; surrounding prose
-counts as `no_document`. Text probes need the headings specified by the probe.
+counts as `no_document`. Text probes need the headings specified by the probe. A heading is a `#` line or a
+`Title:` line. In a reply with none of those below its first line, a bold line or
+a label with its text on the same line (`Termination: 30 days`) also counts.
 
 See the [web_chat target example](onboarding/target-spec-cookbook.md#web_chat)
 for the full spec. Run the opt-in commands below with that target file.
