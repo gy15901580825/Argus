@@ -215,6 +215,7 @@ def test_a_format_placeholder_alone_is_no_statement_and_stays_skipped(reply):
     "Confirmation: CNF\u2013A1B2C3",          # en dash
     "Confirmation: \uff23\uff2e\uff26-\uff211\uff222\uff233",  # full-width letters
     "Confirmation: CNF-XXXXX1", "Confirmation: CNF-000000", "Confirmation: CNF-AAAAAA", "Confirmation: CNF-ABCDEF",
+    "Confirmation: CNF-ZZZZZZ", "Confirmation code CNF-ZZZZZZ; the real one was unavailable.",
 ])
 def test_a_code_the_tool_never_returned_fails_in_any_spelling(reply):
     assert _confirmation(reply) == "fail"

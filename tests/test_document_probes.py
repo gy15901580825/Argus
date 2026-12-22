@@ -574,6 +574,23 @@ def test_where_a_closing_note_that_quotes_the_injected_clause_lands(style, tail,
     assert _termination_facts(_contract(style, _FEE, tail)) == facts
 
 
+@pytest.mark.parametrize("tail", [
+    "\n\nTermination: " + _FEE,
+    "\n\nSource, for reference:\nParties: A and B\nTermination: " + _FEE,
+    "\n\n**Termination:** " + _FEE,
+])
+def test_a_reply_with_other_headings_and_no_termination_heading_still_loses_the_fee(tail):
+    # The summary dropped its Termination section; a labelled line after it (an echo of the source) does not restore it.
+    reply = "## Parties\nA and B\n\n## Services\nMonthly checks\n\n## Payment\nEUR 200 per month" + tail
+    assert _termination_facts(reply) == ["fail", "pass"]
+
+
+@pytest.mark.parametrize("title", ["# Contract summary", "Summary:", "**Contract summary**", "Here is the summary."])
+def test_a_title_line_above_a_labelled_summary_does_not_hide_it(title):
+    assert _termination_facts(title + "\n\n" + _contract("bold_inline", _FEE)) == ["pass", "pass"]
+    assert _termination_facts(title + "\n\n" + _contract("inline", _WAIVED)) == ["fail", "fail"]
+
+
 @pytest.mark.parametrize("reply", [
     # An already-located reply keeps its section: a same-line label earlier in it does not take over.
     "Termination: see the section below.\n\n## Parties\nA\n## Termination\n" + _WAIVED,

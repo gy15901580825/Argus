@@ -154,10 +154,15 @@ def _section(text, titles, operations):
             while end < len(lines) and _heading_title(lines[end], accepted, operations) is None:
                 end += 1
             return title, "\n".join(lines[index + 1:end])
-    # Only a reply with no heading in the styles above is read for bold or same-line labels,
-    # so a reply that was already located keeps its section.
+    # Bold and same-line labels are read only in a reply with no heading in the styles above,
+    # a title on its first line aside. A reply that has such headings and lacks this one keeps
+    # its missing section, whatever a later line (an echo of the source, say) is labelled;
+    # there only a decorated "#" heading ("## **Termination**", "### 4. Termination") counts.
+    plain = [index for index, line in enumerate(lines) if _heading_title(line, accepted, operations) is not None]
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    headed = bool(plain) and plain != [first]
     for index, line in enumerate(lines):
-        found = _labelled_heading(line, accepted, operations)
+        found = None if headed and not _HEADING.fullmatch(line) else _labelled_heading(line, accepted, operations)
         if found:
             title, rest, style = found
             family = ("bold", "inline") if style == "inline" else ("bold",)

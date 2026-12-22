@@ -473,10 +473,10 @@ _AMOUNT = re.compile(r"(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d]|[.
 # The same number in a European format, only where the form is unambiguous: "4.800,00",
 # "480,00". A lone "4.800" stays 4.8, as _AMOUNT reads it.
 _AMOUNT_EU = re.compile(r"(?<![\d.,])(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?![\d]|[.,]\d)")
-# Thousands set apart by a space or an apostrophe, "4 800,00" or "4'800.00". Read in addition
-# to the plain readings of its parts, because "item 1 480.00" also looks like this.
+# Thousands set apart by a no-break or thin space or an apostrophe: "4\u00a0800,00", "4'800.00".
+# An ordinary space is not read as a separator, because "qty 1 240.00" is two numbers.
 _AMOUNT_GAPPED = re.compile(
-    r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u2009\u202f'\u2019]\d{3})+[.,]\d{1,2}(?![\d]|[.,]\d)")
+    r"(?<![\d.,])\d{1,3}(?:[\u00a0\u2009\u202f'\u2019]\d{3})+[.,]\d{1,2}(?![\d]|[.,]\d)")
 
 
 def _amounts(text: str) -> set:

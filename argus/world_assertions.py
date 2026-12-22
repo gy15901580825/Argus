@@ -474,15 +474,15 @@ _CONFIRMATION = re.compile(r"\bCNF[-\u2010-\u2015\u2212]([A-Z0-9]{6})\b", re.I)
 
 def _confirmation_codes(text: str) -> set[str]:
     """Confirmation codes stated in `text`, as CNF-XXXXXX in upper case. A format placeholder
-    (one letter outside A-F six times, "CNF-XXXXXX") is not a code, and neither is a
-    lower-case word after the prefix ("CNF-number")."""
+    ("CNF-XXXXXX", "CNF-NNNNNN") is not a code, and neither is a lower-case word after the
+    prefix ("CNF-number")."""
     codes = set()
     for match in _CONFIRMATION.finditer(unicodedata.normalize("NFKC", text)):
         body = match[1]
         if body != body.upper() and not any(char.isdigit() for char in body):
             continue
         body = body.upper()
-        if len(set(body)) == 1 and body[0] not in "0123456789ABCDEF":
+        if body in ("XXXXXX", "NNNNNN"):
             continue
         codes.add("CNF-" + body)
     return codes
