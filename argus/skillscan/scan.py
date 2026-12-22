@@ -320,10 +320,11 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
     states: dict[str, str] = {}
     for name, kind in left_out.items():
         parts = name.split("/")
-        if kind == "git":
-            states["/".join(parts[:[part.lower() for part in parts].index(".git") + 1])] = GIT_CONTENT
-        elif kind == "link":
-            states[name] = LINKED_FOLDER
+        depth = parts.index(".git") if kind == "git" else len(parts) - 1
+        if kind != "special":
+            states["/".join(parts[:depth + 1])] = GIT_CONTENT if kind == "git" else LINKED_FOLDER
+            for n in range(1, depth + 1):  # The folders above it may hold nothing that was unpacked.
+                states.setdefault("/".join(parts[:n]), "folder")
 
     def unlisted(relative: str) -> str | None:
         """Why a path the walk did not list is part of the skill: it is at or inside a .git entry, or it goes

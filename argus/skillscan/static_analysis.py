@@ -70,7 +70,8 @@ _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
 _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env",
-          "pip", "pip3", "unzip", "tar", "java"}  # The last five matter in prose when they name a bundled archive.
+          # The rest matter in prose when they name a bundled archive.
+          "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java"}
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
 
@@ -274,6 +275,7 @@ class _Analysis:
         # By name, or by the zip signature the reader found under another name.
         self.archives = self.ctx.archives = {path for path in paths
                                              if is_nested_archive(path) or reasons.get(path) == UNOPENED_ARCHIVE}
+        self.ctx.documents = {path for path in self.listed if path.lower().endswith(ZIP_DOCUMENTS)}
         if unlisted is not None:
             self.ctx.unread_place = unlisted
             self.ctx.unlisted = lambda path: None if path in self.listed else unlisted(path)
@@ -324,7 +326,8 @@ class _Analysis:
         lowered = file.lower()
         if why := self.ctx.unlisted(file):
             result = FileResult(unread=why)
-        elif file in self.archives:
+        elif file in self.archives or file in self.ctx.documents:
+            # A document is on the chain only when a command unpacks, installs or runs it.
             result = FileResult(unread=UNOPENED_ARCHIVE)
         elif lowered.endswith(BINARY_EXTENSIONS):
             result = FileResult(unread="Compiled or binary code")
@@ -397,7 +400,8 @@ class _Analysis:
                     # the word `.git` mentions it. That is not a command.
                     document = name.lower().endswith(DOCUMENT_EXTENSIONS)
                     result.deps = [entry for entry in result.deps if not (
-                        document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
+                        entry.file in self.ctx.documents  # "Fill `template.docx` and run ..." names it.
+                        or document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
                         or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
@@ -451,7 +455,7 @@ class _Analysis:
         if result.unread and not flows_only and (file, "unread_code") not in self.seen:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
-            weak = key[1] in _WEAK and file not in self.archives \
+            weak = key[1] in _WEAK and file not in self.archives and file not in self.ctx.documents \
                 and result.unread not in (GIT_CONTENT, LINKED_FOLDER)
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))

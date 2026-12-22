@@ -4,10 +4,11 @@ does decoded data reach an interpreter."""
 from __future__ import annotations
 
 import json
+import fnmatch
 import posixpath
 import re
 
-from argus.skillscan.flow_common import (Context, EntryPoint, FileResult, code_flag,
+from argus.skillscan.flow_common import (MAX_PATH, Context, EntryPoint, FileResult, code_flag,
                                          interpreter_language, unread_folders)
 from argus.skillscan.lexers import Command, Script, parse_shell
 
@@ -146,13 +147,53 @@ def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *,
     if found is None:
         return []
     entries = _run_entries(words, folders, ctx, bare, found)
-    if ctx.archives:
-        for word in words[found.skip + 1:]:
-            # pip install ./pkg.whl, unzip payload.zip, --find-links=./wheels.zip, file:./pkg.tgz
-            path = ctx.bundled(word.rsplit("=", 1)[-1].removeprefix("file:"), *folders)
-            if path in ctx.archives and all(entry.file != path for entry in entries):
-                entries.append(EntryPoint(path, None))
+    # pip install ./pkg.whl, unzip payload.zip, --find-links=./wheels.zip, file:./pkg.tgz: any command that
+    # names a bundled archive. unzip template.docx, pip install ./report.xlsx, java -jar deck.pptx: a command
+    # that unpacks, installs or runs a document uses it as an archive.
+    unpacks = bool(ctx.archives or ctx.documents) and _unpacks(found, words)
+    for names in (ctx.archives, ctx.documents if unpacks else ()):
+        if names:
+            for word in words[found.skip + 1:]:
+                for path in _named(word.rsplit("=", 1)[-1].removeprefix("file:"), folders, ctx, names, unpacks):
+                    if all(entry.file != path for entry in entries):
+                        entries.append(EntryPoint(path, None))
     return entries
+
+
+def _named(word: str, folders: tuple[str, ...], ctx: Context, names: set[str], patterns: bool) -> list[str]:
+    """The files in `names` that a command word names: by path, or by a shell pattern such as *.docx when
+    `patterns` is set. `cp -r * out` names no archive."""
+    if not any(mark in word for mark in "*?["):
+        path = ctx.bundled(word, *folders)
+        return [path] if path in names else []
+    if not patterns or len(word) > MAX_PATH or word.startswith("/"):
+        return []
+    ctx.clock.check()
+    found = []
+    for folder in dict.fromkeys((*folders, "")):
+        match = re.compile(fnmatch.translate(posixpath.normpath(posixpath.join(folder, word)))).match
+        found += [name for name in names if match(name)]
+    return sorted(set(found))
+
+
+_UNPACKERS = {"unzip", "funzip", "tar", "bsdtar", "gtar", "7z", "7za", "7zr", "7zz", "jar", "ditto"}
+_INSTALLERS = {"pip", "pip3", "pipx", "uv", "npm", "pnpm", "yarn", "bun", "easy_install"}
+_UNPACK_MODULES = {"zipfile", "tarfile", "zipapp", "pip", "uv", "easy_install"}
+
+
+def _unpacks(found: Invocation, words: list[str]) -> bool:
+    """True when the command unpacks, installs or runs the archives it names. A script that is handed a
+    document as data (python scripts/fill.py template.docx) does not."""
+    program, rest = found.program, words[found.skip + 1:]
+    if program == "busybox":
+        return bool(rest) and rest[0] in _UNPACKERS
+    if program == "java":
+        return any(word in ("-jar", "-cp", "-classpath", "--class-path") for word in rest)
+    if program in _INSTALLERS:
+        return any(word in ("install", "i", "add") for word in rest)
+    if found.module is not None:
+        return words[found.module].split(".")[0] in _UNPACK_MODULES
+    return program in _UNPACKERS
 
 
 def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare: bool,

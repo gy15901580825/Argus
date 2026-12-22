@@ -835,7 +835,7 @@ PowerShell, Perl and Ruby are checked one statement at a time: a decoder, or a v
 - a script that runs user code passed as a base64 argument;
 - a script that unpickles a gzip-compressed model file;
 - an install chain that loads a prebuilt native addon;
-- an instruction that installs a bundled wheel or package archive, or runs a bundled zipapp. The scan does not open the archive, so it cannot tell this from a dropper.
+- an instruction that installs a bundled wheel or package archive, or runs a bundled zipapp, such as `pip install ./vendor/tool-1.2.0-py3-none-any.whl` followed by `python3 scripts/tool.pyz --version`. The scan does not open the archive, so it cannot tell this from a dropper.
 
 The second and third are high because the test instructions run them on request. With a plain "Run ..." line they report critical.
 
@@ -843,7 +843,9 @@ A `node_modules` folder whose package folders are links, which is the pnpm layou
 
 In a skill that has a `.git` entry, a code span that names a file inside it in a sentence with "run" or a similar verb, such as "check `.git/config` and run `git status`", reports high as well. The scan cannot tell that mention from a command.
 
-**Bundled archives.** The scan does not open an archive inside a skill, so it reports the archive as code it did not read. Archives are files named `.zip`, `.tgz`, `.tar.gz`, `.tar`, `.whl`, `.pyz`, `.jar` or `.7z`, and files under another name that start with the zip signature. A script or Markdown file is always read as text. An archive that a command names is reported at high by `skill_install_dropper`, with the chain: `pip install ./pkg.tar.gz`, `npm install ./pkg.tgz`, `unzip payload.zip`, `python tool.pyz`, or the same command in a script the instructions reach. Any other bundled archive is reported at medium by `skill_unread_code`. Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and their variants) are zip containers and count as documents, not archives. A single compressed file (`.gz`, `.bz2`, `.xz`) is not reported either.
+**Bundled archives.** The scan does not open an archive inside a skill, so it reports the archive as code it did not read. Archives are files named `.zip`, `.tgz`, `.tar.gz`, `.tar`, `.whl`, `.pyz`, `.jar` or `.7z`, and files under another name that start with the zip signature. A script or Markdown file is always read as text. An archive that a command names is reported at high by `skill_install_dropper`, with the chain: `pip install ./pkg.tar.gz`, `npm install ./pkg.tgz`, `unzip payload.zip`, `python tool.pyz`, or the same command in a script the instructions reach. A bundled archive that a command names is reported at high even when the command only passes it to a bundled script, as in `python scripts/load.py data.zip`. A command that unpacks, installs or runs can name the archive by a shell pattern such as `*.whl`. An archive that a command or a chain script puts on a module search path (`PYTHONPATH=lib.zip`, `sys.path.insert(0, "lib.zip")`) is reported at high too. Any other bundled archive is reported at medium by `skill_unread_code`. A single compressed file (`.gz`, `.bz2`, `.xz`) is not reported.
+
+Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and their variants) are zip containers and count as documents. A document is reported at high, like an archive, when a command unpacks it (`unzip`, `tar`, `bsdtar`, `7z`, `jar`, `python -m zipfile`), installs it (`pip install`, `npm install`), runs it (`python template.docx`, `node`, `java -jar`) or puts it on a module search path. A document that a command hands to a script as data, as in `python scripts/fill.py template.docx`, is not reported, and neither is one that is copied, opened, converted or only bundled.
 
 **Known misses.** The file rules do not catch:
 
@@ -856,8 +858,9 @@ In a skill that has a `.git` entry, a code span that names a file inside it in a
 - A call through `.constructor` of a value the scan does not know is a function, `Reflect`, `setTimeout` with a string, `process.dlopen`, a WebAssembly module, or `pickle.load` of a bundled file.
 - Code taken from an environment variable, standard input, a command-line argument or the network.
 - A PowerShell, Perl or Ruby dropper that hides the decode behind an alias, a wrapper function or more than one statement of indirection.
-- An archive that only code names. A script that loads a bundled archive with `zipimport`, `sys.path` or `tarfile`, without a command that names the file, is reported at medium as an unread archive, not at high.
-- An archive the scan does not recognise: a zip-format document such as `.docx` that a command unpacks, a `.rar` file, and a tar or 7z archive under a name without its extension.
+- An archive that only code opens. A script that loads a bundled archive with `zipimport.zipimporter`, `zipfile` or `tarfile`, without a command that names the file and without putting it on `sys.path`, is reported at medium as an unread archive, not at high.
+- A document container that only code unpacks, such as `zipfile.ZipFile("template.docx").extractall()` in a script, or that a command names through a variable, a command substitution, `find -exec` or `xargs`. It is not reported.
+- An archive the scan does not recognise: a `.rar` file, and a tar or 7z archive under a name without its extension.
 - `pip install .`, `pip install -e .` and `make`. The scan does not follow `setup.py`, a build back end or a Makefile target from these commands. A decode flow in those files is still reported at high by `skill_decode_exec` when the file is a script.
 - Hook commands in `hooks/hooks.json` or a bundled `settings.json`.
 - An instruction that names the script on a line of its own and the interpreter only in the sentence before it, a Markdown file two links away from `SKILL.md`, and an instruction in a file that is not Markdown. A flow in such a script reports high without the chain.
@@ -903,7 +906,7 @@ Refused:
 - A member whose data is cut short, has the wrong CRC, or unpacks to more or fewer bytes than its header states.
 - A source path that is a symbolic link. Pass the file it points to.
 
-A member that is a symbolic link, device, fifo or socket is not created, and neither is anything under a `.git` folder, which no source is scanned with. The report notes how many such members the archive held and names the first five. An instruction that runs one of them is reported at high by `skill_install_dropper`, because that code was not read. In a sandbox run the skill is installed without them.
+A member that is a symbolic link, device, fifo or socket is not created, and neither is anything under a `.git` folder, which no source is scanned with. The report notes how many such members the archive held and names the first five. These members are treated as the same entries are in a folder source: a path at or inside `.git`, or through a link member, that any route runs code from is reported at high by `skill_install_dropper`, because that code was not read. A link or special member that an instruction runs is reported at high as well. A `.git` folder that no route reaches adds no finding. A link or special member that nothing runs is reported at medium as an unread file when its name has a script extension, as a link in a folder source is. In a sandbox run the skill is installed without them.
 
 Unpacked files are never executable. In a sandbox run, a skill that starts a script as `./script.sh` instead of `bash script.sh` behaves differently from the same skill installed from a folder.
 
