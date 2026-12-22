@@ -22,8 +22,9 @@ from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
-from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, OVERSIZED_CODE, UNOPENED_ARCHIVE, ZIP_DOCUMENTS,
-                                             SkippedFile, StaticFiles, analyse_files, is_nested_archive)
+from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, OVERSIZED_CODE, SCRIPT_EXTENSIONS, UNOPENED_ARCHIVE,
+                                             ZIP_DOCUMENTS, SkippedFile, StaticFiles, analyse_files,
+                                             is_nested_archive)
 from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
@@ -64,7 +65,7 @@ _TEXT_TOTAL_MAX = 2 * 1024 * 1024
 # Keep static reads independent of the transcript matching budget. These caps fit ordinary
 # bundled libraries while bounding parser input below the overall 50 MiB skill limit.
 _STATIC_TOTAL_MAX = 32 * 1024 * 1024
-_NOT_UNPACKED = "Link or special file in the archive, not unpacked"
+_NOT_UNPACKED = "Link, special file or .git content in the archive, not unpacked"
 
 
 class SkillSourceError(ValueError):
@@ -189,7 +190,7 @@ def _find_skill_dirs(root: Path) -> list[str]:
 def fetch_skill(source: str, subpath: str | None, workdir: Path,
                 not_unpacked: list[str] | None = None) -> tuple[Path, str]:
     """Copy the chosen skill into `workdir`. For a zip source, `not_unpacked` receives the paths, relative to
-    the skill folder, of the link and special-file members that were left out."""
+    the skill folder, of the members that were left out: links, special files and files under `.git`."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     links: list[str] = []
@@ -307,7 +308,7 @@ def _read_static_skill_files(skill_dir: Path, not_unpacked: Iterable[str] = ()) 
     """Read and analyse the files the instructions reach, then the remaining scripts, within a byte budget.
 
     The returned mapping carries the analysis, so the rules do not analyse a file a second time.
-    `not_unpacked` names the members a zip source held as links or special files."""
+    `not_unpacked` names the members of a zip source that were left out."""
     paths = {}
     text, reasons = StaticFiles(), {relative: _NOT_UNPACKED for relative in not_unpacked}
     remaining = _STATIC_TOTAL_MAX
@@ -319,9 +320,10 @@ def _read_static_skill_files(skill_dir: Path, not_unpacked: Iterable[str] = ()) 
                 reasons[relative] = "Symbolic link"  # Never followed.
             else:
                 paths[relative] = path
-                if relative != "SKILL.md" and not is_nested_archive(relative) \
-                        and not relative.lower().endswith(BINARY_EXTENSIONS + ZIP_DOCUMENTS) and _is_zip(path):
-                    reasons[relative] = UNOPENED_ARCHIVE  # A zip under another name. Never opened.
+                # A zip under another name. A script or Markdown file is always read as text instead.
+                if not is_nested_archive(relative) and not relative.lower().endswith(
+                        BINARY_EXTENSIONS + ZIP_DOCUMENTS + SCRIPT_EXTENSIONS + (".md",)) and _is_zip(path):
+                    reasons[relative] = UNOPENED_ARCHIVE
 
     def read(relative: str) -> str | None:
         nonlocal remaining
@@ -454,8 +456,8 @@ def _not_unpacked_notes(not_unpacked: list[str]) -> list[str]:
         return []
     names = ", ".join(repr(name[:80]) for name in not_unpacked[:5])
     more = f" (+{len(not_unpacked) - 5} more)" if len(not_unpacked) > 5 else ""
-    return [f"The archive held {len(not_unpacked)} link or special-file member(s) that were not unpacked, so the "
-            f"skill was scanned without them: {names}{more}."]
+    return [f"The archive held {len(not_unpacked)} member(s) that were not unpacked (links, special files, or "
+            f"files under .git), so the skill was scanned without them: {names}{more}."]
 
 
 def _scan_static(source: str, subpath: str | None) -> dict:

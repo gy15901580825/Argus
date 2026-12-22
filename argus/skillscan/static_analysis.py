@@ -63,7 +63,8 @@ _KEY = re.compile(r"\s*+(?:-\s*+)?[\"']?[\w .-]{1,64}[\"']?\s*+:(?:\s++(.*+)|$)"
 _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
 _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
-_TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
+_TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env",
+          "pip", "pip3", "unzip", "tar", "java"}  # The last five matter in prose when they name a bundled archive.
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
 

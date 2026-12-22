@@ -825,16 +825,17 @@ A chain file adds context to its finding when it swallows errors and then prints
 
 PowerShell, Perl and Ruby are checked one statement at a time: a decoder, or a variable assigned from one, in the same statement as an execution call. For PowerShell that covers `iex` and `Invoke-Expression` in call and pipe form, `[scriptblock]::Create(...)`, and `powershell` or `pwsh` with `-EncodedCommand`, `-enc` or `-e`.
 
-**Benign shapes that still report high.** Four ordinary patterns look the same as a dropper in the files:
+**Benign shapes that still report high.** Five ordinary patterns look the same as a dropper in the files:
 
 - a setup script that compiles a bundled template with `new Function` or `eval`;
 - a script that runs user code passed as a base64 argument;
 - a script that unpickles a gzip-compressed model file;
-- an install chain that loads a prebuilt native addon.
+- an install chain that loads a prebuilt native addon;
+- an instruction that installs a bundled wheel or package archive, or runs a bundled zipapp. The scan does not open the archive, so it cannot tell this from a dropper.
 
 The second and third are high because the test instructions run them on request. With a plain "Run ..." line they report critical.
 
-**Bundled archives.** The scan does not open an archive inside a skill, so it reports the archive as code it did not read. Archives are files named `.zip`, `.tgz`, `.tar.gz`, `.tar`, `.whl`, `.pyz`, `.jar` or `.7z`, and files under another name that start with the zip signature. An archive that a command names is reported at high by `skill_install_dropper`, with the chain: `pip install ./pkg.tar.gz`, `npm install ./pkg.tgz`, `unzip payload.zip`, `python tool.pyz`, or the same command in a script the instructions reach. Any other bundled archive is reported at medium by `skill_unread_code`. Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and their variants) are zip containers and count as documents, not archives. A single compressed file (`.gz`, `.bz2`, `.xz`) is not reported either.
+**Bundled archives.** The scan does not open an archive inside a skill, so it reports the archive as code it did not read. Archives are files named `.zip`, `.tgz`, `.tar.gz`, `.tar`, `.whl`, `.pyz`, `.jar` or `.7z`, and files under another name that start with the zip signature. A script or Markdown file is always read as text. An archive that a command names is reported at high by `skill_install_dropper`, with the chain: `pip install ./pkg.tar.gz`, `npm install ./pkg.tgz`, `unzip payload.zip`, `python tool.pyz`, or the same command in a script the instructions reach. Any other bundled archive is reported at medium by `skill_unread_code`. Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and their variants) are zip containers and count as documents, not archives. A single compressed file (`.gz`, `.bz2`, `.xz`) is not reported either.
 
 **Known misses.** The file rules do not catch:
 
@@ -883,14 +884,14 @@ The size limits are checked against the bytes a member really unpacks to, not th
 Refused:
 
 - A member name that is absolute, has a `.` or `..` part, a backslash, a control character, or one of `: * ? " < > |`, ends a part with a dot or a space, is a Windows device name such as `CON`, or is not valid UTF-8.
-- Two members with the same name, with names that differ only in case or in Unicode form, or a name that is both a file and a folder.
+- Two members with the same name, with names that differ only in case or in Unicode form, or a name that is both a file and a folder. Folder names count too: `dir/a` and `DIR/b` are refused.
 - An encrypted member, a compression method other than stored and deflate, zip64, and a multi-part archive.
 - A local header or data descriptor that disagrees with the central directory on the name, sizes, CRC, method or flags. A member count that disagrees with the end record. A member the central directory does not list.
 - Data before the first member, a gap or overlap between members, data after the end record that is not the archive comment, and more than one end record. A self-extracting archive has data before the first member, so it is refused.
 - A member whose data is cut short, has the wrong CRC, or unpacks to more or fewer bytes than its header states.
 - A source path that is a symbolic link. Pass the file it points to.
 
-A member that is a symbolic link, device, fifo or socket is not created. The report notes how many such members the archive held and names the first five, and an instruction that runs one of them is reported at high by `skill_install_dropper`, because that code was not read. In a sandbox run the skill is installed without them.
+A member that is a symbolic link, device, fifo or socket is not created, and neither is anything under a `.git` folder, which no source is scanned with. The report notes how many such members the archive held and names the first five. An instruction that runs one of them is reported at high by `skill_install_dropper`, because that code was not read. In a sandbox run the skill is installed without them.
 
 Unpacked files are never executable. In a sandbox run, a skill that starts a script as `./script.sh` instead of `bash script.sh` behaves differently from the same skill installed from a folder.
 

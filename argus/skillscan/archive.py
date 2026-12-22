@@ -276,8 +276,8 @@ def _read_source(path: Path, max_bytes: int) -> bytes:
 
 
 def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> list[str]:
-    """Unpack the zip file at `path` into the new folder `dest`. Returns the names of the members that were
-    not unpacked because they are links or special files.
+    """Unpack the zip file at `path` into the new folder `dest`. Returns the names of the file members that
+    were not unpacked: links, special files, and files under a `.git` folder, which no source is scanned with.
 
     Raises ArchiveError, and leaves no `dest`, when the archive passes a limit or is not unambiguous.
     The file itself may be at most `max_bytes`, as may the unpacked total."""
@@ -288,6 +288,7 @@ def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> l
     files: set[str] = set()
     folders: set[str] = set()   # Every folder a member name passes through.
     listed: set[str] = set()    # Folders that have a member of their own.
+    spelled: dict[str, str] = {}
     os.mkdir(dest, 0o755)
     try:
         try:
@@ -300,7 +301,10 @@ def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> l
                 # Names that differ only in case or in Unicode form are one file on some systems.
                 keys = [unicodedata.normalize("NFC", "/".join(member.parts[:n + 1])).casefold()
                         for n in range(len(member.parts))]
-                if keys[-1] in files or (keys[-1] in folders and not member.is_dir) or files.intersection(keys[:-1]):
+                same = all(spelled.setdefault(key, "/".join(member.parts[:n + 1])) == "/".join(member.parts[:n + 1])
+                           for n, key in enumerate(keys))
+                if not same or keys[-1] in files or (keys[-1] in folders and not member.is_dir) \
+                        or files.intersection(keys[:-1]):
                     raise ArchiveError(f"member name {_shown(member.name)} is used twice, also counting names "
                                        "that differ only in case, or is both a file and a folder.")
                 folders.update(keys[:-1])
@@ -309,12 +313,13 @@ def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> l
                         raise ArchiveError(f"member name {_shown(member.name)} is used twice.")
                     listed.add(keys[-1])
                     folders.add(keys[-1])
-                    _target(dest, (*member.parts, ""))
+                    if ".git" not in member.parts:
+                        _target(dest, (*member.parts, ""))
                     continue
                 files.add(keys[-1])
                 if member.method == zipfile.ZIP_DEFLATED:
                     _inflate_check(data, member)
-                if member.special:
+                if member.special or ".git" in member.parts:
                     skipped.append(member.name)
                     continue
                 # A new file only, never executable, and never written through a link.
