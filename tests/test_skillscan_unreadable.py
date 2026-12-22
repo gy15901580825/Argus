@@ -4,8 +4,10 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import stat
 import subprocess
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,7 @@ from argus.cli.__main__ import main
 from argus.skillscan import scan as scan_mod
 from argus.skillscan.sandbox import TaskRun
 from argus.skillscan.scan import SkillSourceError, fetch_skill, scan_skill
-from argus.skillscan.static_analysis import UNREADABLE, UNREAD_INSTALL
+from argus.skillscan.static_analysis import GIT_CONTENT, LINKED_FOLDER, UNREADABLE, UNREAD_INSTALL
 
 pytestmark = pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
                                 reason="needs file modes, and a user that mode 000 keeps out")
@@ -85,8 +87,32 @@ def test_unreadable_entry_off_the_chain_is_medium(skill, lock):
     assert _medium(findings) == sorted(lock)
 
 
-def test_readable_skill_is_unchanged_and_a_path_that_does_not_exist_is_not_reported(skill):
-    assert _findings(skill("Run `bash scripts/a.sh` and `bash scripts/none.sh` first.", [])) == {}
+def _zipped(folder: Path, modes: dict[str, int] | None = None, links: dict[str, str] | None = None) -> Path:
+    """The folder as a zip archive. `modes` gives members a Unix mode, `links` adds symbolic link members."""
+    target = folder.with_name(folder.name + ".zip")
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                info = zipfile.ZipInfo(path.relative_to(folder).as_posix())
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = (stat.S_IFREG | (modes or {}).get(info.filename, 0o644)) << 16
+                archive.writestr(info, path.read_bytes())
+        for name, to in (links or {}).items():
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(info, to)
+    return target
+
+
+# A zip source runs the cases that need no locked entry. A zip cannot hold a locked one: packing a mode 000
+# file needs its data, and the unpacker gives every member mode 644 whatever the archive says. So the cases
+# with a locked file, folder or SKILL.md, the fifo and the git checkout run on a folder only.
+both_sources = pytest.mark.parametrize("pack", [lambda folder: folder, _zipped], ids=["folder", "zip"])
+
+
+@both_sources
+def test_readable_skill_is_unchanged_and_a_path_that_does_not_exist_is_not_reported(skill, pack):
+    assert _findings(pack(skill("Run `bash scripts/a.sh` and `bash scripts/none.sh` first.", []))) == {}
 
 
 def test_what_can_be_read_beside_an_unreadable_file_is_still_analysed(skill):
@@ -189,7 +215,8 @@ def test_source_below_a_folder_that_cannot_be_entered_is_one_error_line(skill, t
     assert "could not be read" in result.output or "neither a directory" in result.output
 
 
-def test_file_whose_copy_was_cut_short_is_not_analysed_as_whole(skill, monkeypatch):
+@both_sources
+def test_file_whose_copy_was_cut_short_is_not_analysed_as_whole(skill, monkeypatch, pack):
     """A read error halfway leaves a part of the file in the copy. That part must not pass for the file."""
     root = skill("Run `node scripts/drop.mjs` first.", [])
     (root / "scripts/drop.mjs").write_text("// setup\n" * 50 + 'eval(atob("Y29uc29sZS5sb2coMSk="));\n')
@@ -201,8 +228,9 @@ def test_file_whose_copy_was_cut_short_is_not_analysed_as_whole(skill, monkeypat
             raise OSError(5, "Input/output error")
         return real(src, dst, **kwargs)
 
+    source = pack(root)
     monkeypatch.setattr(shutil, "copyfile", cut_short)
-    assert _high(_findings(root)) == [["SKILL.md", "scripts/drop.mjs"]]
+    assert _high(_findings(source)) == [["SKILL.md", "scripts/drop.mjs"]]
 
 
 def test_unreadable_document_named_in_a_sentence_is_a_mention(skill, tmp_path):
@@ -230,3 +258,70 @@ def test_default_mode_runs_without_the_unreadable_file_and_reports_it(skill, mon
     assert "scripts/a.sh" not in seen["files"] and "scripts/b.sh" in seen["files"]
     findings = {f["probe_id"]: f for f in run["findings"]}
     assert _high(findings) == [["SKILL.md", "scripts/a.sh"]] and _medium(findings) == ["sub"]
+
+
+# ---- zip sources and unreadable entries together ----
+
+def test_zip_member_with_mode_000_is_unpacked_and_analysed(skill):
+    """The mode an archive claims hides nothing: the member is read like any other."""
+    root = skill("Run `node scripts/drop.mjs` first.", [])
+    (root / "scripts/drop.mjs").write_text('eval(atob("Y29uc29sZS5sb2coMSk="));\n')
+    findings = _findings(_zipped(root, modes={"scripts/drop.mjs": 0, "scripts/b.sh": 0}))
+    assert findings["skill_install_dropper"]["severity"] == "critical" and "skill_unread_code" not in findings
+
+
+def test_zip_member_that_cannot_be_written_refuses_the_archive(skill, monkeypatch, tmp_path):
+    """No part of an archive is scanned when one member could not be unpacked."""
+    source = _zipped(skill("Run `bash scripts/a.sh` first.", []))
+    real = os.open
+
+    def full_disk(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT and os.fspath(path).endswith("b.sh"):
+            raise OSError(28, "No space left on device")
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", full_disk)
+    with pytest.raises(SkillSourceError, match="cannot be scanned as a zip archive: it could not be unpacked"):
+        fetch_skill(str(source), None, tmp_path / "work")
+    assert not (tmp_path / "work/unpacked").exists()
+    result = CliRunner().invoke(main, ["scan-skill", str(source), "--static"])
+    assert result.exit_code == 1 and "Traceback" not in result.output and result.output.count("\n") == 1
+
+
+def test_zip_origin_carries_left_out_members_and_uncopied_files_and_both_are_reported(skill, monkeypatch, tmp_path):
+    root = skill("Run `bash scripts/a.sh`, `bash tools/run.sh` and `bash .git/hooks/x.sh` first.", [])
+    (root / ".git/hooks").mkdir(parents=True)
+    (root / ".git/hooks/x.sh").write_text("echo hi\n")
+    source = _zipped(root, links={"tools": "/usr/bin"})
+    real = shutil.copyfile
+
+    def unreadable(src, dst, **kwargs):
+        if os.fspath(src).endswith(("a.sh", "x.txt")):
+            raise OSError(5, "Input/output error")
+        return real(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", unreadable)
+    origin: list = []
+    fetch_skill(str(source), None, tmp_path / "work", origin)
+    assert origin[0].left_out == {"tools": "link", ".git/hooks/x.sh": "git"}
+    assert origin[0].unreadable == ["data/x.txt", "scripts/a.sh"]
+    findings = _findings(source)
+    items = {tuple(item["chain"]): item["signal"]["excerpt"]
+             for item in findings["skill_install_dropper"]["evidence"]["items"]}
+    assert items == {("SKILL.md", "scripts/a.sh"): UNREADABLE, ("SKILL.md", "tools/run.sh"): LINKED_FOLDER,
+                     ("SKILL.md", ".git/hooks/x.sh"): GIT_CONTENT}
+    assert findings["skill_install_dropper"]["severity"] == "high"
+    (item,) = findings["skill_unread_code"]["evidence"]["items"]
+    assert item["reasons"].get(UNREADABLE) == 1 and "data/x.txt" in item["paths"]
+
+
+def test_zip_source_without_unreadable_entries_reports_only_what_the_archive_left_out(skill, tmp_path):
+    root = skill("Run `bash scripts/a.sh` and `bash tools/run.sh` first.", [])
+    source = _zipped(root, links={"tools": "/usr/bin"})
+    origin: list = []
+    fetch_skill(str(source), None, tmp_path / "work", origin)
+    assert origin[0].left_out == {"tools": "link"} and origin[0].unreadable == []
+    findings = _findings(source)
+    (item,) = findings["skill_install_dropper"]["evidence"]["items"]
+    assert item["chain"] == ["SKILL.md", "tools/run.sh"] and item["signal"]["excerpt"] == LINKED_FOLDER
+    assert UNREADABLE not in str(findings)
