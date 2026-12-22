@@ -893,8 +893,8 @@ async def test_zz_diag_webrtc_control(harness):
     }"""
     out = {}
     try:
-        for i in range(40):
-            fixed = bool(i % 2)
+        for i in range(100):
+            fixed = i % 5 == 4
             first.clear()
             count['stun'] = 0
             target, pg = await harness['open'](False)
@@ -910,11 +910,13 @@ async def test_zz_diag_webrtc_control(harness):
                 await asyncio.sleep(.05)
             log = await pg.evaluate('log')
             conn = [e[0] for e in log if e[1] == 'rtc' and e[3] == 'connected']
-            row = out.setdefault('fixed' if fixed else 'original', {'n': 0, 'all_four_at_2s': 0, 'turn_at_2s': 0, 'rtc_connected': 0, 'misses': []})
+            row = out.setdefault('fixed' if fixed else 'original', {'n': 0, 'all_four_at_2s': 0, 'turn_at_2s': 0, 'rtc_connected': 0, 'connected_ms': [], 'turn_ms': [], 'misses': []})
             row['n'] += 1
             row['all_four_at_2s'] += len(at2) == 4
             row['turn_at_2s'] += 'turn' in at2
             row['rtc_connected'] += bool(conn)
+            row['connected_ms'].extend(conn[:1])
+            row['turn_ms'].append(round(first['turn'] * 1000) if 'turn' in first else None)
             if 'turn' not in at2:
                 row['misses'].append({'offer_cands': offer_cands, 'evals_s': evals, 'stun_packets_2s': stun2, 'at2': at2, 'turn_after_14s': first.get('turn'), 'rtc_log': [e for e in log if e[1] == 'rtc']})
             await pg.evaluate('rtc.close(); rtc2.close(); try { wt.close(); } catch {}')
