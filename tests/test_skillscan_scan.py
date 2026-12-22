@@ -649,7 +649,7 @@ def test_minimal_finding_renders_in_every_format(tmp_path, monkeypatch):
 def test_scan_skill_strips_url_credentials(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[_finding("skill_unexpected_egress", "fail", "medium")])
     local = _skill(tmp_path / "src")
-    monkeypatch.setattr(scan_mod, "fetch_skill", lambda source, subpath, workdir: (local, "md-format"))
+    monkeypatch.setattr(scan_mod, "fetch_skill", lambda source, subpath, workdir, origin=None: (local, "md-format"))
     url = "https://ghp_TokenTokenToken123@github.com/o/r.git"
     lines = []
     run = scan_skill(url, subpath=None, echo=lines.append)

@@ -9,10 +9,10 @@ import json
 import posixpath
 from bisect import bisect_right
 
-from argus.skillscan.flow_common import (BINARY_EXTENSIONS, DECODED, FILE, JS_EXT, PARAM_COUNT, PARAM_SHIFT,
+from argus.skillscan.flow_common import (BINARY_EXTENSIONS, DECODED, FILE, JS_EXT, PARAM_COUNT, PARAM_SHIFT, MAX_PATH,
                                          PARAMS, REAL, ROOT, Context, EntryPoint, FileResult, code_flag,
                                          command_verdict, extension_language, in_skill, interpreter_language,
-                                         is_blob, is_host, is_success)
+                                         is_blob, is_host, is_long_path, is_success, unread_folders)
 from argus.skillscan.lexers import lex_js
 
 _MODULES = {"vm", "child_process", "fs", "fs/promises", "zlib", "module", "path", "url", "worker_threads",
@@ -25,7 +25,10 @@ _TAGS = {("g", "eval"): "code", ("g", "Function"): "function", ("g", "atob"): "d
          ("s", "require"): "require", ("s", "import"): "import", ("m:module", "createRequire"): "create_require",
          ("m:path", "dirname"): "dirname", ("m:url", "fileURLToPath"): "same", ("m:url", "pathToFileURL"): "same",
          ("g", "String"): "same", ("g", "URL"): "url", ("m:url", "URL"): "url",
-         ("m:worker_threads", "Worker"): "worker"}
+         ("m:worker_threads", "Worker"): "worker",
+         ("m:module", "paths.push"): "search_path", ("m:module", "paths.unshift"): "search_path",
+         ("m:module", "globalPaths.push"): "search_path", ("m:module", "globalPaths.unshift"): "search_path",
+         ("g", "require.resolve"): "resolve", ("s", "require.resolve"): "resolve"}
 for _name in ("runInThisContext", "runInNewContext", "runInContext", "compileFunction", "Script", "SourceTextModule"):
     _TAGS["m:vm", _name] = "code"
 for _name in ("exec", "execSync"):
@@ -765,6 +768,12 @@ class _Eval:
                 return V(0, posixpath.join(posixpath.dirname(base), first.c) if base else first.c)
         elif tag == "create_require":
             return V(0, None, ("s", "require"))
+        elif tag in ("search_path", "resolve"):
+            # A folder added to the module search path. Code loaded from one the scan never reads is unread.
+            if tag == "resolve":
+                options = next((arg.obj for arg in args[1:] if arg.obj), None)
+                args = (options["paths"].arr or []) if options and "paths" in options else []
+            self.deps.extend(unread_folders([arg.c for arg in args if arg.c], (self.folder,), self.ctx))
         elif tag in ("require", "import"):
             return self.dynamic(args, start, tag)
         elif tag == "worker":
@@ -884,7 +893,8 @@ def _node_package(folder: str, subpath: str, ctx: Context, condition: str) -> tu
 
 def node_targets(file: str, spec: str, ctx: Context, condition: str = "import") -> tuple[str, ...]:
     """Bundled files a module specifier loads, by Node's resolution rules."""
-    if len(spec) > 1024:
+    if len(spec) > MAX_PATH:
+        ctx.long_path = ctx.long_path or (spec.startswith((".", ROOT)) and is_long_path(spec))
         return ()
     folder = posixpath.dirname(file)
     if spec.startswith(ROOT + "/") or spec.startswith(("./", "../", "file://")) or spec in (".", ".."):

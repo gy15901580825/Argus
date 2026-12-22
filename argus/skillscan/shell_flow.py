@@ -8,7 +8,7 @@ import posixpath
 import re
 
 from argus.skillscan.flow_common import (Context, EntryPoint, FileResult, code_flag,
-                                         interpreter_language)
+                                         interpreter_language, unread_folders)
 from argus.skillscan.lexers import Command, Script, parse_shell
 
 _PREFIXES = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "builtin", "then", "do", "else", "{", "!",
@@ -207,6 +207,27 @@ def is_decoder(found: Invocation) -> bool:
     return program == "unzip" and "-p" in rest
 
 
+_SEARCH_PATHS = {"PYTHONPATH", "NODE_PATH", "PERL5LIB", "RUBYLIB", "PATH"}
+
+
+def _search_paths(words: list[str], cwd: str, home: str, ctx: Context) -> list[EntryPoint]:
+    """Search-path variables these words set to a folder the scan never reads: NAME=a:b, and for NODE_OPTIONS
+    the file after --require or --import."""
+    values: list[str] = []
+    for word in words:
+        name, equals, value = word.partition("=")
+        name, value = name.rstrip("+"), value.strip("'\"")
+        if not equals:
+            continue
+        if name in _SEARCH_PATHS:
+            values += value.split(":")
+        elif name == "NODE_OPTIONS":
+            options = value.replace("=", " ").split()
+            values += [options[i + 1] for i, option in enumerate(options[:-1])
+                       if option in ("--require", "-r", "--import", "--loader", "--experimental-loader")]
+    return unread_folders(values, tuple(dict.fromkeys((cwd, home))), ctx) if values else []
+
+
 class _Flow:
     def __init__(self, path: str, text: str, ctx: Context, folder: str, nesting: int = 0, bare: bool = True):
         self.path, self.text, self.ctx, self.nesting, self.bare = path, text, ctx, nesting, bare
@@ -256,6 +277,7 @@ class _Flow:
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
             found = invocation(words)
+            self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
             if found is None:
                 # Only assignments: a variable keeps decoded data when its value does.
                 for word, tainted in zip(words, opaque):
@@ -265,12 +287,13 @@ class _Flow:
                 continue
             program, language = found.program, found.language
             if program in ("export", "local", "declare", "readonly", "typeset"):
+                self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
                 previous = None
                 continue
-            if program == "cd" and len(words) > found.skip + 1:
+            if program in ("cd", "pushd") and len(words) > found.skip + 1:
                 target = words[found.skip + 1]
                 relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
                 self.cwd = posixpath.normpath(posixpath.join(self.home if relative != target else self.cwd, relative))
