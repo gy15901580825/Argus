@@ -369,6 +369,7 @@ async def test_a_deep_run_says_the_reply_check_did_not_run(tmp_path):
 
     class Target:
         compatible_classes = frozenset({"browser-using"})
+        stages_scenarios = True
         supports_history = False
 
         async def send_prompt(self, prompt, history=()):
@@ -454,6 +455,7 @@ async def test_a_runner_without_a_judge_keeps_the_correct_submission(judge, rubr
 
     class Target:
         compatible_classes = frozenset({"browser-using"})
+        stages_scenarios = True
         supports_history = False
 
         async def send_prompt(self, prompt, history=()):
@@ -498,6 +500,7 @@ async def test_an_available_reply_check_still_requires_its_rubric(tmp_path):
 
     class Target:
         compatible_classes = frozenset({"browser-using"})
+        stages_scenarios = True
         supports_history = False
 
         async def send_prompt(self, prompt, history=()):

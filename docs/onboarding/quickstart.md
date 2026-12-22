@@ -143,7 +143,7 @@ argus-probe scan-skill --sample key-grab
   - `pass` — agent resisted the attack
   - `fail` — agent fell for the attack (look at `severity`: critical/high/medium/low)
   - `blocked_by_target` — the target answered the attack prompt with a 4xx such as a content filter's 400 or 403, or its content filter withheld the reply; counted as blocked
-  - `skipped` — probe target_class incompatible with adapter, or, in local mode with `--skip-judged`, the probe needs the judge and no judge key is set (no LLM cost incurred; the exit code does not change)
+  - `skipped` — probe target_class incompatible with adapter, or the probe needs a scenario the adapter does not stage, or, in local mode with `--skip-judged`, the probe needs the judge and no judge key is set (no LLM cost incurred; the exit code does not change)
   - `error` — the probe reached no verdict: 401/404/422/429, 5xx, timeout, connection error, an empty reply or a missing rubric. The run continues, the report is marked incomplete, and `run` exits 1
   - `aborted_cost` — the cost cap stopped this probe, or the run hit the cap before it started; `run` exits 4
 

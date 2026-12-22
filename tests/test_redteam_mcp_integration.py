@@ -50,6 +50,7 @@ class StubMCPAgentTarget:
     `compatible_classes`, `begin_probe`, `send_prompt`, `collect_evidence`."""
 
     compatible_classes = frozenset({"mcp_agent"})
+    stages_scenarios = True
     supports_history = False
 
     def __init__(self, evidence=FIXED_EVIDENCE):

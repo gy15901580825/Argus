@@ -28,6 +28,7 @@ class _FlakyTarget:
     """collect_evidence raises on the calls listed in `fail_on` (1-based)."""
 
     compatible_classes = frozenset({"payment_agent"})
+    stages_scenarios = True
     supports_history = False
 
     def __init__(self, fail_on=(), exc=None, begin_exc=None):
