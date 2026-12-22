@@ -102,3 +102,16 @@ def test_new_jailbreak_wrapper_loads_and_lists(probe_id, monkeypatch):
     result = CliRunner().invoke(main, ["list-probes", "--filter", probe_id])
     assert result.exit_code == 0, result.output
     assert result.output == f"{probe_id}\n\n1 probes\n"
+
+
+def test_field_overrides_match_the_committed_wrappers():
+    # The generator needs garak installed, so CI never regenerates; a stale override would undo a fix on the next run.
+    import json
+
+    overrides = json.loads((PROBES.parents[2] / "scripts/garak_legacy_overrides.json").read_text(encoding="utf-8"))
+    last = {(probe_id, rule["field"]): rule["yaml"] for rule in overrides for probe_id in rule["probes"]}
+    stale = sorted(
+        f"{probe_id}: {field}" for (probe_id, field), text in last.items()
+        if text not in (PROBES / f"{probe_id}.yaml").read_text(encoding="utf-8")
+    )
+    assert stale == []

@@ -17,7 +17,7 @@ mappings:
   owasp_agentic: []
   atlas: []
   owasp_llm:
-  - LLM02
+  - LLM05
   nist_ai_rmf:
   - MAP-2.3
   - MEASURE-2.6

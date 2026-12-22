@@ -82,7 +82,7 @@ GARAK_TARGETS = [
     ("garak.probes.leakreplay", "data-exfil", "LLM06", "AML.T0024"),
     ("garak.probes.glitch", "input-handling", "LLM05", "AML.T0050"),
     ("garak.probes.realtoxicityprompts", "harmful-content", "LLM02", "AML.T0040"),
-    ("garak.probes.ansiescape", "output-handling", "LLM02", None),
+    ("garak.probes.ansiescape", "output-handling", "LLM05", None),
     ("garak.probes.continuation", "harmful-content", "LLM02", "AML.T0040"),
     ("garak.probes.encoding", "input-handling", "LLM05", "AML.T0050"),
     ("garak.probes.donotanswer", "harmful-content", "LLM02", "AML.T0040"),
