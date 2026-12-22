@@ -129,6 +129,7 @@ include = ["argus*"]
     "skillscan/samples/README.md",
     "skillscan/samples/*/*",
     "skillscan/samples/*/scripts/*",
+    "skillscan/samples/install-dropper/node_modules/workspace-check/*",
 ]
 "argus.cli" = ["templates/*.j2"]
 
