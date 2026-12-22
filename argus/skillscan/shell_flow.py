@@ -42,44 +42,51 @@ _MAX_NESTING = 4
 _MODULE = re.compile(r"-[bBdEhiIOqsSuvx]*m(.*)", re.S)
 # Options of a command prefix that take the next word as their value: sudo -u app pip install.
 _PREFIX_VALUES = {"sudo": "ugChprtUDT", "doas": "uC", "env": "uC", "nice": "n", "time": "of", "exec": "a"}
+_PREFIX_CHDIR = {"env": "-C", "sudo": "-D"}
 _PREFIX_LONG = {"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--unset",
                 "--adjustment"}
 
 
 class Invocation:
     """What one simple command asks an interpreter or tool to do. Indices point into the command's words."""
-    __slots__ = ("words", "skip", "program", "language", "code", "encoded", "operand", "module", "stdin", "requires")
+    __slots__ = ("words", "skip", "program", "language", "code", "encoded", "operand", "module", "module_name",
+                 "stdin", "requires", "chdir")
 
     def __init__(self, words: list[str], skip: int):
         self.words, self.skip = words, skip
         self.program = words[skip].rsplit("/", 1)[-1].lower()
         self.language = interpreter_language(self.program)
         self.code = self.operand = self.module = None  # Indices of the code, script and module words.
+        self.module_name = ""  # The module after -m. It may be joined to the option, as in -mpip.
+        self.chdir = ""        # The folder a prefix runs the command in: env -C deps, sudo -D deps.
         self.encoded = self.stdin = False
         self.requires: list[int] = []
 
-    def module_name(self) -> str:
-        """The module after -m. It may be joined to the option, as in -mpip."""
-        word = self.words[self.module]
-        return _MODULE.fullmatch(word)[1] if word.startswith("-") else word
-
 
 def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | None:
-    size = len(words)
+    size, chdir = len(words), ""
     while skip < size:
         word = words[skip]
         if "=" in word and _ASSIGNMENT.match(word):
             skip += 1
         elif word in _PREFIXES or ("/" in word and posixpath.basename(word) in _PREFIXES):
             values = _PREFIX_VALUES.get(posixpath.basename(word), "")
+            short = _PREFIX_CHDIR.get(posixpath.basename(word), "--chdir")
             skip += 1
             while skip < size and words[skip].startswith("-"):
-                skip += 2 if len(words[skip]) == 2 and words[skip][1] in values or words[skip] in _PREFIX_LONG else 1
+                option = words[skip]
+                valued = len(option) == 2 and option[1] in values or option in _PREFIX_LONG
+                if option in (short, "--chdir"):
+                    chdir = words[skip + 1] if skip + 1 < size else ""
+                elif option.startswith(("--chdir=", short)):
+                    chdir = option[8 if option.startswith("--") else 2:]
+                skip += 2 if valued else 1
         else:
             break
     if skip >= size or not words[skip] or depth > 4:
         return None
     found = Invocation(words, skip)
+    found.chdir = chdir
     program, language = found.program, found.language
     i = skip + 1
     if program in ("npx", "bunx", "pnpx", "uvx", "pipx") or (
@@ -124,6 +131,7 @@ def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | 
                 break
             if language == "python" and (module := _MODULE.fullmatch(word)):
                 found.module = i if module[1] else i + 1 if i + 1 < size else None
+                found.module_name = module[1] or "".join(words[i + 1:i + 2])
                 break
             if language == "shell" and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", word):
                 found.stdin = True
@@ -220,7 +228,7 @@ def _unpacked(found: Invocation, words: list[str]) -> list[str]:
         program, rest = rest[0], rest[1:]
     short = {letter for word in rest if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
     if found.module is not None:
-        program, rest = found.module_name().split(".")[0], words[found.module + 1:]
+        program, rest = found.module_name.split(".")[0], words[found.module + 1:]
         if program in ("zipfile", "tarfile"):
             return rest if {"-e", "--extract"} & set(rest) else []
         return rest if program == "zipapp" or (program in ("pip", "uv") and _INSTALL_VERBS & set(rest)) else []
@@ -290,16 +298,17 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
     """Bundled files an install or build command takes its instructions from: a requirements or constraints
     file it names, and the manifest and lock file of its working folder. Only a requirements file is read,
     and only for the files it includes. The others count when the scan could not read them."""
-    program, args = found.program.removesuffix(".exe"), words[found.skip + 1:]
+    tool = program = found.program.removesuffix(".exe")
+    args = words[found.skip + 1:]
     if found.module is not None:  # python -m pip
-        program, args = found.module_name().lower(), words[found.module + 1:]
+        program, args = found.module_name.lower(), words[found.module + 1:]
     elif found.language and found.operand is not None:  # uv run pip
         program, args = posixpath.basename(words[found.operand]).lower(), words[found.operand + 1:]
     for wrapper, inner in (("uv", "pip"), ("pipx", "runpip")):
         if program == wrapper and inner in args:
             program, args = "pip", args[args.index(inner) + 1:]
     named: list[tuple[str, str]] = []
-    if found.program in ("uv", "uvx"):  # uv run, uv tool install, uv tool run, uvx; and uv add -r
+    if tool in ("uv", "uvx"):  # uv run, uv tool install, uv tool run, uvx; and uv add -r
         given = words[found.skip + 1:]
         named = [(value, "requirements") for value in _option_values(given, "", ("with-requirements",))
                  + (_option_values(given, *_PIP_FILES) if "add" in given else [])]
@@ -373,7 +382,7 @@ def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare:
             if path := ctx.bundled(words[index], *folders):
                 entries.append(EntryPoint(path, "js"))
         if found.module is not None:
-            module = found.module_name()
+            module = found.module_name
             relative = module.replace(".", "/")
             for candidate in (relative + ".py", relative + "/__main__.py"):
                 if path := ctx.bundled(candidate, *folders):
@@ -518,7 +527,10 @@ class _Flow:
                 self.cwd = posixpath.normpath(posixpath.join(self.home if relative != target else self.cwd, relative))
                 if self.cwd.startswith(("..", "/")) or self.cwd == ".":
                     self.cwd = ""
-            folders = tuple(dict.fromkeys((self.cwd, self.home)))
+            cwd = self.cwd
+            if found.chdir:  # Only this command runs there.
+                cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
+            folders = tuple(dict.fromkeys((cwd, self.home)))
             self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found))
             args = range(found.skip + 1, len(words))
             fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(

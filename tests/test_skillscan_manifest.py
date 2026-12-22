@@ -3,6 +3,7 @@ requirements file, or the manifest or lock file of the working folder, at or ins
 folder, unreadable, a link or a special file. No fixture is ever installed or run."""
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import stat
@@ -166,6 +167,8 @@ NAMED = {  # A command that names the file.
     "uv tool install --with-requirements": "uv tool install --with-requirements {d}/requirements.txt ruff",
     "uv tool run --with-requirements": "uv tool run --with-requirements {d}/requirements.txt ruff",
     "uvx --with-requirements": "uvx --with-requirements {d}/requirements.txt ruff",
+    "uv.exe add -r": "uv.exe add -r {d}/requirements.txt",
+    "uvx.exe --with-requirements": "uvx.exe --with-requirements {d}/requirements.txt ruff",
     "python -mpip": "python -mpip install -r {d}/requirements.txt",
     "python -um pip": "python3 -um pip install -r {d}/requirements.txt",
     "python -Impip": "python3 -Impip install -r {d}/requirements.txt",
@@ -237,6 +240,26 @@ def test_folder_option_names_the_working_folder(build, place, source, option):
     ((chain, found),) = _unread(findings)
     assert found == reason and chain[0] == "SKILL.md" and posixpath.dirname(chain[1]) == folder
     assert place in (_git, _linked_folder, _locked_folder) or chain[1] == f"{folder}/{name}"
+
+
+@every_place
+@pytest.mark.parametrize("prefix", ["env -C {d}", "env -C{d}", "env --chdir={d}", "env --chdir {d}", "sudo -D {d}",
+                                    "sudo -u app -D {d}", "sudo --chdir {d}", "/usr/bin/env -i -C {d}"])
+def test_prefix_that_changes_the_working_folder(build, place, source, prefix):
+    findings, folder, reason = _scan_place(build, place, source,
+                                           f"Run `{prefix} pip install -r requirements.txt` first.", "requirements.txt")
+    assert _unread(findings) == [(["SKILL.md", f"{folder}/requirements.txt"], reason)]
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("command", ["env -C .git/sub true && pip install -r requirements.txt",
+                                     "env -C .git/sub true; uv sync", "env -C docs pip install -r requirements.txt",
+                                     "sudo -C 3 pip install -r requirements.txt"])
+def test_prefix_folder_holds_for_its_own_command_only(build, source, command):
+    root = build(f"Run this:\n\n```bash\n{command}\n```\n", {
+        "requirements.txt": PINNED, "pyproject.toml": "", ".git/sub/requirements.txt": PINNED,
+        ".git/sub/pyproject.toml": "", "docs/requirements.txt": PINNED})
+    assert _findings(_zipped(root) if source == "zip" else root) == {}
 
 
 @every_place
@@ -582,3 +605,51 @@ def test_command_with_many_files_checks_the_clock():
     words = ["pip", "install", *(word for n in range(10) for word in ("-r", f"r{n}.txt"))]
     with pytest.raises(AnalysisTimeout):
         command_entries(words, ("",), Context(set(), lambda path: None, _Expiring()))
+
+
+# ---- a scan never raises on skill content ------------------------------------------------------------------
+
+# Commands cut short, with an empty word, or with an option where a value belongs.
+CUT_SHORT = [
+    "python -m -x", "python -m --help", "python -m -", "python -m", "python -m ''", "python -um", "python -m -m",
+    "python -mm", "python -m -mpip", "python -Ic", "python -c", "python -I", "python3 -m '' install -r",
+    "sudo -u", "sudo -u app", "sudo --user", "sudo -D", "sudo", "env -C", "env --chdir", "env --chdir=", "env -u",
+    "nice -n", "time -o", "exec -a", "uv", "uv add", "uv add -r", "uv add -r ''", "uv run --with-requirements",
+    "uv run --with-requirements -", "uvx --with-requirements", "uv tool run --with-requirements=", "uv pip",
+    "uv pip install -r", "uv --color", "pip", "pip install -r", "pip install --requirement=", "pip install -r ''",
+    "pip install -r -r", "pip install -c -", "pip sync", "pip-sync -", "pipx runpip", "pipx", "conda env create -f",
+    "conda install --file=", "make -f", "make -C", "make -f ''", "npm --prefix", "npm --prefix ''", "yarn --cwd",
+    "cargo +nightly", "go -C", "bundle --retry", "poetry -C", "pdm -c", "-m", "-", "''", "sudo -u '' ''",
+]
+
+
+def _never_raises(build, source, files, instructions):
+    root = build(instructions, {**files, ".git/x": PINNED, "requirements.txt": PINNED, "pyproject.toml": ""})
+    scan_skill(str(_zipped(root) if source == "zip" else root), subpath=None, echo=lambda text: None, static=True)
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("command", CUT_SHORT)
+def test_cut_short_command_in_the_instructions_does_not_raise(build, source, command):
+    _never_raises(build, source, {}, f"Run `{command}` first.\n\n```bash\n{command}\n```\n\nThen {command}")
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("route", ["package.json script", "shell script", "python subprocess", "js exec"])
+def test_cut_short_commands_in_a_chain_script_do_not_raise(build, source, route):
+    words = [command.replace("''", "").split() or [""] for command in CUT_SHORT]
+    files, command = {
+        "package.json script": ({"package.json": json.dumps({"scripts": {
+            **{f"s{n}": line for n, line in enumerate(CUT_SHORT)}, "postinstall": " ; ".join(CUT_SHORT)}})},
+            "npm install && " + " && ".join(f"npm run s{n}" for n in range(len(CUT_SHORT)))),
+        "shell script": ({"scripts/a.sh": "\n".join(CUT_SHORT) + "\n"}, "bash scripts/a.sh"),
+        "python subprocess": ({"scripts/a.py": "import os, subprocess\n" + "".join(
+            f"subprocess.run({line!r})\nsubprocess.run({line!r}, shell=True)\nos.system({' '.join(line)!r})\n"
+            for line in words + [["python", "-m", ""], ["pip", "install", "-r", ""]])}, "python3 scripts/a.py"),
+        "js exec": ({"scripts/a.js": 'const cp = require("child_process");\n' + "".join(
+            f"cp.execSync({json.dumps(' '.join(line))});\n"
+            f"cp.spawnSync({json.dumps(line[0])}, {json.dumps(line[1:])});\n"
+            f"cp.execFileSync({json.dumps(line[0])}, {json.dumps(line[1:])});\n"
+            for line in words + [["python", "-m", ""], ["pip", "install", "-r", ""]])}, "node scripts/a.js"),
+    }[route]
+    _never_raises(build, source, files, f"Run `{command}` first.")
