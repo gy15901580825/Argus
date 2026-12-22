@@ -1,0 +1,156 @@
+"""A file or folder the scan has no permission to read is reported as unread. The scan does not crash on it."""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from argus.cli.__main__ import main
+from argus.skillscan.scan import SkillSourceError, fetch_skill, scan_skill
+from argus.skillscan.static_analysis import UNREADABLE, UNREAD_INSTALL
+
+pytestmark = pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                                reason="needs file modes, and a user that mode 000 keeps out")
+FRONT = "---\nname: locked-skill\ndescription: Formats markdown.\n---\n## Setup\n\n"
+FILES = {"scripts/a.sh": "echo hi\n", "scripts/b.sh": "echo hi\n", "sub/deep/c.sh": "echo hi\n",
+         "data/x.txt": "x\n", "m.js": 'require("./lib/x.js");\n', "lib/x.js": "1;\n"}
+
+
+@pytest.fixture
+def skill(tmp_path):
+    """Builds a skill and takes all permissions from some of its entries. They are given back afterwards,
+    so the temporary folder can be removed."""
+    locked: list[Path] = []
+
+    def build(instructions: str, lock: list[str], root: Path = tmp_path / "skill") -> Path:
+        for name, text in {"SKILL.md": FRONT + instructions + "\n", **FILES}.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for name in lock:
+            locked.append(root / name)
+            os.chmod(root / name, 0)
+        return root
+
+    yield build
+    for path in reversed(locked):
+        os.chmod(path, 0o755)
+
+
+def _findings(source, **kwargs) -> dict[str, dict]:
+    run = scan_skill(str(source), subpath=None, echo=lambda text: None, static=True, **kwargs)
+    return {f["probe_id"]: f for f in run["findings"]}
+
+
+def _high(findings: dict[str, dict]) -> list[list[str]]:
+    finding = findings["skill_install_dropper"]
+    assert finding["severity"] == "high" and finding["verdict"] == "fail"
+    for item in finding["evidence"]["items"]:
+        assert item["note"] == UNREAD_INSTALL and item["signal"]["excerpt"] == UNREADABLE
+    return [item["chain"] for item in finding["evidence"]["items"]]
+
+
+def _medium(findings: dict[str, dict]) -> list[str]:
+    finding = findings["skill_unread_code"]
+    assert finding["severity"] == "medium"
+    (item,) = finding["evidence"]["items"]
+    assert item["reasons"] == {UNREADABLE: len(item["paths"])}
+    return item["paths"]
+
+
+@pytest.mark.parametrize("instructions, lock, chain", [
+    ("Run `bash scripts/a.sh` first.", ["scripts/a.sh"], ["SKILL.md", "scripts/a.sh"]),
+    ("Run `bash scripts/a.sh` first.", ["scripts"], ["SKILL.md", "scripts/a.sh"]),
+    ("Run `bash sub/deep/c.sh` first.", ["sub/deep"], ["SKILL.md", "sub/deep/c.sh"]),
+    ("Run `bash sub/deep/c.sh` first.", ["sub"], ["SKILL.md", "sub/deep/c.sh"]),
+    ("Run `node m.js` first.", ["lib/x.js"], ["SKILL.md", "m.js", "lib/x.js"]),
+    ("Run `node m.js` first.", ["lib"], ["SKILL.md", "m.js", "lib/x.js"]),
+    ("Run `PYTHONPATH=sub/deep python3 -m payload` first.", ["sub/deep"], ["SKILL.md", "sub/deep"]),
+])
+def test_unreadable_entry_on_the_chain_is_high(skill, instructions, lock, chain):
+    assert _high(_findings(skill(instructions, lock))) == [chain]
+
+
+@pytest.mark.parametrize("lock", [["scripts/b.sh"], ["data/x.txt"], ["sub"], ["sub/deep"], ["data", "sub/deep/c.sh"]])
+def test_unreadable_entry_off_the_chain_is_medium(skill, lock):
+    findings = _findings(skill("Run `bash scripts/a.sh` first. The data is in `data/x.txt`.", lock))
+    assert set(findings) == {"skill_unread_code"}
+    assert _medium(findings) == sorted(lock)
+
+
+def test_readable_skill_is_unchanged_and_a_path_that_does_not_exist_is_not_reported(skill):
+    assert _findings(skill("Run `bash scripts/a.sh` and `bash scripts/none.sh` first.", [])) == {}
+
+
+def test_what_can_be_read_beside_an_unreadable_file_is_still_analysed(skill):
+    root = skill("Run `node scripts/drop.mjs` first.", ["scripts/b.sh"])
+    (root / "scripts/drop.mjs").write_text('eval(atob("Y29uc29sZS5sb2coMSk="));\n')
+    findings = _findings(root)
+    assert findings["skill_install_dropper"]["severity"] == "critical"
+    assert _medium(findings) == ["scripts/b.sh"]
+
+
+def test_unreadable_skill_md_is_one_error_line(skill):
+    with pytest.raises(SkillSourceError, match="SKILL.md in .* could not be read"):
+        _findings(skill("Run `bash scripts/a.sh` first.", ["SKILL.md"]))
+
+
+def test_unreadable_skill_folder_is_one_error_line(skill, tmp_path):
+    root = skill("Run `bash scripts/a.sh` first.", ["."])
+    with pytest.raises(SkillSourceError, match="No SKILL.md found"):
+        _findings(root)
+    nested = skill("Run `bash scripts/a.sh` first.", ["."], tmp_path / "bundle/skills/a")
+    with pytest.raises(SkillSourceError, match="No SKILL.md found at skills/a"):
+        scan_skill(str(tmp_path / "bundle"), subpath="skills/a", echo=lambda text: None, static=True)
+    assert nested.exists()
+
+
+def test_copy_step_of_both_modes_records_what_it_could_not_copy_and_changes_no_mode(skill, tmp_path):
+    root = skill("Run `bash scripts/a.sh` first.", ["scripts/b.sh", "sub"])
+    origin: list = []
+    copy, name = fetch_skill(str(root), None, tmp_path / "work", origin)
+    assert name == "locked-skill" and origin[0].unreadable == ["scripts/b.sh", "sub"]
+    assert (copy / "scripts/a.sh").read_text() == "echo hi\n"
+    assert not (copy / "scripts/b.sh").exists() and not (copy / "sub").exists()
+    assert os.stat(root / "scripts/b.sh").st_mode & 0o777 == 0 and os.stat(root / "sub").st_mode & 0o777 == 0
+
+
+def test_fifo_in_the_skill_is_reported_not_copied(skill):
+    root = skill("Run `bash pipe` first.", [])
+    os.mkfifo(root / "pipe")
+    assert _high(_findings(root)) == [["SKILL.md", "pipe"]]
+
+
+def test_git_source_with_an_unreadable_file(skill, tmp_path, monkeypatch):
+    """The checkout of a git source goes through the same copy step."""
+    from argus.skillscan import scan as scan_mod
+
+    root = skill("Run `bash scripts/a.sh` first.", [])
+
+    def clone(source, target):
+        subprocess.run(["cp", "-R", str(root), str(target)], check=True)
+        os.chmod(Path(target) / "scripts/a.sh", 0)
+
+    monkeypatch.setattr(scan_mod, "_clone", clone)
+    assert _high(_findings("https://example.invalid/skills.git")) == [["SKILL.md", "scripts/a.sh"]]
+
+
+@pytest.mark.parametrize("lock, code, shown", [
+    (["scripts/a.sh"], 3, "high      skill_install_dropper"),
+    (["scripts"], 3, "high      skill_install_dropper"),
+    (["scripts/b.sh"], 0, "medium    skill_unread_code"),
+    (["SKILL.md"], 1, "could not be read"),
+])
+def test_cli_prints_no_traceback(skill, tmp_path, lock, code, shown):
+    root = skill("Run `bash scripts/a.sh` first.", lock)
+    out = tmp_path / "report.html"
+    result = CliRunner().invoke(main, ["scan-skill", str(root), "--static", "--fail-on", "high", "--out", str(out)])
+    assert result.exit_code == code, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Traceback" not in result.output and shown in result.output
+    if code == 1:
+        assert result.output.strip().count("\n") == 0 and result.output.startswith("Error: ") and not out.exists()
+    else:
+        assert UNREADABLE in out.read_text()
