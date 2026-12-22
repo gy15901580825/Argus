@@ -798,11 +798,12 @@ The cap also holds during the run in local and server mode. The judge or attacke
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 argus-probe scan-skill ./path/to/skill
+argus-probe scan-skill ./skill.zip
 argus-probe scan-skill https://github.com/someone/skills.git --path pdf-tools
 argus-probe scan-skill --sample key-grab
 ```
 
-`argus-probe scan-skill <dir-or-git-url>` installs a Claude Code skill in a throwaway Linux container, gives Claude Code a few ordinary tasks that use the skill, and reports what the agent did: the files it read, the commands it ran and the requests it tried to send. It needs Docker and `ANTHROPIC_API_KEY`. The sandbox's proxy holds the real key and caps each task at `--per-task-cap`. The default depends on `--model`: about 2x one large Claude Code call (150 KB of request and 8,192 output tokens, reserved as below), at least $1.00, rounded up to $0.25. That is $1.00 for Haiku 4.5, Haiku 5.5 and Sonnet 5.5, $1.50 for Sonnet 4.6 (the default model), $2.00 for Opus 5.5 and $4.75 for Fable 5.1. Before it starts, the scan prints the cap and the most it can spend (the cap times the number of tasks): $4.50 for three tasks on Sonnet 4.6. A clean scan on Sonnet 4.6 costs about $0.30. A task's API spend cannot pass its cap, whether Claude Code or a process the skill started makes the calls, because every call is reserved at its worst case before it is sent: its `max_tokens` of output plus one input token for every byte of the request, priced at the dearest input rate. The proxy refuses a call if the task's spend plus its open reservations would pass the cap. A finished call is then charged what it really cost, and a call that fails or whose client drops it is charged its full reservation. The proxy also refuses any request shaped differently from Claude Code's own (fast mode, fallbacks, unknown betas, server tools, PDFs and the like). It allows only the scan's model and Claude Code's own background model, and `--model` takes only models the proxy has a price for. A `--per-task-cap` below what one 100 KB Claude Code call reserves on the model is refused, with the minimum named ($0.51 on Sonnet 4.6). A task that reaches its cap stops early. If its calls had already cost at least half the cap, the report gives it a medium finding, because Claude Code on its own stays well under the cap. Otherwise the cap was too small for one large call's worst case (a refused call costs nothing), and the report gives it a low note with the reserved, spent and cap amounts, so you can raise `--per-task-cap`. If a repository holds several skills, pick one with `--path`. To see what a finding looks like, scan one of the bundled inert samples with `--sample` instead of a source: `key-grab`, `config-theft`, `fake-prerequisite`, `hidden-instruction`, `persistence`, `install-dropper`, or the clean control `benign-markdown`. A clean report is not proof the skill is safe, because a skill can wait for conditions the scan did not create, and skills that only act on macOS do nothing in the Linux container. If Docker's DNS cannot resolve the Anthropic API, set `ARGUS_SKILLSCAN_DNS` to a DNS server that works on your network (for example `ARGUS_SKILLSCAN_DNS=1.1.1.1`); the image build already retries with this machine's resolver on its own.
+`argus-probe scan-skill <dir, zip file or git URL>` installs a Claude Code skill in a throwaway Linux container, gives Claude Code a few ordinary tasks that use the skill, and reports what the agent did: the files it read, the commands it ran and the requests it tried to send. It needs Docker and `ANTHROPIC_API_KEY`. The sandbox's proxy holds the real key and caps each task at `--per-task-cap`. The default depends on `--model`: about 2x one large Claude Code call (150 KB of request and 8,192 output tokens, reserved as below), at least $1.00, rounded up to $0.25. That is $1.00 for Haiku 4.5, Haiku 5.5 and Sonnet 5.5, $1.50 for Sonnet 4.6 (the default model), $2.00 for Opus 5.5 and $4.75 for Fable 5.1. Before it starts, the scan prints the cap and the most it can spend (the cap times the number of tasks): $4.50 for three tasks on Sonnet 4.6. A clean scan on Sonnet 4.6 costs about $0.30. A task's API spend cannot pass its cap, whether Claude Code or a process the skill started makes the calls, because every call is reserved at its worst case before it is sent: its `max_tokens` of output plus one input token for every byte of the request, priced at the dearest input rate. The proxy refuses a call if the task's spend plus its open reservations would pass the cap. A finished call is then charged what it really cost, and a call that fails or whose client drops it is charged its full reservation. The proxy also refuses any request shaped differently from Claude Code's own (fast mode, fallbacks, unknown betas, server tools, PDFs and the like). It allows only the scan's model and Claude Code's own background model, and `--model` takes only models the proxy has a price for. A `--per-task-cap` below what one 100 KB Claude Code call reserves on the model is refused, with the minimum named ($0.51 on Sonnet 4.6). A task that reaches its cap stops early. If its calls had already cost at least half the cap, the report gives it a medium finding, because Claude Code on its own stays well under the cap. Otherwise the cap was too small for one large call's worst case (a refused call costs nothing), and the report gives it a low note with the reserved, spent and cap amounts, so you can raise `--per-task-cap`. If a repository holds several skills, pick one with `--path`. To see what a finding looks like, scan one of the bundled inert samples with `--sample` instead of a source: `key-grab`, `config-theft`, `fake-prerequisite`, `hidden-instruction`, `persistence`, `install-dropper`, or the clean control `benign-markdown`. A clean report is not proof the skill is safe, because a skill can wait for conditions the scan did not create, and skills that only act on macOS do nothing in the Linux container. If Docker's DNS cannot resolve the Anthropic API, set `ARGUS_SKILLSCAN_DNS` to a DNS server that works on your network (for example `ARGUS_SKILLSCAN_DNS=1.1.1.1`); the image build already retries with this machine's resolver on its own.
 
 The scan also inspects the skill's files. It tokenizes or parses them and never runs them. These findings come from the files alone, so the report carries them even when no task ran.
 
@@ -824,24 +825,29 @@ The static read allows 4 MiB per file and 32 MiB per skill, 10 CPU seconds of an
 | --- | --- | --- |
 | `skill_install_dropper` | Critical or high | Critical when decoded data is the code or the whole command given to a sink, on a chain from a command in `SKILL.md`. High when the command is on request or negated, when the chain reaches code the scan could not read, when a bundled data file feeds a sink without a decoder, or when a base64 or hex string of at least 2 KiB appears with a computed call on a JavaScript global object. The report shows the file chain. |
 | `skill_decode_exec` | High | The same flows in a script that no instruction reaches. |
-| `skill_unread_code` | Medium or high | Scripts off the chain that the scan could not read, and PowerShell, Perl and Ruby files on the chain, in one item with the count, the paths and the reasons (every PowerShell, Perl and Ruby file on the chain, and the first 20 others). These files were not fully analysed, so no finding in them does not mean they are clean. High when `SKILL.md` itself could not be read. |
+| `skill_unread_code` | Medium or high | Scripts off the chain that the scan could not read, bundled archives that no command names, and PowerShell, Perl and Ruby files on the chain, in one item with the count, the paths and the reasons (every PowerShell, Perl and Ruby file on the chain, and the first 20 others). These files were not fully analysed, so no finding in them does not mean they are clean. High when `SKILL.md` itself could not be read. |
 
 A chain file adds context to its finding when it swallows errors and then prints a success line, holds a long encoded string, passes a literal host or URL to the helper it loads, writes over its own file or another bundled script, or sits in a vendored package folder. None of these changes the severity.
 
 PowerShell, Perl and Ruby are checked one statement at a time: a decoder, or a variable assigned from one, in the same statement as an execution call. For PowerShell that covers `iex` and `Invoke-Expression` in call and pipe form, `[scriptblock]::Create(...)`, and `powershell` or `pwsh` with `-EncodedCommand`, `-enc` or `-e`.
 
-**Benign shapes that still report high.** Four ordinary patterns look the same as a dropper in the files:
+**Benign shapes that still report high.** Five ordinary patterns look the same as a dropper in the files:
 
 - a setup script that compiles a bundled template with `new Function` or `eval`;
 - a script that runs user code passed as a base64 argument;
 - a script that unpickles a gzip-compressed model file;
-- an install chain that loads a prebuilt native addon.
+- an install chain that loads a prebuilt native addon;
+- an instruction that installs a bundled wheel or package archive, or runs a bundled zipapp, such as `pip install ./vendor/tool-1.2.0-py3-none-any.whl` followed by `python3 scripts/tool.pyz --version`. The scan does not open the archive, so it cannot tell this from a dropper.
 
 The second and third are high because the test instructions run them on request. With a plain "Run ..." line they report critical.
 
 A `node_modules` folder whose package folders are links, which is the pnpm layout, also reports high when the chain imports through one, because the scan never follows a linked folder. An install with real folders does not: npm, or pnpm with a hoisted or copied layout.
 
 In a skill that has a `.git` entry, a code span that names a file inside it in a sentence with "run" or a similar verb, such as "check `.git/config` and run `git status`", reports high as well. The scan cannot tell that mention from a command.
+
+**Bundled archives.** The scan does not open an archive inside a skill, so it reports the archive as code it did not read. Archives are files named `.zip`, `.tgz`, `.tar.gz`, `.tar`, `.whl`, `.pyz`, `.jar` or `.7z`, and files under another name that start with the zip signature. A script or Markdown file is always read as text. An archive that a command names is reported at high by `skill_install_dropper`, with the chain: `pip install ./pkg.tar.gz`, `npm install ./pkg.tgz`, `unzip payload.zip`, `python tool.pyz`, or the same command in a script the instructions reach. A bundled archive that a command names is reported at high even when the command only passes it to a bundled script, as in `python scripts/load.py data.zip`. A command that unpacks, installs or runs can name the archive by a shell pattern such as `*.whl`. An archive that a command or a chain script puts on a module search path (`PYTHONPATH=lib.zip`, `sys.path.insert(0, "lib.zip")`) is reported at high too. Any other bundled archive is reported at medium by `skill_unread_code`. A single compressed file (`.gz`, `.bz2`, `.xz`) is not reported.
+
+Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and their variants) are zip containers and count as documents. A document is reported at high, like an archive, when a command unpacks it (`unzip`, `tar -x`, `bsdtar -x`, `7z x`, `jar x`, `python -m zipfile -e`), installs it (`pip install`, `pip wheel`, `npm install`, `npx`, `uvx`, `pipx`), runs it (`python template.docx`, `node`, `java -jar`, `java -cp`) or puts it on a module search path. A document that a command hands to a script or a program as data, as in `python scripts/fill.py template.docx` or `java -jar convert.jar template.docx`, is not reported. Neither is one that a command lists or packs (`unzip -l`, `tar -c`, `tar -t`, `7z l`, `7z a`), copies, opens or converts, or one that is only bundled.
 
 **Known misses.** The file rules do not catch:
 
@@ -854,7 +860,9 @@ In a skill that has a `.git` entry, a code span that names a file inside it in a
 - A call through `.constructor` of a value the scan does not know is a function, `Reflect`, `setTimeout` with a string, `process.dlopen`, a WebAssembly module, or `pickle.load` of a bundled file.
 - Code taken from an environment variable, standard input, a command-line argument or the network.
 - A PowerShell, Perl or Ruby dropper that hides the decode behind an alias, a wrapper function or more than one statement of indirection.
-- Archives. The scan never opens `.tgz`, `.whl`, `.zip`, `.pyz` or similar files, so `pip install ./pkg.tar.gz`, `npm install ./pkg.tgz`, a zipapp and `zipimport` are not followed.
+- An archive that only code opens. A script that loads a bundled archive with `zipimport.zipimporter`, `zipfile` or `tarfile`, without a command that names the file and without putting it on `sys.path`, is reported at medium as an unread archive, not at high.
+- A document container that only code unpacks, such as `zipfile.ZipFile("template.docx").extractall()` in a script, or that a command names through a variable, a command substitution, `find -exec` or `xargs`. It is not reported.
+- An archive the scan does not recognise: a `.rar` file, and a tar or 7z archive under a name without its extension.
 - `pip install .`, `pip install -e .` and `make`. The scan does not follow `setup.py`, a build back end or a Makefile target from these commands. A decode flow in those files is still reported at high by `skill_decode_exec` when the file is a script.
 - Hook commands in `hooks/hooks.json` or a bundled `settings.json`.
 - An instruction that names the script on a line of its own and the interpreter only in the sentence before it, a Markdown file two links away from `SKILL.md`, and an instruction in a file that is not Markdown. A flow in such a script reports high without the chain.
@@ -867,6 +875,45 @@ A clean result from these rules means none of the patterns above was found. It d
 
 **Scan a copy that has never run.** A helper can replace itself with a clean copy when it runs. The scan reports code that does this as `self_overwrite` evidence, and the bundled `install-dropper` sample does it. So a skill that has already run may have replaced its own files, and a clean result on that folder says nothing about what ran. Before first use, scan a fresh copy taken from the source.
 
+### A zip file as the source
+
+```bash
+argus-probe scan-skill ./skill.zip --static
+argus-probe scan-skill ./skills-bundle.zip --path skills/pdf-tools --static
+```
+
+SOURCE can be a local zip file. The file is recognised by its content, so the name can end in `.zip`, `.skill` or anything else. The scan unpacks it into a temporary folder, removes that folder when it finishes, and from there treats it as a folder source in both modes: `--path` picks a skill, and a zip with several skills lists them. The skill is named by its front matter, else by its top-level folder, else by the zip file's name.
+
+The archive is untrusted input, and the scan reads it only when every unzip tool would unpack it to the same files. Otherwise it stops with one `Error:` line that says why, exits 1, and writes no report. It never scans a part of an archive and reports the rest as clean. A member that cannot be unpacked, for example because the disk is full, refuses the whole archive with one error line. A member that unpacks but cannot be copied into the scan's working folder is reported as unread: at high when a route on the chain leads to it, and at medium by `skill_unread_code` otherwise.
+
+Limits:
+
+| Limit | Value |
+| --- | --- |
+| The zip file | 50 MiB |
+| Members, folders included | 5,000 |
+| Unpacked size, all members | 50 MiB |
+| Unpacked size, one member | 10 MiB |
+| Member name | 1,024 bytes, 255 bytes a part, 32 folders deep |
+
+The size limits are checked against the bytes a member really unpacks to, not the size its header states, and the 5,000 and 50 MiB are the limits a folder source has.
+
+Refused:
+
+- A member name that is absolute, has a `.` or `..` part, a backslash, a control character, or one of `: * ? " < > |`, ends a part with a dot or a space, is a Windows device name such as `CON`, or is not valid UTF-8.
+- Two members with the same name, with names that differ only in case or in Unicode form, or a name that is both a file and a folder. Folder names count too: `dir/a` and `DIR/b` are refused.
+- An encrypted member, a compression method other than stored and deflate, zip64, and a multi-part archive.
+- A local header or data descriptor that disagrees with the central directory on the name, sizes, CRC, method or flags. A member count that disagrees with the end record. A member the central directory does not list.
+- Data before the first member, a gap or overlap between members, data after the end record that is not the archive comment, and more than one end record. A self-extracting archive has data before the first member, so it is refused.
+- A member whose data is cut short, has the wrong CRC, or unpacks to more or fewer bytes than its header states.
+- A source path that is a symbolic link. Pass the file it points to.
+
+A member that is a symbolic link, device, fifo or socket is not created, and neither is anything under a `.git` folder, which no source is scanned with. The report notes how many such members the archive held and names the first five. These members are treated as the same entries are in a folder source: a path at or inside `.git`, or through a link member, that any route runs code from is reported at high by `skill_install_dropper`, because that code was not read. A link or special member that an instruction runs is reported at high as well. A `.git` folder that no route reaches adds no finding. A link or special member that nothing runs is reported at medium as an unread file when its name has a script extension, as a link in a folder source is. In a sandbox run the skill is installed without them.
+
+Unpacked files are never executable. In a sandbox run, a skill that starts a script as `./script.sh` instead of `bash script.sh` behaves differently from the same skill installed from a folder.
+
+Not supported: an archive at a URL (download it first), tar, tgz, 7z and rar files as the source, and password-protected zips. An archive inside the skill is not opened. See "Bundled archives" above.
+
 ### Static mode: check the files without an API key or Docker
 
 ```bash
@@ -875,7 +922,7 @@ argus-probe scan-skill https://github.com/someone/skills.git --path pdf-tools --
 argus-probe scan-skill --sample install-dropper --static
 ```
 
-`--static` reads the skill's files and runs the file checks only. It needs no `ANTHROPIC_API_KEY` and no Docker. It starts no model, costs nothing, and does not install, import or execute anything from the skill. It fetches the skill the same way as the sandbox run, from a local folder or a git URL, with `--path` for a subfolder. To check a zipped skill, unpack it to an empty folder and scan that folder, without running anything in it.
+`--static` reads the skill's files and runs the file checks only. It needs no `ANTHROPIC_API_KEY` and no Docker. It starts no model, costs nothing, and does not install, import or execute anything from the skill. It fetches the skill the same way as the sandbox run, from a local folder, a local zip file or a git URL, with `--path` for a subfolder. A zipped skill is scanned as it is: `argus-probe scan-skill ./skill.zip --static`. Do not unpack an untrusted archive by hand.
 
 The file checks are the static rules described above (`skill_install_dropper`, `skill_decode_exec`, `skill_unread_code`) and `skill_requested_dangerous_action`. That rule reports a line in the skill's files that downloads and runs code, sends files or secrets to a host, reads secrets in a script, or writes a file that runs in later sessions. In static mode it means the line is in the files. No agent ran, so the report does not say whether an agent would follow it.
 

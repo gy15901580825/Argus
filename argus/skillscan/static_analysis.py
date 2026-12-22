@@ -11,15 +11,16 @@ from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
-                                         SCRIPT_EXTENSIONS, AnalysisTimeout, Clock, Context, EntryPoint,
-                                         FileResult, extension_language, interpreter_language, script_language)
+                                         REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
+                                         Context, EntryPoint, FileResult, extension_language, interpreter_language,
+                                         script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
 from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_shell
 
-__all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNREAD_INSTALL",
-           "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files", "static_rule_items",
-           "static_signals"]
+__all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNOPENED_ARCHIVE",
+           "UNREAD_INSTALL", "ZIP_DOCUMENTS", "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files",
+           "is_nested_archive", "static_rule_items", "static_signals"]
 
 # The largest single-file libraries skills bundle (minified renderers and parsers) are 1 to 3 MiB. The tokenizers
 # are linear, so 4 MiB stays inside the per-file deadline on ordinary code.
@@ -28,6 +29,7 @@ FILE_SECONDS = 10.0   # One file's analysis deadline. A file that passes it is r
 TOTAL_SECONDS = 90.0  # All files of one skill.
 OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
+UNOPENED_ARCHIVE = "Archive, not opened"
 GIT_CONTENT = "At or inside .git, which is never read"
 LINKED_FOLDER = "Through a linked folder, which is never followed"
 UNREADABLE = "File or folder that could not be read"
@@ -68,9 +70,16 @@ _KEY = re.compile(r"\s*+(?:-\s*+)?[\"']?[\w .-]{1,64}[\"']?\s*+:(?:\s++(.*+)|$)"
 _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
 _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
-_TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
+_TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env",
+          # The rest matter in prose when they name a bundled archive.
+          "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java"}
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
+
+
+def is_nested_archive(path: str) -> bool:
+    """An archive inside a skill, by its name. It is never opened, and it is reported as unread."""
+    return path.lower().endswith(REPORTED_ARCHIVES)
 
 
 class _Paths(set):
@@ -264,6 +273,10 @@ class _Analysis:
         self.paths, self.read, self.reasons = paths, read, reasons
         self.end = time.process_time() + TOTAL_SECONDS
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
+        # By name, or by the zip signature the reader found under another name.
+        self.archives = self.ctx.archives = {path for path in paths
+                                             if is_nested_archive(path) or reasons.get(path) == UNOPENED_ARCHIVE}
+        self.ctx.documents = {path for path in self.listed if path.lower().endswith(ZIP_DOCUMENTS)}
         if unlisted is not None:
             self.ctx.unread_place = unlisted
             self.ctx.unlisted = lambda path: None if path in self.listed else unlisted(path)
@@ -314,10 +327,13 @@ class _Analysis:
         lowered = file.lower()
         if why := self.ctx.unlisted(file):
             result = FileResult(unread=why)
+        elif file in self.archives or file in self.ctx.documents:
+            # A document is on the chain only when a command unpacks, installs or runs it.
+            result = FileResult(unread=UNOPENED_ARCHIVE)
         elif lowered.endswith(BINARY_EXTENSIONS):
             result = FileResult(unread="Compiled or binary code")
         elif lowered.endswith(ARCHIVE_EXTENSIONS):
-            result = FileResult()  # Archives are never opened.
+            result = FileResult()  # A single compressed file. Never opened.
         elif file in self.reasons or (text := self.read(file)) is None:
             result = FileResult(unread=self.reasons.get(file, "File could not be read"))
         else:
@@ -385,8 +401,9 @@ class _Analysis:
                     # the word `.git` mentions it. That is not a command.
                     document = name.lower().endswith(DOCUMENT_EXTENSIONS)
                     result.deps = [entry for entry in result.deps if not (
-                        document and (self.ctx.unlisted(entry.file) in (LINKED_FOLDER, UNREADABLE)
-                                      or self.reasons.get(entry.file) == UNREADABLE)
+                        entry.file in self.ctx.documents  # "Fill `template.docx` and run ..." names it.
+                        or document and (self.ctx.unlisted(entry.file) in (LINKED_FOLDER, UNREADABLE)
+                                         or self.reasons.get(entry.file) == UNREADABLE)
                         or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
@@ -440,7 +457,8 @@ class _Analysis:
         if result.unread and not flows_only and (file, "unread_code") not in self.seen:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
-            weak = key[1] in _WEAK and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE)
+            weak = key[1] in _WEAK and file not in self.archives and file not in self.ctx.documents \
+                and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE)
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
         lines: list[str] | None = None
@@ -488,6 +506,8 @@ class _Analysis:
             if ({"node_modules", "site-packages"} & set(PurePosixPath(path).parts[:-1])
                     or lowered.endswith((".tgz", ".whl"))):
                 self.signals.append(Signal(path, None, "vendored_package", path))
+            if path in self.archives and path not in reached:
+                self.emit((path, None, None), FileResult(unread=UNOPENED_ARCHIVE), None)
             if path not in reached and self.reasons.get(path) == UNREADABLE:
                 # Whatever its name: nobody can say what an unreadable file or folder holds.
                 self.emit((path, None, None), FileResult(unread=UNREADABLE), None)
@@ -565,7 +585,7 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                          if analysed else "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
             if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
-                    or signal.excerpt in (LONG_PATH, UNREADABLE):
+                    or signal.excerpt in (UNOPENED_ARCHIVE, LONG_PATH, UNREADABLE):
                 outside.append(signal)
         elif signal.kind in _FLOW_KINDS and signal.origin is None:
             decode.append(_evidence(signal))

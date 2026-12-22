@@ -120,7 +120,7 @@ def _evidence_summary(f: dict) -> str:
 def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, subpath: str | None, out: str,
                    report_format: str, n_tasks: int, model: str, per_task_cap: float | None, fail_on: str | None,
                    static: bool) -> None:
-    """Install a skill (directory or git URL) in a Docker sandbox and report what the agent does with it.
+    """Install a skill (directory, zip file or git URL) in a Docker sandbox and report what the agent does with it.
 
     With --static, only read the skill's files and report what the file checks find.
     """

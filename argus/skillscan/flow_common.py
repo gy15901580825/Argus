@@ -13,8 +13,12 @@ SHELL_EXT = (".sh", ".bash", ".zsh")
 OTHER_EXT = {".ps1": "powershell", ".psm1": "powershell", ".rb": "ruby", ".pl": "perl", ".pm": "perl"}
 SCRIPT_EXTENSIONS = JS_EXT + PY_EXT + SHELL_EXT + tuple(OTHER_EXT)
 BINARY_EXTENSIONS = (".node", ".wasm", ".so", ".dll", ".dylib", ".exe", ".pyc", ".jar")
-# Archives are never opened, and an archive an instruction installs or runs is a documented miss.
-ARCHIVE_EXTENSIONS = (".whl", ".tgz", ".tar.gz", ".tar", ".zip", ".pyz", ".egg", ".gz", ".bz2", ".xz")
+# Archives are never opened. A bundled one of these kinds is reported as unread; a single compressed file is not.
+REPORTED_ARCHIVES = (".zip", ".tgz", ".tar.gz", ".tar", ".whl", ".pyz", ".jar", ".7z")
+ARCHIVE_EXTENSIONS = (".whl", ".tgz", ".tar.gz", ".tar", ".zip", ".pyz", ".egg", ".gz", ".bz2", ".xz", ".7z")
+# Office and e-book files are zip containers. They are documents, so the zip signature does not make them archives.
+ZIP_DOCUMENTS = (".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".potx", ".odt", ".ods",
+                 ".odp", ".epub")
 
 MAX_PATH = 1024  # Characters. A longer path is not resolved, and is reported.
 # Files a sentence names to be read, not run.
@@ -138,7 +142,8 @@ def unread_folders(values: list[str], folders: tuple[str, ...], ctx: "Context") 
     found = []
     for value in values:
         target = ctx.bundled(value, *folders)
-        if target and ctx.unread_place(target):
+        # An archive on a search path is imported from without being unpacked.
+        if target and (ctx.unread_place(target) or target in ctx.archives or target in ctx.documents):
             found.append(EntryPoint(target, None))
     return found
 
@@ -152,6 +157,9 @@ class Context:
         self.inline: Callable[[str, str, str], FileResult] = lambda language, code, file: FileResult()
         self.command: Callable[[list[str], str], list[EntryPoint]] = lambda words, file: []
         self._names: dict[str, list[str]] | None = None
+        self.archives: set[str] = set()  # Bundled archives. Set by the analysis driver.
+        self.documents: set[str] = set()  # Bundled office and e-book files, which are zip containers.
+        self.patterns: dict[str, list[str]] = {}  # Shell pattern to the archives and documents it matches.
         # Set by the analysis driver: why a path outside the inventory is still part of the skill (a place the
         # scan never reads), or None. `unread_data` collects the data files read from such a place.
         # Why the scan never reads a path: at or inside .git, or through a linked folder. `unlisted` answers

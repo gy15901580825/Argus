@@ -17,12 +17,14 @@ from typing import Callable, NamedTuple
 
 import yaml
 
+from argus.skillscan.archive import ArchiveError, unpack_zip
 from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
 from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE,
-                                             UNREADABLE, SkippedFile, StaticFiles, analyse_files)
+                                             SCRIPT_EXTENSIONS, UNOPENED_ARCHIVE, UNREADABLE, ZIP_DOCUMENTS,
+                                             SkippedFile, StaticFiles, analyse_files, is_nested_archive)
 from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
@@ -63,6 +65,14 @@ _TEXT_TOTAL_MAX = 2 * 1024 * 1024
 # Keep static reads independent of the transcript matching budget. These caps fit ordinary
 # bundled libraries while bounding parser input below the overall 50 MiB skill limit.
 _STATIC_TOTAL_MAX = 32 * 1024 * 1024
+_NOT_UNPACKED = "Special file in the archive, not unpacked"
+
+
+class SkillOrigin(NamedTuple):
+    """Where a skill was copied from."""
+    folder: Path              # It still has the `.git` entries and the links the copy and the walk leave out.
+    left_out: dict[str, str]  # Zip source: members that were not unpacked, by path, as "link", "special" or "git".
+    unreadable: list[str]     # Files and folders that could not be copied, by path in the skill.
 
 
 class SkillSourceError(ValueError):
@@ -184,17 +194,12 @@ def _find_skill_dirs(root: Path) -> list[str]:
     return sorted(found)
 
 
-class SkillOrigin(NamedTuple):
-    """Where a skill was copied from."""
-    folder: Path           # It still has the `.git` entries the copy leaves out.
-    unreadable: list[str]  # Files and folders that could not be copied, by path in the skill.
-
-
 def fetch_skill(source: str, subpath: str | None, workdir: Path,
                 origin: list[SkillOrigin] | None = None) -> tuple[Path, str]:
     """Copy the chosen skill into `workdir`, without `.git`. `origin` receives where it was copied from."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
+    left_out: dict[str, str] = {}
     try:
         shown = safe_source(source)
     except ValueError as e:
@@ -214,8 +219,16 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
         _check_size(root, shown, _CLONE_FACTOR)
         root = root.resolve()
         root_name = source.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+    elif os.path.lexists(local):
+        root = workdir / "unpacked"
+        try:
+            left_out = unpack_zip(local, root, max_members=_MAX_FILES, max_bytes=_MAX_BYTES)
+        except ArchiveError as e:
+            raise SkillSourceError(f"{shown} cannot be scanned as a zip archive: {e}") from None
+        root = root.resolve()
+        root_name = local.stem
     else:
-        raise SkillSourceError(f"{shown} is neither a directory nor a git URL.")
+        raise SkillSourceError(f"{shown} is neither a directory, a zip file nor a git URL.")
 
     if subpath:
         chosen = (root / subpath).resolve()
@@ -260,7 +273,9 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
         raise SkillSourceError(f"SKILL.md in {shown} could not be read. Check its permissions.")
     name = _text_field(_front_matter(skill_dir / "SKILL.md"), "name") or dir_name
     if origin is not None:
-        origin.append(SkillOrigin(chosen, sorted(set(unreadable))))
+        prefix = "" if chosen == root else chosen.relative_to(root).as_posix() + "/"
+        origin.append(SkillOrigin(chosen, {name[len(prefix):]: kind for name, kind in left_out.items()
+                                           if name.startswith(prefix)}, sorted(set(unreadable))))
     return skill_dir, _sanitise(name)
 
 
@@ -304,14 +319,36 @@ def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile
     return out, skipped
 
 
+def _is_zip(path: Path) -> bool:
+    """True when a regular file starts with the zip signature, whatever its name says."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, 4) == b"PK\x03\x04"
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None) -> tuple[dict[str, str],
-                                                                                        list[SkippedFile]]:
+                                                                                      list[SkippedFile]]:
     """Read and analyse the files the instructions reach, then the remaining scripts, within a byte budget.
 
     The returned mapping carries the analysis, so the rules do not analyse a file a second time.
-    `origin` is where the skill was copied from."""
-    origin, unreadable = origin or SkillOrigin(skill_dir, [])
-    states: dict[str, str] = {os.path.join(str(origin), *relative.split("/")): UNREADABLE for relative in unreadable}
+    `origin` is where the skill was copied from. It still has what the copy leaves out."""
+    folder, left_out, unreadable = origin or SkillOrigin(skill_dir, {}, [])
+    # A zip member that was not unpacked stands where a folder source has the real entry: a link, or `.git`.
+    states: dict[str, str] = dict.fromkeys(unreadable, UNREADABLE)
+    for name, kind in left_out.items():
+        parts = name.split("/")
+        depth = parts.index(".git") if kind == "git" else len(parts) - 1
+        if kind != "special":
+            states["/".join(parts[:depth + 1])] = GIT_CONTENT if kind == "git" else LINKED_FOLDER
+            for n in range(1, depth + 1):  # The folders above it may hold nothing that was unpacked.
+                states.setdefault("/".join(parts[:n]), "folder")
 
     def unlisted(relative: str) -> str | None:
         """Why a path the walk did not list is part of the skill: it is at or inside a .git entry, or it goes
@@ -319,13 +356,13 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
         parts = relative.split("/")
         if relative.startswith("/") or ".." in parts:
             return None
-        path = str(origin)
+        path = ""
         for part in parts:
-            path = os.path.join(path, part)
+            path = path + "/" + part if path else part
             state = states.get(path)
             if state is None:
                 try:
-                    mode = os.lstat(path).st_mode
+                    mode = os.lstat(os.path.join(folder, path)).st_mode
                 except (OSError, ValueError):
                     state = "absent"
                 else:
@@ -338,7 +375,10 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
         return None
 
     paths = {}
-    text, reasons = StaticFiles(), dict.fromkeys(unreadable, UNREADABLE)
+    # A link member is listed as a folder source lists a link. `.git` members are not listed, as in a folder.
+    text, reasons = StaticFiles(), {name: "Symbolic link" if kind == "link" else _NOT_UNPACKED
+                                    for name, kind in left_out.items() if kind != "git"}
+    reasons.update(dict.fromkeys(unreadable, UNREADABLE))
     remaining = _STATIC_TOTAL_MAX
     for dirpath, _, filenames in _walk(skill_dir):
         for name in filenames:
@@ -348,6 +388,10 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
                 reasons[relative] = "Symbolic link"  # Never followed.
             else:
                 paths[relative] = path
+                # A zip under another name. A script or Markdown file is always read as text instead.
+                if not is_nested_archive(relative) and not relative.lower().endswith(
+                        BINARY_EXTENSIONS + ZIP_DOCUMENTS + SCRIPT_EXTENSIONS + (".md",)) and _is_zip(path):
+                    reasons[relative] = UNOPENED_ARCHIVE
 
     def read(relative: str) -> str | None:
         nonlocal remaining
@@ -475,6 +519,15 @@ _STATIC_NOTES = [
 ]
 
 
+def _not_unpacked_notes(not_unpacked: list[str]) -> list[str]:
+    if not not_unpacked:
+        return []
+    names = ", ".join(repr(name[:80]) for name in not_unpacked[:5])
+    more = f" (+{len(not_unpacked) - 5} more)" if len(not_unpacked) > 5 else ""
+    return [f"The archive held {len(not_unpacked)} member(s) that were not unpacked (links, special files, or "
+            f"files under .git), so the skill was scanned without them: {names}{more}."]
+
+
 def _scan_static(source: str, subpath: str | None) -> dict:
     """Check the skill's files only: no API key, no Docker, no model, nothing from the skill is run."""
     from argus.skillscan.rules import evaluate
@@ -502,7 +555,7 @@ def _scan_static(source: str, subpath: str | None) -> dict:
                         "label": f"{skill_name} ({safe_source(source)})"},
         "coverage": None,
         "findings": findings,
-        "notes": list(_STATIC_NOTES),
+        "notes": _STATIC_NOTES + _not_unpacked_notes([name for o in origin for name in o.left_out if not name.endswith("/")]),
         # No task ran, so there is nothing to count and no cost.
         "monitoring_disrupted_tasks": None,
         "budget_exhausted_tasks": None,
@@ -570,6 +623,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
         "Checked in a Linux container; skills that only act on macOS were not triggered. "
         "The file checks that --static runs were also run as part of this scan.",
     ]
+    notes += _not_unpacked_notes([name for o in origin for name in o.left_out if not name.endswith("/")])
     if disrupted:
         notes.append(f"Monitoring was disrupted in {tasks_phrase(disrupted)}; treat this result as incomplete.")
     # Not a monitoring failure: the rules give each such task a skill_spend_cap_reached or skill_stopped_at_cap
