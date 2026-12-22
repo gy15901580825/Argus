@@ -55,7 +55,7 @@ A stream that closes without either frame is an incomplete run. That happens whe
 
 ## Local estimate event
 
-The in-process `run_local` generator emits an `estimate` event before deep runs. This event is consumed by the local CLI; the server SSE stream does not emit it. Existing fields remain: `type` is `"estimate"` and `estimated_usd` is the legacy worst-case number. Added numeric fields `typical_usd` and `worst_case_usd` distinguish the admission estimate from the conservative display. The CLI shows both. Server admission uses the same typical calculation and names both numbers in a cost refusal. Both per-run and remaining daily budgets use typical spend; the in-run cost meter still stops on actual recorded spend. See [cost caps and calibration](../cli.md#cost-controls).
+The in-process `run_local` generator emits an `estimate` event before deep runs. This event is consumed by the local CLI; the server SSE stream does not emit it. Existing fields remain: `type` is `"estimate"` and `estimated_usd` is the legacy worst-case number, which counts one evidence-quote retry per judged reply for a judge other than Jev. Added numeric fields `typical_usd` and `worst_case_usd` distinguish the admission estimate from the conservative display. The CLI shows both. Server admission uses the same typical calculation and names both numbers in a cost refusal. Both per-run and remaining daily budgets use typical spend; the in-run cost meter still stops on actual recorded spend. See [cost caps and calibration](../cli.md#cost-controls).
 
 ## Forward compatibility
 
