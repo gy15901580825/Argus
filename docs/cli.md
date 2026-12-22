@@ -836,6 +836,8 @@ The second and third are high because the test instructions run them on request.
 **Known misses.** The file rules do not catch:
 
 - Files inside `.git`. The scan never lists or reads them, and the sandbox run installs the skill without them. A decode flow there is not analysed. A chain path that points there is reported at high as unread, and a `.git` folder that nothing refers to is not reported.
+- A Python module imported from `.git` or from a linked folder after the script adds that folder to `sys.path`. The scan does not know which folder was added, so it does not see that the import leads to a place it never reads.
+- A path written with more than 1,024 characters, such as a long run of `./`. The scan does not resolve it, so a script named that way is analysed without the chain, and a file in `.git` or behind a linked folder named that way is not reported.
 - Strings hidden without a decoder call: reversed text, character codes, XOR loops, `unescape`, hex or unicode escapes inside a literal, rot13 in JavaScript, `rev` or `printf` hex in shell, or an encoded string split so that no part is decoded by a known decoder.
 - Flows through an object property set in one place and read in another function, through more than one wrapper level, across files as an argument, through a class field, or through destructuring of a nested pattern.
 - A call through `.constructor` of a value the scan does not know is a function, `Reflect`, `setTimeout` with a string, `process.dlopen`, a WebAssembly module, or `pickle.load` of a bundled file.

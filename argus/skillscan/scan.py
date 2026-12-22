@@ -295,10 +295,17 @@ def _read_static_skill_files(skill_dir: Path, origin: Path | None = None) -> tup
             path = os.path.join(path, part)
             state = states.get(path)
             if state is None:
-                state = states[path] = LINKED_FOLDER if os.path.islink(path) else GIT_CONTENT if (
-                    part.lower() == ".git" and os.path.lexists(path)) else ""
-            if state:
-                return state
+                try:
+                    mode = os.lstat(path).st_mode
+                except (OSError, ValueError):
+                    state = "absent"
+                else:
+                    state = LINKED_FOLDER if stat.S_ISLNK(mode) else GIT_CONTENT if part.lower() == ".git" \
+                        else "folder" if stat.S_ISDIR(mode) else "file"
+                states[path] = state
+            if state != "folder":
+                # Nothing lies below a missing part or a file, so the walk stops at the first one.
+                return state if state in (LINKED_FOLDER, GIT_CONTENT) else None
         return None
 
     paths = {}

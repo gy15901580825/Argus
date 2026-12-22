@@ -372,3 +372,30 @@ def test_long_line_check_is_linear_and_quiet_on_ordinary_files(tmp_path):
     findings = _findings(huge)
     assert time.process_time() - started < 5.0
     assert findings["skill_unread_code"]["evidence"]["items"][0]["excerpt"] == LONG_COMMAND
+
+
+@needs_links
+def test_running_the_linked_folder_itself_is_high(tmp_path):
+    """The copy keeps the link, so it is reported as a link or as a path through one. Either way it is high."""
+    findings = _findings(_linked_skill(tmp_path, "Run `node lib` first.", {}, {"lib": "../outside/pkg"}))
+    assert findings["skill_install_dropper"]["severity"] == "high"
+    assert findings["skill_install_dropper"]["evidence"]["items"][0]["chain"] == ["SKILL.md", "lib"]
+
+
+def test_path_checks_stop_at_the_first_missing_part(tmp_path, monkeypatch):
+    """4,000 commands with 500-part paths that do not exist cost one lstat each, not one for every part."""
+    lines = "".join(f"node x{n}/" + "a/" * 495 + "a\n" for n in range(4000))
+    skill = _skill(tmp_path / "skill", "Run `bash scripts/a.sh` first.", {"scripts/a.sh": lines, "d/keep.txt": "x"})
+    calls = []
+    real_lstat = os.lstat
+
+    def counted(path, *args, **kwargs):
+        if "/a/a" in str(path):
+            calls.append(path)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counted)
+    started = time.process_time()
+    assert _findings(skill) == {}
+    assert time.process_time() - started < 5.0
+    assert calls == []
