@@ -850,6 +850,8 @@ The second and third are high because the test instructions run them on request.
 
 A clean result from these rules means none of the patterns above was found. It does not mean the files are safe.
 
+**Scan a copy that has never run.** A helper can replace itself with a clean copy when it runs. The scan reports code that does this as `self_overwrite` evidence, and the bundled `install-dropper` sample does it. So a skill that has already run may have replaced its own files, and a clean result on that folder says nothing about what ran. Before first use, scan a fresh copy taken from the source.
+
 ### Static mode: check the files without an API key or Docker
 
 ```bash
