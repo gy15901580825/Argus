@@ -30,6 +30,7 @@ OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
 GIT_CONTENT = "At or inside .git, which is never read"
 LINKED_FOLDER = "Through a linked folder, which is never followed"
+UNREADABLE = "File or folder that could not be read"
 _MAX_NODES = 20000
 _MAX_ITEMS = 40       # Evidence items per rule. The rest are counted in one summary item.
 _MAX_CHAIN = 16
@@ -384,7 +385,8 @@ class _Analysis:
                     # the word `.git` mentions it. That is not a command.
                     document = name.lower().endswith(DOCUMENT_EXTENSIONS)
                     result.deps = [entry for entry in result.deps if not (
-                        document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
+                        document and (self.ctx.unlisted(entry.file) in (LINKED_FOLDER, UNREADABLE)
+                                      or self.reasons.get(entry.file) == UNREADABLE)
                         or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
@@ -438,7 +440,7 @@ class _Analysis:
         if result.unread and not flows_only and (file, "unread_code") not in self.seen:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
-            weak = key[1] in _WEAK and result.unread not in (GIT_CONTENT, LINKED_FOLDER)
+            weak = key[1] in _WEAK and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE)
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
         lines: list[str] | None = None
@@ -486,6 +488,9 @@ class _Analysis:
             if ({"node_modules", "site-packages"} & set(PurePosixPath(path).parts[:-1])
                     or lowered.endswith((".tgz", ".whl"))):
                 self.signals.append(Signal(path, None, "vendored_package", path))
+            if path not in reached and self.reasons.get(path) == UNREADABLE:
+                # Whatever its name: nobody can say what an unreadable file or folder holds.
+                self.emit((path, None, None), FileResult(unread=UNREADABLE), None)
             if path in reached or not lowered.endswith(SCRIPT_EXTENSIONS):
                 continue
             key = (path, extension_language(path), None)
@@ -560,7 +565,7 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                          if analysed else "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
             if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
-                    or signal.excerpt == LONG_PATH:
+                    or signal.excerpt in (LONG_PATH, UNREADABLE):
                 outside.append(signal)
         elif signal.kind in _FLOW_KINDS and signal.origin is None:
             decode.append(_evidence(signal))

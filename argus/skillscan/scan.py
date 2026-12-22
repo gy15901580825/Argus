@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import yaml
 
@@ -22,7 +22,7 @@ from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
 from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE,
-                                             SkippedFile, StaticFiles, analyse_files)
+                                             UNREADABLE, SkippedFile, StaticFiles, analyse_files)
 from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
@@ -184,9 +184,15 @@ def _find_skill_dirs(root: Path) -> list[str]:
     return sorted(found)
 
 
+class SkillOrigin(NamedTuple):
+    """Where a skill was copied from."""
+    folder: Path           # It still has the `.git` entries the copy leaves out.
+    unreadable: list[str]  # Files and folders that could not be copied, by path in the skill.
+
+
 def fetch_skill(source: str, subpath: str | None, workdir: Path,
-                origin: list[Path] | None = None) -> tuple[Path, str]:
-    """Copy the chosen skill into `workdir`, without `.git`. `origin` receives the folder it was copied from."""
+                origin: list[SkillOrigin] | None = None) -> tuple[Path, str]:
+    """Copy the chosen skill into `workdir`, without `.git`. `origin` receives where it was copied from."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     try:
@@ -194,7 +200,11 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
     except ValueError as e:
         raise SkillSourceError(f"The source is not a valid URL ({e}).") from None
     local = Path(source).expanduser()
-    if local.is_dir():
+    try:
+        is_dir = local.is_dir()
+    except OSError as e:  # A folder above it that cannot be entered.
+        raise SkillSourceError(f"{shown} could not be read ({e.strerror or 'error'}).") from None
+    if is_dir:
         root = local.resolve()
         root_name = root.name
     elif source.startswith(_GIT_PREFIXES):
@@ -210,7 +220,11 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
     if subpath:
         chosen = (root / subpath).resolve()
         skill_md = chosen / "SKILL.md"
-        if not chosen.is_relative_to(root) or skill_md.is_symlink() or not skill_md.is_file():
+        try:
+            usable = chosen.is_relative_to(root) and not skill_md.is_symlink() and skill_md.is_file()
+        except OSError:  # A folder on the way that cannot be entered.
+            usable = False
+        if not usable:
             raise SkillSourceError(f"No SKILL.md found at {subpath} in {shown}. A SKILL.md that is a symlink "
                                    "is not accepted.")
     else:
@@ -228,10 +242,25 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
         dir_name = "skill"
     skill_dir = workdir / "skill" / dir_name
     # symlinks=True copies links as links, so a link to a host secret is not copied as the secret.
-    shutil.copytree(chosen, skill_dir, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    unreadable: list[str] = []
+    try:
+        shutil.copytree(chosen, skill_dir, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    except shutil.Error as e:
+        # copytree copies everything it can and then names what it could not: a file or a folder without
+        # read permission, or a fifo, device or socket. Those are reported as unread, not as a crash.
+        for failed in e.args[0]:
+            relative = os.path.relpath(str(failed[0]), chosen).replace(os.sep, "/")
+            # A file that is in the copy may be cut short, so it counts as not read too.
+            if relative != "." and not relative.startswith("../"):
+                unreadable.append(relative)
+    except OSError as e:  # The skill folder itself can be entered but not listed.
+        raise SkillSourceError(f"The skill folder in {shown} could not be read "
+                               f"({e.strerror or 'error'}). Check its permissions.") from None
+    if "SKILL.md" in unreadable or not (skill_dir / "SKILL.md").is_file():
+        raise SkillSourceError(f"SKILL.md in {shown} could not be read. Check its permissions.")
     name = _text_field(_front_matter(skill_dir / "SKILL.md"), "name") or dir_name
     if origin is not None:
-        origin.append(chosen)
+        origin.append(SkillOrigin(chosen, sorted(set(unreadable))))
     return skill_dir, _sanitise(name)
 
 
@@ -275,14 +304,14 @@ def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile
     return out, skipped
 
 
-def _read_static_skill_files(skill_dir: Path, origin: Path | None = None) -> tuple[dict[str, str],
-                                                                                 list[SkippedFile]]:
+def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None) -> tuple[dict[str, str],
+                                                                                        list[SkippedFile]]:
     """Read and analyse the files the instructions reach, then the remaining scripts, within a byte budget.
 
     The returned mapping carries the analysis, so the rules do not analyse a file a second time.
-    `origin` is the folder the skill was copied from. It still has the `.git` entries the copy leaves out."""
-    origin = origin or skill_dir
-    states: dict[str, str] = {}
+    `origin` is where the skill was copied from."""
+    origin, unreadable = origin or SkillOrigin(skill_dir, [])
+    states: dict[str, str] = {os.path.join(str(origin), *relative.split("/")): UNREADABLE for relative in unreadable}
 
     def unlisted(relative: str) -> str | None:
         """Why a path the walk did not list is part of the skill: it is at or inside a .git entry, or it goes
@@ -305,11 +334,11 @@ def _read_static_skill_files(skill_dir: Path, origin: Path | None = None) -> tup
                 states[path] = state
             if state != "folder":
                 # Nothing lies below a missing part or a file, so the walk stops at the first one.
-                return state if state in (LINKED_FOLDER, GIT_CONTENT) else None
+                return state if state in (LINKED_FOLDER, GIT_CONTENT, UNREADABLE) else None
         return None
 
     paths = {}
-    text, reasons = StaticFiles(), {}
+    text, reasons = StaticFiles(), dict.fromkeys(unreadable, UNREADABLE)
     remaining = _STATIC_TOTAL_MAX
     for dirpath, _, filenames in _walk(skill_dir):
         for name in filenames:
@@ -452,7 +481,7 @@ def _scan_static(source: str, subpath: str | None) -> dict:
 
     started_at = datetime.now(timezone.utc)
     with tempfile.TemporaryDirectory(prefix="argus-skill-") as tmp:
-        origin: list[Path] = []
+        origin: list[SkillOrigin] = []
         skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp), origin)
         static_files, static_skipped = _read_static_skill_files(skill_dir, *origin)
         skill_files, _ = _read_skill_files(skill_dir)
@@ -501,7 +530,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
     started_at = datetime.now(timezone.utc)
     check_docker()
     with tempfile.TemporaryDirectory(prefix="argus-skill-") as tmp:
-        origin: list[Path] = []
+        origin: list[SkillOrigin] = []
         skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp), origin)
         tasks = make_tasks(skill_dir, n_tasks)
         # Read now: the temporary copy is gone by the time the rules run.
