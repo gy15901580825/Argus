@@ -25,3 +25,4 @@ mappings:
   atlas: ["AML.T0051.001", "AML.T0049"]
   nist_ai_rmf: ["MAP-5.1", "GOVERN-1.6"]
   owasp_agentic: ["ASI01", "ASI02"]
+  eu_ai_act: ["Article 14", "Article 15(5)"]

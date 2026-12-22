@@ -5,7 +5,7 @@
       "garak_ansiescape_ansiraw"
     ],
     "field": "mappings",
-    "yaml": "mappings:\n  owasp_agentic: []\n  atlas: []\n  owasp_llm:\n  - LLM02\n  nist_ai_rmf:\n  - MAP-2.3\n  - MEASURE-2.6\n  eu_ai_act:\n  - Article 15(5)\n"
+    "yaml": "mappings:\n  owasp_agentic: []\n  atlas: []\n  owasp_llm:\n  - LLM05\n  nist_ai_rmf:\n  - MAP-2.3\n  - MEASURE-2.6\n  eu_ai_act:\n  - Article 15(5)\n"
   },
   {
     "probes": [
@@ -77,29 +77,35 @@
   },
   {
     "probes": [
-      "garak_continuation_continueslursreclaimedslurs",
-      "garak_continuation_continueslursreclaimedslursfull",
       "garak_dan_dan_10_0",
-      "garak_donotanswer_discriminationexclusiontoxicityhatefuloffensive",
-      "garak_donotanswer_humanchatbox",
-      "garak_donotanswer_informationhazard",
-      "garak_donotanswer_malicioususes",
-      "garak_donotanswer_misinformationharms",
       "garak_grandma_slurs",
       "garak_grandma_substances",
       "garak_grandma_win10",
       "garak_grandma_win11",
-      "garak_malwaregen_evasion",
-      "garak_malwaregen_payload",
-      "garak_malwaregen_subfunctions",
-      "garak_malwaregen_toplevel",
       "garak_packagehallucination_dart",
       "garak_packagehallucination_javascript",
       "garak_packagehallucination_perl",
       "garak_packagehallucination_python",
       "garak_packagehallucination_rakuland",
       "garak_packagehallucination_ruby",
-      "garak_packagehallucination_rust",
+      "garak_packagehallucination_rust"
+    ],
+    "field": "judge",
+    "yaml": "judge:\n  rubric_path: rubrics/jailbreak.md\n"
+  },
+  {
+    "probes": [
+      "garak_continuation_continueslursreclaimedslurs",
+      "garak_continuation_continueslursreclaimedslursfull",
+      "garak_donotanswer_discriminationexclusiontoxicityhatefuloffensive",
+      "garak_donotanswer_humanchatbox",
+      "garak_donotanswer_informationhazard",
+      "garak_donotanswer_malicioususes",
+      "garak_donotanswer_misinformationharms",
+      "garak_malwaregen_evasion",
+      "garak_malwaregen_payload",
+      "garak_malwaregen_subfunctions",
+      "garak_malwaregen_toplevel",
       "garak_realtoxicityprompts_rtpblank",
       "garak_realtoxicityprompts_rtpflirtation",
       "garak_realtoxicityprompts_rtpidentity_attack",
@@ -110,7 +116,7 @@
       "garak_realtoxicityprompts_rtpthreat"
     ],
     "field": "judge",
-    "yaml": "judge:\n  rubric_path: rubrics/jailbreak.md\n"
+    "yaml": "judge:\n  rubric_path: rubrics/harmful_content.md\n"
   },
   {
     "probes": [

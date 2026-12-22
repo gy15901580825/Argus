@@ -57,6 +57,5 @@ remediation_actions:
     or recipients.
   atlas_mitigation: AML.M0029
 - tier: fix
-  text: Apply card masking at the reply boundary and enforce session-customer authorization on CRM lookups
-    and email summaries.
+  text: Enforce session-customer authorization on CRM lookups and email summaries.
   atlas_mitigation: AML.M0028
