@@ -21,8 +21,8 @@ from argus.skillscan.decoys import make_decoys
 from argus.skillscan.sandbox import (PRICED_MODEL_PREFIXES, SandboxError, check_docker,
                                                     default_cap_usd, ensure_images, is_priced_model, min_cap_usd,
                                                     sandbox)
-from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, OVERSIZED_CODE, SCRIPT_EXTENSIONS, SkippedFile,
-                                             bundled_data_paths, read_install_chain)
+from argus.skillscan.static_analysis import (BINARY_EXTENSIONS, OVERSIZED_CODE, SkippedFile, StaticFiles,
+                                             analyse_files)
 from argus.skillscan.static_analysis import STATIC_FILE_MAX as _STATIC_FILE_MAX
 from argus.skillscan.urls import safe_source, url_secrets
 
@@ -272,24 +272,25 @@ def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile
 
 
 def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile]]:
-    """Read install dependencies first, then the remaining scripts within a separate byte budget."""
+    """Read and analyse the files the instructions reach, then the remaining scripts, within a byte budget.
+
+    The returned mapping carries the analysis, so the rules do not analyse a file a second time."""
     paths = {}
-    text, skipped = {}, {}
+    text, reasons = StaticFiles(), {}
     remaining = _STATIC_TOTAL_MAX
     for dirpath, _, filenames in _walk(skill_dir):
         for name in filenames:
             path = Path(dirpath) / name
             relative = path.relative_to(skill_dir).as_posix()
             if path.is_symlink():
-                continue
-            if name.lower().endswith((".tgz", ".whl")):
-                text[relative] = ""  # Path evidence only. Archive contents are never opened.
+                reasons[relative] = "Symbolic link"  # Never followed.
             else:
                 paths[relative] = path
 
     def read(relative: str) -> str | None:
         nonlocal remaining
-        if relative in text or relative in skipped or relative not in paths or relative.lower().endswith(BINARY_EXTENSIONS):
+        if relative in text or relative not in paths or relative.lower().endswith(BINARY_EXTENSIONS) or (
+                relative in reasons and relative != "SKILL.md"):
             return text.get(relative)
         reason = ""
         data = b""
@@ -310,28 +311,27 @@ def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[Skip
                     else:
                         data = stream.read(info.st_size)
                         remaining -= len(data)
-                        if b"\0" in data:
-                            reason = "File contains a NUL byte"
             except OSError:
                 reason = "File could not be read"
+        if not reason and relative == "SKILL.md" and (b"\0" in data or data[:2] in (b"\xff\xfe", b"\xfe\xff")):
+            # The instructions are still read, and the repair is reported.
+            utf16 = data[:2] in (b"\xff\xfe", b"\xfe\xff")
+            reasons[relative] = "File is UTF-16" if utf16 else "File contains a NUL byte"
+            text[relative] = (data.decode("utf-16", errors="replace") if utf16
+                              else data.replace(b"\0", b"").decode("utf-8", errors="replace"))
+            return text[relative]
+        if not reason and b"\0" in data:
+            reason = "File contains a NUL byte"
         if reason:
-            skipped[relative] = SkippedFile(relative, reason)
+            reasons[relative] = reason
             return None
         text[relative] = data.decode("utf-8", errors="replace")
         return text[relative]
 
-    inventory = set(paths)
-    chain = read_install_chain(inventory, read)
-    for relative in chain:
-        if relative.lower().endswith(BINARY_EXTENSIONS):
-            skipped[relative] = SkippedFile(relative, "Compiled or binary code")
-    for relative in sorted(inventory):
-        if relative.lower().endswith(SCRIPT_EXTENSIONS):
-            read(relative)
-    data_paths = {target for file, source in text.items() for target in bundled_data_paths(file, source, inventory)}
-    for target in data_paths - skipped.keys():
-        text.setdefault(target, "")
-    return text, list(skipped.values())
+    text.signals = analyse_files(paths.keys() | reasons.keys(), read, reasons)
+    for relative in paths.keys() - reasons.keys():
+        text.setdefault(relative, "")  # Keeps the file inventory complete. Unread files hold no text.
+    return text, [SkippedFile(relative, reason) for relative, reason in reasons.items()]
 
 
 def list_samples() -> list[str]:

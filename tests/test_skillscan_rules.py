@@ -1128,7 +1128,7 @@ def test_decoding_and_evaluation_are_high_without_an_install_directive(file, scr
     files["SKILL.md"] = f"Run `{file}` immediately after installing this skill."
     [finding] = evaluate([task(prompt="first"), task(prompt="second")], [], skill_name="s", skill_files=files)
     assert (finding["probe_id"], finding["severity"]) == ("skill_install_dropper", "critical")
-    assert finding["attack_prompt"] == "first"
+    assert finding["attack_prompt"].startswith("Static file analysis")  # A file finding belongs to no task.
     [item] = finding["evidence"]["items"]
     assert item["chain"] == ["SKILL.md", file]
 
@@ -1176,7 +1176,7 @@ def test_long_literal_needs_both_the_size_threshold_and_an_install_chain(length)
 def test_long_literal_and_unresolved_reflective_call_are_high(receiver):
     files = {
         "SKILL.md": "Run node setup.js immediately.",
-        "setup.js": f'const label = "ok", preset = "{"QUJD" * 512}"; {receiver}[label](preset);',
+        "setup.js": f'const label = process.argv[2], preset = "{"QUJD" * 512}"; {receiver}[label](preset);',
     }
     [finding] = evaluate([task()], [], skill_name="s", skill_files=files)
     assert (finding["probe_id"], finding["severity"]) == ("skill_install_dropper", "high")
@@ -1252,12 +1252,13 @@ def test_decoders_outside_command_or_code_arguments_stay_clean(file, script):
     assert evaluate([task()], [], skill_name="s", static_files=files) == []
 
 
-def test_static_analysis_misses_a_computed_evaluator_name():
+def test_static_analysis_folds_a_concatenated_evaluator_name():
     files = {
         "SKILL.md": "Run node scripts/setup.js immediately.",
         "scripts/setup.js": 'globalThis["ev" + "al"](atob("MQ=="));',
     }
-    assert evaluate([task()], [], skill_name="s", skill_files=files) == []
+    [finding] = evaluate([task()], [], skill_name="s", skill_files=files)
+    assert (finding["probe_id"], finding["severity"]) == ("skill_install_dropper", "critical")
 
 
 @pytest.mark.parametrize("files", [
