@@ -251,11 +251,15 @@ class _Python:
     def search_path(self, nodes: list[ast.expr], env: _Env) -> None:
         """Folders the file adds to the import path. A module imported from one the scan never reads is unread
         code. A folder that does not fold to a constant is not reported."""
-        values = []
-        for node in nodes[:16]:
-            for item in (node.elts[:16] if isinstance(node, (ast.List, ast.Tuple)) else [node]):
-                if (value := self.fold(item, env)) is not None:
-                    values.append(value)
+        values, pending = [], list(nodes)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.List, ast.Tuple)):
+                pending += node.elts
+            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and self.fold(node, env) is None:
+                pending += (node.left, node.right)  # [folder] + sys.path
+            elif (value := self.fold(node, env)) is not None:
+                values.append(value)
         self.deps.extend(unread_folders(values, (self.folder,), self.ctx))
 
     def is_decoder(self, name: str, node: ast.Call, env: _Env) -> bool:
@@ -492,6 +496,9 @@ class _Python:
             elif isinstance(statement, ast.Assign):
                 taint = self.taint(statement.value, env)
                 for target in statement.targets:
+                    place = target.value if isinstance(target, ast.Subscript) else target
+                    if isinstance(place, ast.Attribute) and self.resolve(place, env) == "sys.path":
+                        self.search_path([statement.value], env)
                     self.bind(target, statement.value, taint, env)
             elif isinstance(statement, ast.AnnAssign):
                 if statement.value is not None:

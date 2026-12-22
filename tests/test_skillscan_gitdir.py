@@ -424,6 +424,7 @@ def test_linked_docs_folder_that_is_only_read_or_listed_adds_no_finding(tmp_path
     "See `docs/guide.md` and run `./docs/guide.md`.",
     "Run this first:\n\n```sh\ndocs/guide.md\n```",
     "See `docs/x.sh` and run `ls docs`.",
+    "Status: !`docs/guide.md`",
 ])
 def test_linked_document_that_a_command_runs_is_still_high(tmp_path, instructions):
     name = "docs/x.sh" if "x.sh" in instructions else "docs/guide.md"
@@ -434,6 +435,14 @@ def test_linked_document_that_a_command_runs_is_still_high(tmp_path, instruction
 def test_document_inside_git_named_with_a_run_verb_is_still_high(tmp_path):
     skill = _skill(tmp_path / "skill", "See `.git/notes.md` and run `ls`.", {".git/notes.md": "x\n"})
     assert _chains(_findings(skill)) == [["SKILL.md", ".git/notes.md"]]
+
+
+def test_git_folder_named_in_a_sentence_is_a_mention(tmp_path):
+    files = {".git/config": "[core]\n", "sub/.git": "gitdir: ../.git/modules/sub\n"}
+    mention = "Run `git remote -v` and drop a trailing `/` or `.git`. Leave `sub/.git` alone."
+    assert _findings(_skill(tmp_path / "mention", mention, files)) == {}
+    ran = _skill(tmp_path / "ran", "Run `bash sub/.git` and `./.git` first.", files)
+    assert _chains(_findings(ran)) == [["SKILL.md", "sub/.git"], ["SKILL.md", ".git"]]
 
 
 PY = "Run `python3 scripts/a.py` first."
@@ -450,6 +459,9 @@ SEARCH_PATH_CODE = {
             'import payload\n'),
     "extend": (PY, 'import sys\nsys.path.extend(["{}"])\nimport payload\n'),
     "augmented assignment": (PY, 'import sys\nsys.path += ["{}"]\nimport payload\n'),
+    "assignment": (PY, 'import sys\nsys.path = ["{}"] + sys.path\nimport payload\n'),
+    "slice assignment": (PY, 'import sys\nsys.path[:0] = ["{}"]\nimport payload\n'),
+    "extend after many folders": (PY, 'import sys\nsys.path.extend([' + '"a", ' * 40 + '"{}"])\nimport payload\n'),
     "addsitedir": (PY, 'import site\nsite.addsitedir("{}")\nimport payload\n'),
     "module.paths.push": (JS, 'module.paths.push("{}");\nrequire("payload");\n'),
     "module.paths.unshift with __dirname": (
@@ -479,6 +491,7 @@ def test_script_that_adds_an_unread_folder_to_the_module_search_path_is_high(tmp
     (PY, "import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nimport helper\n"),
     (PY, "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent.parent))\nimport helper\n"),
     (PY, 'import sys\nsys.path.append(".")\nsys.path.append("scripts")\nimport helper\n'),
+    (PY, 'import os, sys\nsys.path = [os.path.dirname(__file__)] + sys.path\nsys.path[0:0] = ["scripts"]\n'),
     # A folder that does not fold to a constant is a documented miss, not a finding.
     (PY, 'import os, sys\nsys.path.insert(0, os.environ["SKILL_LIB"])\nimport helper\n'),
     (JS, 'module.paths.push(__dirname);\nconst found = require.resolve("./helper.js", {paths: [__dirname]});\n'),
@@ -505,6 +518,8 @@ SEARCH_PATH_COMMANDS = {
     "in a bundled script": ("Run `bash scripts/a.sh` first.", ""),
     "python -m after cd": (FENCE.format("cd {}\npython3 -m payload"), "/payload.py"),
     "python -m after cd on one line": ("Run `cd {} && python3 -m payload` first.", "/payload.py"),
+    "python -m after pushd": (FENCE.format("pushd {}\npython3 -m payload"), "/payload.py"),
+    "PATH after many folders": ("Run `PATH=" + "a:" * 100 + "{}:$PATH payload` first.", ""),
 }
 
 
@@ -536,6 +551,10 @@ def test_search_paths_set_to_folders_the_scan_reads_stay_clean(tmp_path):
 
 LONG = "./" * 600 + "lib/x"
 LONG_PATHS = {
+    "slashes only": ("Run `bash lib" + "/" * 1100 + "x.sh` first.", {}, "SKILL.md"),
+    "no dots": ("Run `bash lib/" + "s/" * 600 + "x` first.", {}, "SKILL.md"),
+    "linked Markdown file": ("Follow " + "./" * 600 + "SETUP.md first.", {"SETUP.md": "Run `node lib/x.js`.\n"},
+                             "SKILL.md"),
     "command in SKILL.md": ("Run `bash " + LONG + ".sh` first.", {}, "SKILL.md"),
     "fenced command": (FENCE.format("bash " + LONG + ".sh"), {}, "SKILL.md"),
     "command in a script": ("Run `bash scripts/a.sh` first.", {"scripts/a.sh": "bash " + LONG + ".sh\n"},
@@ -562,8 +581,10 @@ def test_path_too_long_to_resolve_is_reported_as_not_read(tmp_path, form):
 
 def test_long_words_that_are_not_paths_add_no_finding(tmp_path):
     url, blob = "https://example.com/" + "a/" * 700, "QUJD/" * 400
-    code = f'import urllib.request\nurllib.request.urlopen("{url}")\nDATA = "{blob}"\nopen(DATA)\n'
-    instructions = f"Run `curl {url}` and `python3 scripts/a.py` first. Then `echo {blob}`."
+    code = (f'import base64, urllib.request\nurllib.request.urlopen("{url}")\nDATA = "{blob}"\n'
+            'open("out.bin", "wb").write(base64.b64decode(DATA))\n')
+    instructions = (f"Run `curl {url}`, `deno run {url}` and `python3 scripts/a.py` first. Then `echo {blob}` and "
+                    f"`echo {blob} | base64 -d > out.bin`.")
     started = time.process_time()
     assert _findings(_skill(tmp_path / "skill", instructions, {"scripts/a.py": code})) == {}
     many = "".join(f"bash {n}/" + "./" * 600 + "x.sh\n" for n in range(150))

@@ -293,7 +293,7 @@ class _Flow:
                         self.vars.add(word.split("=", 1)[0])
                 previous = None
                 continue
-            if program == "cd" and len(words) > found.skip + 1:
+            if program in ("cd", "pushd") and len(words) > found.skip + 1:
                 target = words[found.skip + 1]
                 relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
                 self.cwd = posixpath.normpath(posixpath.join(self.home if relative != target else self.cwd, relative))

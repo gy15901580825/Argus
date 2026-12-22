@@ -11,8 +11,8 @@ from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
-                                         SCRIPT_EXTENSIONS, AnalysisTimeout, Clock, Context, EntryPoint, FileResult, extension_language,
-                                         interpreter_language, script_language)
+                                         SCRIPT_EXTENSIONS, AnalysisTimeout, Clock, Context, EntryPoint,
+                                         FileResult, extension_language, interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
 from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_shell
@@ -107,7 +107,7 @@ class _Command:
     text: str
     sentence: str
     bare: bool
-    span: bool = False  # A code span inside a sentence.
+    span: bool = False  # A code span inside a sentence, not a `!` injection.
 
 
 def _trim(word: str) -> str:
@@ -186,7 +186,8 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             for span in own:
                 cut = sentence.index("\1", cut) + 1
                 if span.strip():
-                    yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!", True)
+                    injected = sentence[cut - 2:cut - 1] == "!"
+                    yield _Command(line, span, full, verb or injected, not injected)
             # A leading dot belongs to the path (./scripts/x, .agents/skills/...), so only the end loses dots.
             words = [_trim(word) for word in sentence.replace("\1", " ").split()]
             for index, word in enumerate(words):
@@ -363,6 +364,7 @@ class _Analysis:
         # The command reader cuts or drops a line this long, so part of the file is not analysed.
         long = any(end - start >= _MAX_COMMAND for start, end in _line_spans(text))
         self.ctx.long_path = False
+        linked = _linked_markdown(text, folder, self.ctx) if parent is None else []
         try:
             for number, command in enumerate(_markdown_commands(text, self.ctx.clock)):
                 if number >= _MAX_COMMANDS:
@@ -377,11 +379,13 @@ class _Analysis:
                 result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
                 self.unread_sources(result)
                 if command.span and not re.search(r"\s", name := command.text.strip()) \
-                        and name.lower().endswith(DOCUMENT_EXTENSIONS) and not name.startswith(("./", "../")):
-                    # "See `docs/guide.md` and run ..." names a document to read. Its folder being a link
-                    # does not make it a command.
-                    result.deps = [entry for entry in result.deps
-                                   if self.ctx.unlisted(entry.file) != LINKED_FOLDER]
+                        and not name.startswith(("./", "../")):
+                    # A sentence that names a document behind a link ("See `docs/guide.md` and run ...") or
+                    # the `.git` entry itself mentions it. That is not a command.
+                    document = name.lower().endswith(DOCUMENT_EXTENSIONS)
+                    result.deps = [entry for entry in result.deps if not (
+                        document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
+                        or posixpath.basename(entry.file).lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
                 flags = tuple(flag for flag, found in (
@@ -413,7 +417,7 @@ class _Analysis:
             self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
         except (RecursionError, MemoryError):
             self.signals.append(Signal(file, None, "unread_instructions", "File is nested too deeply to analyse"))
-        return _linked_markdown(text, folder, self.ctx) if parent is None else []
+        return linked
 
     # ---- the chain ---------------------------------------------------------------------------------------
     def chain(self, key: tuple) -> tuple[str, ...]:

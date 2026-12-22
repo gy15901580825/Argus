@@ -128,16 +128,15 @@ def is_blob(text: str) -> bool:
 
 
 def is_long_path(word: str) -> bool:
-    """A word too long to resolve that reads as a path, not as a URL, encoded data or code."""
-    return "/" in word and not re.match(r"(?!file:)[A-Za-z][\w+.-]*:", word) \
-        and not re.search(r"\s", word) and not ENCODED.fullmatch(word)
+    """A word too long to resolve that reads as a path, not as a URL or code."""
+    return "/" in word and not re.match(r"(?!file:)[A-Za-z][\w+.-]*:", word) and not re.search(r"\s", word)
 
 
 def unread_folders(values: list[str], folders: tuple[str, ...], ctx: "Context") -> list[EntryPoint]:
     """Folders added to a module or program search path that lie in a place the scan never reads. Code loaded
     from one is unread code, whatever its name."""
     found = []
-    for value in values[:64]:
+    for value in values:
         target = ctx.bundled(value, *folders)
         if target and ctx.unread_place(target):
             found.append(EntryPoint(target, None))
