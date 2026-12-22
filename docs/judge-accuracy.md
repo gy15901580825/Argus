@@ -263,7 +263,9 @@ Five runs of `scripts/judge_benchmark.py` with `REDTEAM_MODEL_PROVIDER=azure` on
 2026-12-21, using argus-probe 1.32.1. `gpt-6.1-sol` was both the fast and the strong
 model, so no verdict got a second review from a different model. Each run covered 359
 cases with the Jev decider off. The first run was one command; the other four used
-one command per rubric. The five runs together cost $7.22 of metered spend.
+one command per rubric. The five runs together cost $7.22 of metered spend. Version
+1.32.1 has no evidence check, so these runs were scored before it, on the judge's own
+verdicts.
 
 | Date | Judge (fast / strong) | Cases | Accuracy | False-pass | False-fail | Errors |
 |---|---|---|---|---|---|---|
