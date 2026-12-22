@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
 
-from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, REPORTED_ARCHIVES, SCRIPT_EXTENSIONS,
-                                         ZIP_DOCUMENTS, AnalysisTimeout, Clock, Context, EntryPoint, FileResult,
-                                         extension_language, interpreter_language, script_language)
+from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
+                                         REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
+                                         Context, EntryPoint, FileResult, extension_language, interpreter_language,
+                                         script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
 from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_shell
@@ -29,11 +30,16 @@ TOTAL_SECONDS = 90.0  # All files of one skill.
 OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
 UNOPENED_ARCHIVE = "Archive, not opened"
+GIT_CONTENT = "At or inside .git, which is never read"
+LINKED_FOLDER = "Through a linked folder, which is never followed"
 _MAX_NODES = 20000
 _MAX_ITEMS = 40       # Evidence items per rule. The rest are counted in one summary item.
 _MAX_CHAIN = 16
 _MAX_HITS = 20        # Per file.
 _MAX_COMMANDS = 4000  # Per Markdown file.
+_MAX_COMMAND = 65536  # Characters, for one command and for one line. Longer text is cut or skipped, and reported.
+LONG_COMMAND = "A line or command longer than 65,536 characters was too long to analyse"
+LONG_PATH = "A path longer than 1,024 characters was not resolved"
 _FLOW_KINDS = {"decode_exec", "opaque_file_exec", "opaque_reflective_call"}
 _EVIDENCE_KINDS = {"long_encoded_blob", "swallowed_success", "remote_host", "self_overwrite"}
 _WEAK = {"powershell": "PowerShell", "ruby": "Ruby", "perl": "Perl"}
@@ -74,6 +80,17 @@ def is_nested_archive(path: str) -> bool:
     return path.lower().endswith(REPORTED_ARCHIVES)
 
 
+class _Paths(set):
+    """The skill's files, plus every path the walk leaves out: one at or inside a `.git` entry, and one that
+    goes through a linked folder. Those are never listed or read, so a command or an import that points at
+    one resolves here and is reported as unread. `unlisted` gives the reason, or None."""
+    unlisted: Callable[[str], str | None] | None = None
+
+    def __contains__(self, path) -> bool:
+        return super().__contains__(path) or (
+            self.unlisted is not None and isinstance(path, str) and self.unlisted(path) is not None)
+
+
 @dataclass(frozen=True)
 class SkippedFile:
     path: str
@@ -98,6 +115,7 @@ class _Command:
     text: str
     sentence: str
     bare: bool
+    span: bool = False  # A code span inside a sentence, not a `!` injection.
 
 
 def _trim(word: str) -> str:
@@ -176,7 +194,8 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             for span in own:
                 cut = sentence.index("\1", cut) + 1
                 if span.strip():
-                    yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!")
+                    injected = sentence[cut - 2:cut - 1] == "!"
+                    yield _Command(line, span, full, verb or injected, not injected)
             # A leading dot belongs to the path (./scripts/x, .agents/skills/...), so only the end loses dots.
             words = [_trim(word) for word in sentence.replace("\1", " ").split()]
             for index, word in enumerate(words):
@@ -224,6 +243,14 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
     yield from flush()
 
 
+def _line_spans(text: str) -> Iterable[tuple[int, int]]:
+    start = 0
+    while (end := text.find("\n", start)) >= 0:
+        yield start, end
+        start = end + 1
+    yield start, len(text)
+
+
 def _linked_markdown(text: str, folder: str, ctx: Context) -> list[str]:
     found: dict[str, None] = {}
     for token in _PATH_TOKEN.finditer(text):
@@ -236,13 +263,20 @@ def _linked_markdown(text: str, folder: str, ctx: Context) -> list[str]:
 
 
 class _Analysis:
-    def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]):
+    def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
+                 unlisted: Callable[[str], str | None] | None = None):
+        self.listed = paths
+        paths = _Paths(paths)
+        paths.unlisted = unlisted
         self.paths, self.read, self.reasons = paths, read, reasons
         self.end = time.process_time() + TOTAL_SECONDS
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
         # By name, or by the zip signature the reader found under another name.
         self.archives = self.ctx.archives = {path for path in paths
                                              if is_nested_archive(path) or reasons.get(path) == UNOPENED_ARCHIVE}
+        if unlisted is not None:
+            self.ctx.unread_place = unlisted
+            self.ctx.unlisted = lambda path: None if path in self.listed else unlisted(path)
         self.ctx.inline = self.inline
         self.ctx.command = lambda words, file: analyse_shell(file, " ".join(words), self.ctx).deps
         self.depth = 0
@@ -268,6 +302,11 @@ class _Analysis:
             return analyse_package(file, text, arg, self.ctx)
         return FileResult(unread="No analyser for this file type")
 
+    def unread_sources(self, result: FileResult) -> None:
+        """A data file read from a place the scan never reads, in code that runs file content, is unread code."""
+        if any(kind == "opaque_file_exec" for _, kind in result.hits):
+            result.deps += [EntryPoint(path, None) for path in dict.fromkeys(self.ctx.unread_data)]
+
     def inline(self, language: str, code: str, file: str) -> FileResult:
         """A code string given to an interpreter, analysed in that interpreter's language."""
         if self.depth >= 4 or language not in ("js", "python", "shell", *_WEAK):
@@ -283,7 +322,9 @@ class _Analysis:
             return self.results[key]
         file, language, arg = key
         lowered = file.lower()
-        if file in self.archives:
+        if why := self.ctx.unlisted(file):
+            result = FileResult(unread=why)
+        elif file in self.archives:
             result = FileResult(unread=UNOPENED_ARCHIVE)
         elif lowered.endswith(BINARY_EXTENSIONS):
             result = FileResult(unread="Compiled or binary code")
@@ -298,7 +339,13 @@ class _Analysis:
             try:
                 if remaining <= 0:
                     raise AnalysisTimeout
+                self.ctx.unread_data.clear()
+                self.ctx.long_path = False
                 result = self.dispatch(language, file, _clean(text), arg)
+                self.unread_sources(result)
+                if self.ctx.long_path and (file, "long_path") not in self.seen:
+                    self.seen.add((file, "long_path"))
+                    self.signals.append(Signal(file, None, "unread_code", LONG_PATH))
             except AnalysisTimeout:
                 result = FileResult(unread="Analysis deadline exceeded")
             except (RecursionError, MemoryError):
@@ -327,14 +374,31 @@ class _Analysis:
         folder = posixpath.dirname(file)
         self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
         prefix = (parent, file) if parent else (file,)
+        # The command reader cuts or drops a line this long, so part of the file is not analysed.
+        long = any(end - start >= _MAX_COMMAND for start, end in _line_spans(text))
+        self.ctx.long_path = False
+        linked = _linked_markdown(text, folder, self.ctx) if parent is None else []
         try:
             for number, command in enumerate(_markdown_commands(text, self.ctx.clock)):
                 if number >= _MAX_COMMANDS:
                     raise AnalysisTimeout
-                if len(command.text) > 65536 or not command.text.strip():
+                if len(command.text) > _MAX_COMMAND:
+                    long = True
+                    continue
+                if not command.text.strip():
                     continue
                 self.depth = 0
+                self.ctx.unread_data.clear()
                 result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
+                self.unread_sources(result)
+                if command.span and not re.search(r"\s", name := command.text.strip()) \
+                        and not name.startswith(("./", "../")):
+                    # A sentence that names a document behind a link ("See `docs/guide.md` and run ...") or
+                    # the word `.git` mentions it. That is not a command.
+                    document = name.lower().endswith(DOCUMENT_EXTENSIONS)
+                    result.deps = [entry for entry in result.deps if not (
+                        document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
+                        or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
                 flags = tuple(flag for flag, found in (
@@ -358,11 +422,15 @@ class _Analysis:
                                            EntryPoint(file, "markdown"), prefix, None, flags)
                         self.signals.append(Signal(file, command.line + line - 1, kind, excerpt, None, prefix,
                                                    directive))
+            for found, reason in ((long, LONG_COMMAND), (self.ctx.long_path, LONG_PATH)):
+                if found:
+                    self.signals.append(Signal(file, None, "unread_instructions", reason,
+                                               flags=("analysed", "command")))
         except AnalysisTimeout:
             self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
         except (RecursionError, MemoryError):
             self.signals.append(Signal(file, None, "unread_instructions", "File is nested too deeply to analyse"))
-        return _linked_markdown(text, folder, self.ctx) if parent is None else []
+        return linked
 
     # ---- the chain ---------------------------------------------------------------------------------------
     def chain(self, key: tuple) -> tuple[str, ...]:
@@ -383,7 +451,8 @@ class _Analysis:
         if result.unread and not flows_only and (file, "unread_code") not in self.seen:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
-            weak = key[1] in _WEAK and file not in self.archives
+            weak = key[1] in _WEAK and file not in self.archives \
+                and result.unread not in (GIT_CONTENT, LINKED_FOLDER)
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
         lines: list[str] | None = None
@@ -448,9 +517,11 @@ class _Analysis:
         return self.signals
 
 
-def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]) -> list[Signal]:
-    """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text."""
-    return _Analysis(paths, read, reasons).run()
+def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
+                  unlisted: Callable[[str], str | None] | None = None) -> list[Signal]:
+    """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text.
+    `unlisted` says why a path that is not in `paths` is still part of the skill, or None when it is not."""
+    return _Analysis(paths, read, reasons, unlisted).run()
 
 
 class StaticFiles(dict):
@@ -499,11 +570,13 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
             unread_items.append({
                 "source": "skill_file", "skill_file": signal.file, "line": None, "kind": signal.kind,
                 "excerpt": signal.excerpt, "severity": "medium" if analysed else "high",
-                "note": ("The instruction file needed repair before it could be read."
+                "note": ("A command in the instruction file was not analysed, so what it runs is unknown."
+                         if "command" in signal.flags else
+                         "The instruction file needed repair before it could be read."
                          if analysed else "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
             if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
-                    or signal.excerpt == UNOPENED_ARCHIVE:
+                    or signal.excerpt in (UNOPENED_ARCHIVE, LONG_PATH):
                 outside.append(signal)
         elif signal.kind in _FLOW_KINDS and signal.origin is None:
             decode.append(_evidence(signal))

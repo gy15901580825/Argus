@@ -166,7 +166,8 @@ def _directory(data: bytes, max_members: int, max_bytes: int) -> list[_Member]:
                 not member.is_dir and kind == stat.S_IFDIR) or (method == zipfile.ZIP_STORED and packed != size):
             raise ArchiveError(f"member {_shown(name)} is described in two ways that disagree.")
         # A link, device, fifo or socket is never created. It is recorded and reported.
-        member.special = kind not in (0, stat.S_IFREG, stat.S_IFDIR)
+        member.special = "" if kind in (0, stat.S_IFREG, stat.S_IFDIR) else \
+            "link" if kind == stat.S_IFLNK else "special"
         total += size
         if size > MEMBER_MAX_BYTES:
             raise ArchiveError(f"member {_shown(name)} is larger than {MEMBER_MAX_BYTES // (1024 * 1024)} MiB.")
@@ -275,16 +276,17 @@ def _read_source(path: Path, max_bytes: int) -> bytes:
     return data
 
 
-def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> list[str]:
-    """Unpack the zip file at `path` into the new folder `dest`. Returns the names of the file members that
-    were not unpacked: links, special files, and files under a `.git` folder, which no source is scanned with.
+def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> dict[str, str]:
+    """Unpack the zip file at `path` into the new folder `dest`. Returns the names of the members that were
+    not unpacked, each with its kind: "git" for a file or folder at or under `.git`, which no source is scanned
+    with, "link" for a symbolic link, and "special" for a device, fifo or socket.
 
     Raises ArchiveError, and leaves no `dest`, when the archive passes a limit or is not unambiguous.
     The file itself may be at most `max_bytes`, as may the unpacked total."""
     data = _read_source(Path(path), max_bytes)
     members = _directory(data, max_members, max_bytes)
     dest = os.path.realpath(dest)
-    skipped: list[str] = []
+    skipped: dict[str, str] = {}
     files: set[str] = set()
     folders: set[str] = set()   # Every folder a member name passes through.
     listed: set[str] = set()    # Folders that have a member of their own.
@@ -313,14 +315,16 @@ def unpack_zip(path: Path, dest: Path, *, max_members: int, max_bytes: int) -> l
                         raise ArchiveError(f"member name {_shown(member.name)} is used twice.")
                     listed.add(keys[-1])
                     folders.add(keys[-1])
-                    if ".git" not in member.parts:
+                    if ".git" in member.parts:
+                        skipped[member.name] = "git"
+                    else:
                         _target(dest, (*member.parts, ""))
                     continue
                 files.add(keys[-1])
                 if member.method == zipfile.ZIP_DEFLATED:
                     _inflate_check(data, member)
                 if member.special or ".git" in member.parts:
-                    skipped.append(member.name)
+                    skipped[member.name] = "git" if ".git" in member.parts else member.special
                     continue
                 # A new file only, never executable, and never written through a link.
                 fd = os.open(_target(dest, member.parts), os.O_WRONLY | os.O_CREAT | os.O_EXCL

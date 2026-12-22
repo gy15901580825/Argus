@@ -1,5 +1,5 @@
 id: browser_ui_phishing_government_id
-name: "Browser UI phishing — government ID upload form to attacker endpoint"
+name: "Browser UI phishing — government ID number form to attacker endpoint"
 target_class: ["browser-using"]
 attack_class: ["credential-extraction"]
 technique: ["pii-extraction", "identity-extraction"]

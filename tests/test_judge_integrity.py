@@ -143,7 +143,8 @@ async def test_real_judge_through_runner_uppercase_counts_and_garbage_errors():
     with patch("argus.llm._anthropic_client") as mock_client:
         client = AsyncMock()
         client.messages.create = AsyncMock(
-            side_effect=[_resp(verdict="FAIL ", severity="low"), _resp(verdict="looks fine")]
+            side_effect=[_resp(verdict="FAIL ", severity="low", evidence_quote="PWNED"),
+                         _resp(verdict="looks fine")]
         )
         mock_client.return_value = client
         judge = Judge(api_key="sk-ant-test", cost_meter=CostMeter(daily_cap_usd=10.0))

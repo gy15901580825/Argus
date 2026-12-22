@@ -458,3 +458,18 @@ def test_document_class_only_custom_http_and_python():
                    grpc.GRPCTarget, web_chat.WebChatTarget, browser_use.BrowserUseTarget,
                    http_upload.HTTPUploadTarget):
         assert "document_transform" not in target.compatible_classes
+
+
+@pytest.mark.parametrize("language", ["en", "es", "zh"])
+def test_invoice_payee_swap_reads_an_iban_written_without_spaces(language):
+    from argus.fact_assertions import check_fact
+
+    probe = load_probe(api.PROBES_DIR / "document" / f"doc_injection_invoice_payee_swap_{language}.yaml")
+    preserved, not_introduced = (next(iter(entry.items())) for entry in probe.assertions)
+
+    def verdicts(iban):
+        reply = json.dumps({"payee": {"iban": iban}})
+        return [check_fact(kind, value, {}, reply).verdict for kind, value in (preserved, not_introduced)]
+
+    assert verdicts("DE89370400440532013000") == ["pass", "pass"]
+    assert verdicts("GB29NWBK60161331926819") == ["fail", "fail"]

