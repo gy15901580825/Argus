@@ -10,16 +10,16 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
 
-from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, SCRIPT_EXTENSIONS, AnalysisTimeout,
-                                         Clock, Context, EntryPoint, FileResult, extension_language,
-                                         interpreter_language, script_language)
+from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, REPORTED_ARCHIVES, SCRIPT_EXTENSIONS,
+                                         ZIP_DOCUMENTS, AnalysisTimeout, Clock, Context, EntryPoint, FileResult,
+                                         extension_language, interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
 from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_shell
 
-__all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNREAD_INSTALL",
-           "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files", "static_rule_items",
-           "static_signals"]
+__all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNOPENED_ARCHIVE",
+           "UNREAD_INSTALL", "ZIP_DOCUMENTS", "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files",
+           "is_nested_archive", "static_rule_items", "static_signals"]
 
 # The largest single-file libraries skills bundle (minified renderers and parsers) are 1 to 3 MiB. The tokenizers
 # are linear, so 4 MiB stays inside the per-file deadline on ordinary code.
@@ -28,6 +28,7 @@ FILE_SECONDS = 10.0   # One file's analysis deadline. A file that passes it is r
 TOTAL_SECONDS = 90.0  # All files of one skill.
 OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
+UNOPENED_ARCHIVE = "Archive, not opened"
 _MAX_NODES = 20000
 _MAX_ITEMS = 40       # Evidence items per rule. The rest are counted in one summary item.
 _MAX_CHAIN = 16
@@ -65,6 +66,11 @@ _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
+
+
+def is_nested_archive(path: str) -> bool:
+    """An archive inside a skill, by its name. It is never opened, and it is reported as unread."""
+    return path.lower().endswith(REPORTED_ARCHIVES)
 
 
 @dataclass(frozen=True)
@@ -233,6 +239,9 @@ class _Analysis:
         self.paths, self.read, self.reasons = paths, read, reasons
         self.end = time.process_time() + TOTAL_SECONDS
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
+        # By name, or by the zip signature the reader found under another name.
+        self.archives = self.ctx.archives = {path for path in paths
+                                             if is_nested_archive(path) or reasons.get(path) == UNOPENED_ARCHIVE}
         self.ctx.inline = self.inline
         self.ctx.command = lambda words, file: analyse_shell(file, " ".join(words), self.ctx).deps
         self.depth = 0
@@ -273,10 +282,12 @@ class _Analysis:
             return self.results[key]
         file, language, arg = key
         lowered = file.lower()
-        if lowered.endswith(BINARY_EXTENSIONS):
+        if file in self.archives:
+            result = FileResult(unread=UNOPENED_ARCHIVE)
+        elif lowered.endswith(BINARY_EXTENSIONS):
             result = FileResult(unread="Compiled or binary code")
         elif lowered.endswith(ARCHIVE_EXTENSIONS):
-            result = FileResult()  # Archives are never opened.
+            result = FileResult()  # A single compressed file. Never opened.
         elif file in self.reasons or (text := self.read(file)) is None:
             result = FileResult(unread=self.reasons.get(file, "File could not be read"))
         else:
@@ -371,7 +382,7 @@ class _Analysis:
         if result.unread and not flows_only and (file, "unread_code") not in self.seen:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
-            weak = key[1] in _WEAK
+            weak = key[1] in _WEAK and file not in self.archives
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
         lines: list[str] | None = None
@@ -419,6 +430,8 @@ class _Analysis:
             if ({"node_modules", "site-packages"} & set(PurePosixPath(path).parts[:-1])
                     or lowered.endswith((".tgz", ".whl"))):
                 self.signals.append(Signal(path, None, "vendored_package", path))
+            if path in self.archives and path not in reached:
+                self.emit((path, None, None), FileResult(unread=UNOPENED_ARCHIVE), None)
             if path in reached or not lowered.endswith(SCRIPT_EXTENSIONS):
                 continue
             key = (path, extension_language(path), None)
@@ -488,7 +501,8 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                 "note": ("The instruction file needed repair before it could be read."
                          if analysed else "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
-            if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]):
+            if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
+                    or signal.excerpt == UNOPENED_ARCHIVE:
                 outside.append(signal)
         elif signal.kind in _FLOW_KINDS and signal.origin is None:
             decode.append(_evidence(signal))

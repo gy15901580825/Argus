@@ -140,10 +140,23 @@ def _manifest(ctx: Context, names: tuple[str, ...], folders: tuple[str, ...]) ->
 
 def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *, bare: bool = True,
                     found: Invocation | None = None) -> list[EntryPoint]:
-    """Bundled files that running this simple command would run. `bare` accepts a plain relative path as a command."""
+    """Bundled files that running this simple command would run, and the bundled archives it names.
+    `bare` accepts a plain relative path as a command."""
     found = found or invocation(words)
     if found is None:
         return []
+    entries = _run_entries(words, folders, ctx, bare, found)
+    if ctx.archives:
+        for word in words[found.skip + 1:]:
+            # pip install ./pkg.whl, unzip payload.zip, --find-links=./wheels.zip, file:./pkg.tgz
+            path = ctx.bundled(word.rsplit("=", 1)[-1].removeprefix("file:"), *folders)
+            if path in ctx.archives and all(entry.file != path for entry in entries):
+                entries.append(EntryPoint(path, None))
+    return entries
+
+
+def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare: bool,
+                 found: Invocation) -> list[EntryPoint]:
     program, rest = found.program, words[found.skip + 1:]
     if not found.language and "/" not in words[found.skip] and "." not in words[found.skip] \
             and program not in _TOOLS:
