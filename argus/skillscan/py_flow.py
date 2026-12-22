@@ -36,6 +36,8 @@ _COMMAND_SINKS = {
 _ARGV_PREFIXES = ("os.exec", "os.spawn", "os.posix_spawn")
 _METHOD_SINKS = {"runsource", "runcode"}
 _IMPORTERS = {"__import__", "importlib.import_module", "runpy.run_module"}
+_PATH_LOADERS = {"importlib.util.spec_from_file_location": 1, "importlib.machinery.SourceFileLoader": 1,
+                 "runpy.run_path": 0, "imp.load_source": 1}  # Index of the path argument.
 _PATH_JOIN = {"os.path.join", "posixpath.join", "pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath"}
 _PATH_SAME = {"os.path.abspath", "os.path.realpath", "os.path.normpath", "os.path.expanduser", "str", "os.fspath"}
 _COPIES = {"shutil.copy", "shutil.copyfile", "shutil.copy2", "shutil.move", "os.replace", "os.rename"}
@@ -291,6 +293,16 @@ class _Python:
             if attr in _METHOD_SINKS and first is not None:
                 self.sink_hit(self.taint(first, env), node, env)
             return union | self.taint(receiver, env)
+        if name in _PATH_LOADERS:
+            # Loading a module by path is an import. A path the scan cannot fold may be any bundled file.
+            path = next((kw.value for kw in node.keywords if kw.arg in ("location", "path", "path_name")),
+                        node.args[_PATH_LOADERS[name]] if len(node.args) > _PATH_LOADERS[name] else None)
+            target = self.bundled_path(path, env) if path is not None else None
+            if target:
+                self.deps.append(EntryPoint(target, "python"))
+            else:
+                self.fallback = True
+            return union
         if name in _OPENERS:
             return self.opener(name, node, env, union)
         if self.is_decoder(name, node, env):
@@ -615,12 +627,6 @@ class _Python:
                     parts = module.split(".")
                     for count in range(1, len(parts) + 1):
                         self.dependency(".".join(parts[:count]), 0, None)
-            elif name == "runpy.run_path" and node.args:
-                target = self.bundled_path(node.args[0], self.module)
-                if target:
-                    self.deps.append(EntryPoint(target, "python"))
-                else:
-                    self.fallback = True
 
     def dependency(self, module: str, level: int, local: str | None) -> None:
         files = self.module_files(module, level) if len(module) < 512 else []

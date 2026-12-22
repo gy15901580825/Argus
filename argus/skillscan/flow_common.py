@@ -44,11 +44,12 @@ class AnalysisTimeout(Exception):
 
 
 class Clock:
+    """A CPU-time deadline, so a busy machine does not turn a readable file into an unread one."""
     def __init__(self, seconds: float):
-        self.end = time.monotonic() + seconds
+        self.end = time.process_time() + seconds
 
     def check(self) -> None:
-        if time.monotonic() > self.end:
+        if time.process_time() > self.end:
             raise AnalysisTimeout
 
 

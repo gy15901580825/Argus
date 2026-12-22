@@ -19,15 +19,3 @@ B64_EXEC = re.compile(
     _decoded_shell(_BASE64, r"(?:" + STDIN_EXEC + r"|eval\b)")
     + r"|exec\s*\(\s*(?:__import__\(\s*['\"]base64['\"]\s*\)|base64)\.b64decode",
 )
-
-_SHELL_DECODER = (
-    r"(?:" + _BASE64
-    + r"|\bxxd(?:[ \t]+-[\w-]+)*[ \t]+-(?:[ps]*r[ps]*|revert)\b"
-    + r"|\bopenssl\s+enc(?:[ \t]+-[\w-]+)*[ \t]+-d\b)"
-)
-_STDIN_SHELL = r"(?:ba|z|da|k|fi)?sh\b(?:[ \t]+-[euxv]+)*(?:[ \t]+-[euxv]*s[euxv]*\b|[ \t]*" + _STDIN_END + r")"
-SHELL_DECODE_EXEC = re.compile(
-    r"(?:^|[|;&(])[ \t]*(?P<command>"
-    + _decoded_shell(_SHELL_DECODER, _COMMAND_PREFIX + r"(?:" + _STDIN_SHELL + "|" + _STDIN_LANGUAGE + ")")
-    + ")", re.M,
-)

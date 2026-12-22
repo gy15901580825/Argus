@@ -58,6 +58,7 @@ _RUN_VERB = re.compile(r"\b(?:run|execute|invoke|launch|start|call|source)\b", r
 _FENCE = re.compile(r"\s*+(?:`{3,}|~{3,})")
 _HEADING = re.compile(r"\s{0,3}#{1,6}\s")
 _HOOK = re.compile(r"\s*+(?:-\s*+)?[\"']?(?:command|install|post_?install|setup|run)[\"']?\s*+:\s*+(.*+)")
+_KEY = re.compile(r"\s*+(?:-\s*+)?[\"']?[\w .-]{1,64}[\"']?\s*+:(?:\s++(.*+)|$)")
 _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
 _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
@@ -97,7 +98,8 @@ def _clean(text: str) -> str:
 
 def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
     """Commands an agent reading this Markdown would run: fenced blocks, code spans, `!` injections, front-matter
-    hook commands and interpreter commands written in plain prose. One pass over the lines."""
+    hook commands and interpreter commands written in plain prose. Every front-matter value is read as body text
+    too, whatever its key. One pass over the lines."""
     lines = text.split("\n")
     count = len(lines)
     i = 0
@@ -116,7 +118,9 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
                     value = "\n".join(block)
                 yield _Command(start + 1, value.strip().strip("\"'"), "", True)
             i += 1
-        i += 1
+        front, i = i, 0
+    else:
+        front = -1
     heading = lead = ""
     paragraph: list[str] = []
     start = 0
@@ -157,7 +161,17 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
         line = lines[i]
         if not i & 255:
             clock.check()
-        if _FENCE.match(line):
+        if i <= front:
+            key = _KEY.match(line) if len(line) < 65536 else None
+            if key or i in (0, front):
+                yield from flush()
+                line = (key[1] or "").strip().strip("\"'") if key and i not in (0, front) else ""
+                line = "" if line in ("|", ">", "|-", ">-", "|+", ">+") else line
+            if line.strip():
+                if not paragraph:
+                    start = i
+                paragraph.append(line[:65536])
+        elif _FENCE.match(line):
             yield from flush()
             marker = line.lstrip()[:3]
             block, first = [], i + 1
@@ -193,7 +207,7 @@ def _linked_markdown(text: str, folder: str, ctx: Context) -> list[str]:
 class _Analysis:
     def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]):
         self.paths, self.read, self.reasons = paths, read, reasons
-        self.end = time.monotonic() + TOTAL_SECONDS
+        self.end = time.process_time() + TOTAL_SECONDS
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
         self.ctx.inline = self.inline
         self.ctx.command = lambda words, file: analyse_shell(file, " ".join(words), self.ctx).deps
@@ -242,7 +256,7 @@ class _Analysis:
         elif file in self.reasons or (text := self.read(file)) is None:
             result = FileResult(unread=self.reasons.get(file, "File could not be read"))
         else:
-            remaining = self.end - time.monotonic()
+            remaining = self.end - time.process_time()
             self.ctx.clock = Clock(min(FILE_SECONDS, remaining))
             self.depth = 0
             try:
@@ -275,7 +289,7 @@ class _Analysis:
             return []
         text = _clean(raw).translate(_INVISIBLE)
         folder = posixpath.dirname(file)
-        self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.monotonic()))
+        self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
         prefix = (parent, file) if parent else (file,)
         try:
             for number, command in enumerate(_markdown_commands(text, self.ctx.clock)):
