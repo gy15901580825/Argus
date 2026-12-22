@@ -126,6 +126,7 @@ def test_static_run_does_not_report_a_cost(tmp_path, no_sandbox):
 def test_static_run_json_renders_through_report(tmp_path, no_sandbox, fmt):
     run_file = tmp_path / "run.json"
     run_file.write_text(run_json.render_json(_static("install-dropper"), include_notes=True), encoding="utf-8")
+    assert json.loads(run_file.read_text(encoding="utf-8"))["mode"] == "static"
     out = tmp_path / f"out.{fmt}"
     result = CliRunner().invoke(main, ["report", "--from", str(run_file), "--format", fmt, "--out", str(out)])
     assert result.exit_code == 0, result.output
@@ -179,3 +180,9 @@ def test_missing_key_in_scan_skill_points_to_static(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     with pytest.raises(ValueError, match="--static"):
         scan_skill("./nowhere", subpath=None, echo=lambda text: None)
+
+
+def test_run_json_carries_mode_only_when_the_run_has_one():
+    base = {"id": "r", "status": "completed", "target_spec": {"kind": "skill"}, "findings": []}
+    assert json.loads(run_json.render_json({**base, "mode": "dynamic"}))["mode"] == "dynamic"
+    assert "mode" not in json.loads(run_json.render_json(base))

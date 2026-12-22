@@ -869,7 +869,7 @@ pip install argus-probe
 argus-probe scan-skill ./skills/pdf-tools --static --fail-on high --format sarif --out skill.sarif
 ```
 
-The command exits 3 when a finding is at or above `--fail-on`, and 0 otherwise. `skill_install_dropper` is critical or high and `skill_decode_exec` is high. `skill_requested_dangerous_action` and `skill_unread_code` are medium, so use `--fail-on medium` to fail on those too. The HTML, SARIF and JUnit reports have the same layout as the sandbox run's.
+The command exits 3 when a finding is at or above `--fail-on`, and 0 otherwise. The rule table above gives the severity of each static rule. `skill_requested_dangerous_action` is medium, so `--fail-on high` does not fail on it. `--fail-on medium` is stricter, and it is noisy, because that rule also matches lines in many ordinary skills. The HTML, SARIF and JUnit reports have the same layout as the sandbox run's.
 
 Static mode cannot see behaviour. It does not see what an agent does with the skill, what a script fetches or builds when it runs, or code that waits for a condition. The file checks are heuristics that detect the structures described above, and they have documented misses. A static result with no findings is not proof the skill is safe, and it means less than a sandbox run with no findings. Use the sandbox run (the same command without `--static`) before you trust a skill with real credentials. It runs the same file checks and also records the files the agent read, the commands it ran and the requests it tried to send.
 

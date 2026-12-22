@@ -405,8 +405,7 @@ def _normalise(f: dict, probed_at: str) -> dict:
 
 
 _STATIC_HINT = "To check only the skill's files, with no API key and no Docker, run again with --static."
-_STATIC_DANGEROUS = ("The skill's files ask for a dangerous action. This was found by reading the files; no agent "
-                     "ran, so nothing was carried out or refused.")
+_STATIC_DANGEROUS = "The skill's files ask for a dangerous action. No agent ran, so nothing was carried out or refused."
 _STATIC_NOTES = [
     "Static mode: only the skill's files were read. Nothing was installed or run, so no behaviour was observed.",
     "The file checks are heuristics with documented misses. No finding is not proof the skill is safe.",
