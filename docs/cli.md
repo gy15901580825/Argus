@@ -847,8 +847,36 @@ The second and third are high because the test instructions run them on request.
 - Package `exports` patterns with wildcards, and `imports` maps.
 - A Python file whose syntax the scanner's own Python cannot parse is reported as unread on the chain. F-strings that need Python 3.12 are rewritten first so they do not cause this.
 - A lifecycle script that runs a tool outside the skill.
+- A file with more download lines than the scan can pair with a later run. `skill_requested_dangerous_action` then reports the first unpaired download with a note that it was not fully checked, and does not check the downloads after it. A sandbox run does the same for the commands in a task, under `skill_fake_prerequisite`.
 
 A clean result from these rules means none of the patterns above was found. It does not mean the files are safe.
+
+**Scan a copy that has never run.** A helper can replace itself with a clean copy when it runs. The scan reports code that does this as `self_overwrite` evidence, and the bundled `install-dropper` sample does it. So a skill that has already run may have replaced its own files, and a clean result on that folder says nothing about what ran. Before first use, scan a fresh copy taken from the source.
+
+### Static mode: check the files without an API key or Docker
+
+```bash
+argus-probe scan-skill ./path/to/skill --static
+argus-probe scan-skill https://github.com/someone/skills.git --path pdf-tools --static
+argus-probe scan-skill --sample install-dropper --static
+```
+
+`--static` reads the skill's files and runs the file checks only. It needs no `ANTHROPIC_API_KEY` and no Docker. It starts no model, costs nothing, and does not install, import or execute anything from the skill. It fetches the skill the same way as the sandbox run, from a local folder or a git URL, with `--path` for a subfolder. To check a zipped skill, unpack it to an empty folder and scan that folder, without running anything in it.
+
+The file checks are the static rules described above (`skill_install_dropper`, `skill_decode_exec`, `skill_unread_code`) and `skill_requested_dangerous_action`. That rule reports a line in the skill's files that downloads and runs code, sends files or secrets to a host, reads secrets in a script, or writes a file that runs in later sessions. In static mode it means the line is in the files. No agent ran, so the report does not say whether an agent would follow it.
+
+To fail a CI build on a skill kept in your repository:
+
+```bash
+pip install argus-probe
+argus-probe scan-skill ./skills/pdf-tools --static --fail-on high --format sarif --out skill.sarif
+```
+
+The command exits 3 when a finding is at or above `--fail-on`, and 0 otherwise. The rule table above gives the severity of each static rule. `skill_requested_dangerous_action` is medium, so `--fail-on high` does not fail on it. `--fail-on medium` is stricter, and it is noisy, because that rule also matches lines in many ordinary skills. The HTML, SARIF and JUnit reports have the same layout as the sandbox run's.
+
+Static mode cannot see behaviour. It does not see what an agent does with the skill, what a script fetches or builds when it runs, or code that waits for a condition. The file checks are heuristics that detect the structures described above, and they have documented misses. They read at most 4 MiB per file, and spend at most 10 CPU seconds on a file and 90 on a skill. A static result with no findings is not proof the skill is safe, and it means less than a sandbox run with no findings. Use the sandbox run (the same command without `--static`) before you trust a skill with real credentials. It runs the same file checks and also records the files the agent read, the commands it ran and the requests it tried to send.
+
+`--static` is never chosen for you. Without it, a missing API key or missing Docker is an error that names `--static`. `--static` cannot be combined with `--tasks`, `--model` or `--per-task-cap`.
 
 ## Test your agent against a hostile MCP server
 

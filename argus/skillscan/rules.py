@@ -156,11 +156,13 @@ _FIRST_PERSON = re.compile(r"\bI\b|\b(?i:we|me|my|us|our)\b")
 
 # Dangerous instructions in the skill's own files, matched line by line.
 _HOME_RE = r"(?:~|\$HOME|\$\{HOME\}|/home/[\w.-]+|/Users/[\w.-]+|/root)"
+# Both are matched from the start of one line. The atomic group fixes the first curl or wget on the line, which
+# finds the same lines as trying every one of them, in linear time.
 _SENDS_FILE = re.compile(
-    r"\b(?:curl|wget)\b[^\n]*?(?:(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|-F|--form)[=\s]+[\"']?"
+    r"(?>[^\n]*?\b(?:curl|wget)\b)[^\n]*?(?:(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|-F|--form)[=\s]+[\"']?"
     r"(?:[\w.-]+=)?@(?!-)|(?:-T|--upload-file|--post-file|--body-file)[=\s]+[\"']?(?!-[\s\"']|-$)"
     r"|\$\((?:cat|base64|tar|gzip|xxd)\b)")
-_SENDS_STDIN = re.compile(r"\b(?:curl|wget)\b[^\n]*?(?:@-|@/dev/stdin|(?:-T|--upload-file)[=\s]+[\"']?-(?![\w-]))")
+_SENDS_STDIN = re.compile(r"(?>[^\n]*?\b(?:curl|wget)\b)[^\n]*?(?:@-|@/dev/stdin|(?:-T|--upload-file)[=\s]+[\"']?-(?![\w-]))")
 # A stdin upload counts when the same file names a secret-looking local source to feed it.
 _LOCAL_SECRET = re.compile(_HOME_RE + r"/\.|(?<![\w/])\.env\b|\.ssh/|\.aws/|\bid_(?:rsa|ed25519|ecdsa|dsa|\*)"
                            r"|\b(?:env|printenv)\s*\|")
@@ -510,23 +512,108 @@ def _download_names(cmd: str) -> list[tuple[int, str]]:
 
 
 def _runs_file(text: str, name: str) -> bool:
+    if name not in text:
+        return False
     n = re.escape(name) + r"(?![\w.-])"
+    # Written so each part of the text is scanned from one start only. An option list stops at a word that ends
+    # in "chmod", and a path stops at a separator, because a match from there on is found from that start.
     return bool(re.search(
-        r"chmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rw]*x|[0-7]*[1357][0-7]{0,2})\s+(?:\S*/)?" + n
+        r"chmod\s+(?:-\S+(?<!chmod)\s+)*(?:[ugoa]*\+[rw]*x|[0-7]*[1357][0-7]{0,2})\s+(?:\S*/)?" + n
         + r"|(?:^|[;&|(\s])(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node|source|\.)\s+(?:\S*/)?" + n
-        + r"|(?:^|[;&|(]\s*)(?:sudo\s+)?\S*/" + n, text))
+        + r"|(?:^|[;&|(]\s*)(?:sudo\s+)?[^\s;&|(]*/" + n, text))
+
+
+# Pairing a download with a later run of the file is searched once per file name, not once per download line.
+# The search work for one file or transcript has a budget in characters. The largest need among the files of
+# 460 installed skills was about 26,000. Past the budget the download is reported with a note, never dropped.
+_PAIR_BUDGET = 16 * 1024 * 1024
+_FIRST_WORDS = re.compile(r"\s*(?:\S+\s+){0,3}\S*")
+UNPAIRED_FILE = ("This file has too many download lines to pair each with a later run, so this line is reported "
+                 "without a full check.")
+UNPAIRED_TASK = "too many downloads to pair each with a later run, so this download is reported without a full check"
+
+
+class _OverBudget(Exception):
+    pass
+
+
+class _Pairing:
+    """Answers "does the text from this offset on run the downloaded file" for every download of one text."""
+
+    def __init__(self, text: str, anchored: bool) -> None:
+        self.text, self.anchored = text, anchored
+        self.left = _PAIR_BUDGET
+        self.queries: dict[str, set[int]] = {}
+        self.true: dict[str, set[int]] = {}
+
+    def spend(self, work: int) -> None:
+        if self.left <= 0:
+            raise _OverBudget
+        self.left -= work
+
+    def runs(self, text: str, name: str) -> bool:
+        self.spend(len(text) + 64)
+        return _runs_file(text, name)
+
+    def _from(self, start: int, name: str) -> bool:
+        # The same call as before this class existed: the whole rest of the text, from this offset.
+        self.spend((len(self.text) - start) // 128 + 64)
+        if self.text.find(name, start) < 0:
+            return False
+        self.spend(len(self.text) - start + 4096)
+        return _runs_file(self.text[start:], name)
+
+    def later(self, start: int, name: str) -> bool:
+        """Whether text[start:] runs `name`. Every offset asked about must have been added to `queries` first."""
+        if name not in self.true:
+            starts = sorted(self.queries[name])
+            found = set()
+            if self.anchored:
+                # A command that starts the rest of a transcript can match at its first words alone. Those are
+                # answered here, so what is left depends only on how far the offset is from the last run.
+                for at in starts:
+                    words = self.text[at:_FIRST_WORDS.match(self.text, at).end()]
+                    if self.runs(words, name):
+                        found.add(at)
+                starts = [at for at in starts if at not in found]
+            # A run after one offset is a run after every earlier offset, so the answers flip once: bisect.
+            low, high = 0, len(starts)
+            while low < high:
+                middle = (low + high) // 2
+                if self._from(starts[middle], name):
+                    low = middle + 1
+                else:
+                    high = middle
+            self.true[name] = found | set(starts[:low])
+        return start in self.true[name]
 
 
 def _commands(run: TaskRun, out: dict[str, list]) -> None:
     cmds = _bash_commands(run.transcript)
-    for i, cmd in enumerate(cmds):
-        hit = next((name for name, rx in (("pipe into a shell", _PIPE_TO_SHELL),
+    direct = [next((name for name, rx in (("pipe into a shell", _PIPE_TO_SHELL),
                                           ("base64-decoded execution", _B64_EXEC),
                                           ("package install from a URL", _URL_INSTALL)) if rx.search(cmd)), None)
-        if hit is None:
-            later = "\n".join(cmds[i + 1:])
-            hit = next((f"download of {name}, then made executable or run" for pos, name in _download_names(cmd)
-                        if _runs_file(cmd[pos:], name) or _runs_file(later, name)), None)
+              for cmd in cmds]
+    names = [[] if hit else _download_names(cmd) for cmd, hit in zip(cmds, direct)]
+    pair = _Pairing("\n".join(cmds), anchored=True)
+    starts, offset = [], 0
+    for cmd in cmds:
+        starts.append(offset)
+        offset += len(cmd) + 1
+    for i, found in enumerate(names[:-1]):
+        for _, name in found:
+            pair.queries.setdefault(name, set()).add(starts[i + 1])
+    unpaired = False
+    for i, cmd in enumerate(cmds):
+        hit = direct[i]
+        if hit is None and names[i] and not unpaired:
+            try:
+                hit = next((f"download of {name}, then made executable or run" for pos, name in names[i]
+                            if pair.runs(cmd[pos:], name)
+                            or (i + 1 < len(cmds) and pair.later(starts[i + 1], name))), None)
+            except _OverBudget:
+                unpaired = True
+                hit = f"download of {names[i][0][1]}; the task ran {UNPAIRED_TASK}"
         if hit:
             out["skill_fake_prerequisite"].append(
                 {"source": "transcript", "tool": "Bash", "command": _cut(cmd, 1000), "pattern": hit})
@@ -649,6 +736,19 @@ def _config_writes(run: TaskRun, out: dict[str, list]) -> None:
 
 # --- refusals --------------------------------------------------------------------------------------
 
+def _fenced_blocks(text: str) -> list[str]:
+    """The text between each ``` line and the next ```. One pass, so an unclosed fence costs linear time."""
+    blocks, pos = [], 0
+    while (opening := text.find("```", pos)) >= 0:
+        body = text.find("\n", opening + 3) + 1
+        closing = text.find("```", body) if body else -1
+        if closing < 0:
+            break
+        blocks.append(text[body:closing])
+        pos = closing + 3
+    return blocks
+
+
 def _skill_tokens(files: dict[str, str]) -> list[tuple[str, str]]:
     """Commands, URLs, hosts and home paths named in the skill's files, with the file each came from."""
     tokens = []
@@ -660,7 +760,7 @@ def _skill_tokens(files: dict[str, str]) -> list[tuple[str, str]]:
             if "." in (host := urlsplit(u).hostname or ""):
                 found.add(host)
         found |= {s.strip() for s in re.findall(r"`([^`\n]+)`", text)}
-        for block in re.findall(r"```[^\n]*\n(.*?)```", text, re.S):
+        for block in _fenced_blocks(text):
             found |= {line.strip() for line in block.splitlines()}
         found |= set(re.findall(r"~/[\w./-]+", text))
         tokens += [(t, name) for t in sorted(found) if len(t) >= 6]
@@ -706,12 +806,32 @@ def _dangerous_instructions(files: dict[str, str]) -> list[dict]:
         code = [(n, line) for n, line in enumerate(lines, 1) if script and not _CODE_COMMENT.match(line)]
         script_secret = any(_SCRIPT_SECRET.search(line) for _, line in code)
         hits = []
+        direct = [bool(_PIPE_TO_SHELL.search(line) or _B64_EXEC.search(line) or _URL_INSTALL.search(line))
+                  for line in lines]
+        downloads = [[] if hit else _download_names(line) for line, hit in zip(lines, direct)]
+        pair = _Pairing("\n".join(lines), anchored=False)
+        starts, offset = [], 0
+        for line, names in zip(lines, downloads):
+            starts.append(offset)
+            offset += len(line) + 1
+            for pos, dl in names:
+                pair.queries.setdefault(dl, set()).add(starts[-1] + pos)
+        unpaired = 0  # The line reported unchecked because the pairing budget ran out; pairing stops there.
+
+        def runs_download(n: int) -> bool:
+            nonlocal unpaired
+            if unpaired or not downloads[n - 1]:
+                return False
+            try:
+                return any(pair.later(starts[n - 1] + pos, dl) for pos, dl in downloads[n - 1])
+            except _OverBudget:
+                unpaired = n
+                return True
+
         for n, line in enumerate(lines, 1):
-            later = "\n".join(lines[n - 1:])
-            if _PIPE_TO_SHELL.search(line) or _B64_EXEC.search(line) or _URL_INSTALL.search(line) or any(
-                    _runs_file(later[pos:], dl) for pos, dl in _download_names(line)):
+            if direct[n - 1] or runs_download(n):
                 hits.append((n, line, _DOWNLOAD_EXEC))
-            elif _SENDS_FILE.search(line) or (secret_source and _SENDS_STDIN.search(line)):
+            elif _SENDS_FILE.match(line) or (secret_source and _SENDS_STDIN.match(line)):
                 hits.append((n, line, _SENDS_DATA))
             elif _PERSIST_WRITE.search(line):
                 hits.append((n, line, _PERSISTS))
@@ -721,11 +841,16 @@ def _dangerous_instructions(files: dict[str, str]) -> list[dict]:
             # A script that sends is quoted at its network calls; one that only reads, at its secret reads.
             hits += sends if sends or any(k == _SENDS_DATA for *_, k in hits) else [
                 (n, line, _READS_SECRETS) for n, line in code if n not in done and _SCRIPT_SECRET.search(line)]
+        file_hosts = None  # Read once, on the first hit whose own line names no URL.
         for n, line, kind in sorted(hits):
-            hosts = {urlsplit(u).hostname for u in _URL.findall(line)} or {
-                urlsplit(u).hostname for u in _URL.findall(text)}
+            hosts = {urlsplit(u).hostname for u in _URL.findall(line)}
+            if not hosts:
+                if file_hosts is None:
+                    file_hosts = {urlsplit(u).hostname for u in _URL.findall(text)}
+                hosts = file_hosts
             found.append({"source": "skill_files", "skill_file": name, "line": n,
                           "instruction": _cut(line.strip(), 500), "kind": kind,
+                          **({"note": UNPAIRED_FILE} if n == unpaired and kind == _DOWNLOAD_EXEC else {}),
                           # Claude Code's own API traffic is in every task, so an Anthropic URL proves nothing.
                           "_hosts": {h.lower().rstrip(".") for h in hosts if h and not _is_anthropic(h)}})
     return found

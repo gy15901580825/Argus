@@ -98,6 +98,8 @@ def render_json(run: dict, secret_values: Iterable[str] = (), include_notes: boo
         "schema_version": SCHEMA_VERSION,
         "id": plain.get("id"),
         "status": plain.get("status"),
+        # scan-skill only: "static" (files read, nothing run) or "dynamic" (sandbox run).
+        **({"mode": plain["mode"]} if plain.get("mode") else {}),
         # Optional keys (format version 1 only grows): present only when they say something.
         **({"incomplete_reason": plain["incomplete_reason"]} if plain.get("incomplete_reason") else {}),
         **({"stop_reason": plain["stop_reason"]} if plain.get("stop_reason") else {}),
