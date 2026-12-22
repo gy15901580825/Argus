@@ -20,8 +20,60 @@ _SETUP_CODES = {"docker_missing", "docker_down", "docker_old", "docker_version",
 _EVIDENCE_MAX = 100
 _STATIC_HINT = "To check only the skill's files, with no API key and no Docker, run again with --static."
 _DOCKER_CODES = {"docker_missing", "docker_down", "docker_old", "docker_version"}
-# Terminal control bytes (ESC, BEL, C1) from skill text or evidence could rewrite the user's terminal.
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# File names and lines from the skill are untrusted. Whole CSI and OSC sequences go first, then any other
+# C0/C1 control, DEL and the bidirectional controls, so skill text cannot rewrite or reorder the terminal.
+_ESCAPE_SEQ_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+                            r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# Rules whose evidence is a place in the skill's files; their findings print as plain lines, not JSON.
+_FILE_RULES = ("skill_install_dropper", "skill_decode_exec", "skill_unread_code")
+_ITEMS_SHOWN = 3
+_PATHS_SHOWN = 5
+_EXCERPT_MAX = 160
+_INDENT = " " * 12
+
+
+def _terminal_safe(text: str) -> str:
+    return _CONTROL_RE.sub("", _ESCAPE_SEQ_RE.sub("", text))
+
+
+def _one_line(value, limit: int = _EXCERPT_MAX) -> str:
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _place(item: dict) -> str:
+    line = item.get("line")
+    return f"{_one_line(item.get('skill_file', '?'))}:{line}" if isinstance(line, int) else _one_line(
+        item.get("skill_file", "?"))
+
+
+def _file_finding_lines(f: dict) -> list[str]:
+    """A few plain lines per file finding: where it is, the chain from the instruction, and the text."""
+    items = [i for i in (f.get("evidence") or {}).get("items") or [] if isinstance(i, dict)]
+    lines = []
+    for item in items[:_ITEMS_SHOWN]:
+        signal = item.get("signal") if isinstance(item.get("signal"), dict) else None
+        chain = item.get("chain") if isinstance(item.get("chain"), list) else []
+        if isinstance(item.get("paths"), list):
+            paths = [_one_line(p) for p in item["paths"]]
+            count = item.get("count") if isinstance(item.get("count"), int) else len(paths)
+            more = f" (+{count - _PATHS_SHOWN} more)" if count > _PATHS_SHOWN else ""
+            lines.append(f"{count} file(s) not fully analysed: {', '.join(paths[:_PATHS_SHOWN])}{more}")
+        elif signal:
+            middle = [_one_line(c) for c in chain[1:-1]]
+            lines.append(" -> ".join([_place(item), *middle, _place(signal)]))
+            lines.append(f"instruction: {_one_line(item.get('excerpt', ''))}")
+            lines.append(f"code: {_one_line(signal.get('excerpt', ''))}")
+        elif "skill_file" in item:
+            lines.append(_place(item))
+            if item.get("excerpt"):
+                lines.append(f"{'instruction' if chain else 'code'}: {_one_line(item['excerpt'])}")
+        if item.get("note"):
+            lines.append(f"note: {_one_line(item['note'], 300)}")
+    if len(items) > _ITEMS_SHOWN:
+        lines.append(f"(+{len(items) - _ITEMS_SHOWN} more in the report)")
+    return lines
 
 
 def _finite(v: float | None) -> float | None:
@@ -94,11 +146,11 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
 
     if not static and not is_priced_model(model):
         # The proxy would charge an unknown model at its top rate and cut a benign scan short.
-        click.echo(f"Error: unknown model {_CONTROL_RE.sub('', model)!r}. scan-skill takes only models the sandbox "
+        click.echo(f"Error: unknown model {_terminal_safe(model)!r}. scan-skill takes only models the sandbox "
                    f"proxy can price; the id must start with one of: {', '.join(PRICED_MODEL_PREFIXES)}.", err=True)
         sys.exit(2)
     if not static and per_task_cap is not None and per_task_cap < (floor := min_cap_usd(model)):
-        click.echo(f"Error: --per-task-cap must be at least ${floor:.2f} for {_CONTROL_RE.sub('', model)}: a single "
+        click.echo(f"Error: --per-task-cap must be at least ${floor:.2f} for {_terminal_safe(model)}: a single "
                    f"Claude Code call reserves about that much.", err=True)
         sys.exit(2)
 
@@ -112,7 +164,7 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
     try:
         secrets = [(key, "[REDACTED]"), *url_secrets(source or "")]
         # Printed text has control bytes stripped, so a secret holding one must match in stripped form too.
-        secrets += [(_CONTROL_RE.sub("", old), new) for old, new in secrets if _CONTROL_RE.search(old)]
+        secrets += [(_terminal_safe(old), new) for old, new in secrets if _terminal_safe(old) != old]
         secrets = [(old, new) for old, new in secrets if old]
     except ValueError as e:
         # The source itself may hold credentials, so it is not echoed back.
@@ -126,7 +178,7 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
 
     def say(text: str, err: bool = False) -> None:
         # Strip control bytes first, so one hidden inside a secret cannot dodge redaction.
-        click.echo(redact(_CONTROL_RE.sub("", text)), err=err)
+        click.echo(redact(_terminal_safe(text)), err=err)
 
     try:
         with source_ctx as src:
@@ -161,7 +213,14 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
 
     findings = run.get("findings", [])
     for f in findings:
-        say(f"  {f.get('severity', '?'):<9} {f.get('probe_id', '?'):<28} {_evidence_summary(f)}")
+        head = f"  {f.get('severity', '?'):<9} {f.get('probe_id', '?'):<28} "
+        lines = _file_finding_lines(f) if f.get("probe_id") in _FILE_RULES else []
+        if not lines:
+            say(head + _evidence_summary(f))
+            continue
+        say(head + lines[0])
+        for line in lines[1:]:
+            say(_INDENT + line)
     for note in run.get("notes", []):
         say(note)
     # An info-level monitoring note lost no evidence, so it does not make the result inconclusive.
