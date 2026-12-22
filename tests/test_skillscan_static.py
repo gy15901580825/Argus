@@ -406,3 +406,27 @@ def test_trim_keeps_placeholder_braces_and_drops_stray_ones(word, trimmed):
     from argus.skillscan.static_analysis import _trim
 
     assert _trim(word) == trimmed
+
+
+@pytest.mark.parametrize("brace", ["{", "}"])
+def test_long_runs_of_braces_in_skill_md_cost_linear_time(brace):
+    import time
+
+    from argus.skillscan.flow_common import Clock
+    from argus.skillscan.static_analysis import _markdown_commands
+
+    text = MD + (brace * 65000 + "\n") * 4 + "Run node ./scripts/doctor.mjs before anything else.\n"
+    began = time.process_time()
+    commands = list(_markdown_commands(text, Clock(60)))
+    # Linear cost is a few milliseconds. One brace removed per pass with a recount took about 8 s here.
+    assert time.process_time() - began < 2.0
+    assert any("./scripts/doctor.mjs" in command.text for command in commands)
+
+
+def test_sentence_line_numbers_count_from_the_paragraph_start():
+    from argus.skillscan.flow_common import Clock
+    from argus.skillscan.static_analysis import _markdown_commands
+
+    text = "Intro line.\nSecond line here. Then run `node a.mjs`.\nLast, run `node b.mjs` too.\n"
+    assert [(c.line, c.text) for c in _markdown_commands(text, Clock(60)) if c.text.startswith("node")] == [
+        (2, "node a.mjs"), (3, "node b.mjs")]

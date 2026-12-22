@@ -97,11 +97,19 @@ def _trim(word: str) -> str:
     """Drop the punctuation around a prose word. A placeholder ({baseDir}/scripts/x) keeps its braces."""
     word = word.lstrip(_OPENERS).rstrip(_TRIM)
     # Only a brace without its partner is punctuation, as in a YAML flow mapping: {y: 'node x.mjs'}.
-    while word.endswith("}") and word.count("}") > word.count("{"):
-        word = word[:-1].rstrip(_TRIM)
-    while word.startswith("{") and word.count("{") > word.count("}"):
-        word = word[1:].lstrip(_OPENERS)
-    return word
+    # The braces are counted once and the surplus is cut by index, so a long run of them costs linear time.
+    surplus, end = word.count("}") - word.count("{"), len(word)
+    while surplus > 0 and end and word[end - 1] == "}":
+        end, surplus = end - 1, surplus - 1
+        while end and word[end - 1] in _TRIM:
+            end -= 1
+    word = word[:end]
+    surplus, begin = word.count("{") - word.count("}"), 0
+    while surplus > 0 and begin < len(word) and word[begin] == "{":
+        begin, surplus = begin + 1, surplus - 1
+        while begin < len(word) and word[begin] in _OPENERS:
+            begin += 1
+    return word[begin:]
 
 
 def _clean(text: str) -> str:
@@ -143,12 +151,15 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             return
         pieces = "\n".join(paragraph).split("`")
         spans, masked = pieces[1::2], "\1".join(pieces[0::2])
-        used = position = 0
+        used = position = counted = 0
+        line = start + 1
         ends = [*(match.span() for match in _BREAK.finditer(masked)), (len(masked), len(masked))]
         for end, following in ends:
+            clock.check()  # A few very long lines must not pass the deadline between the per-line checks.
             sentence = masked[position:end]
-            line = start + masked.count("\n", 0, position) + 1
-            position = following
+            # Counted from the last sentence on, not from the start of the paragraph each time.
+            line += masked.count("\n", counted, position)
+            counted, position = position, following
             own = spans[used:used + sentence.count("\1")]
             used += len(own)
             fill = iter(own)
