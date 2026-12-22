@@ -200,7 +200,11 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
     except ValueError as e:
         raise SkillSourceError(f"The source is not a valid URL ({e}).") from None
     local = Path(source).expanduser()
-    if local.is_dir():
+    try:
+        is_dir = local.is_dir()
+    except OSError as e:  # A folder above it that cannot be entered.
+        raise SkillSourceError(f"{shown} could not be read ({e.strerror or 'error'}).") from None
+    if is_dir:
         root = local.resolve()
         root_name = root.name
     elif source.startswith(_GIT_PREFIXES):
@@ -246,9 +250,12 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path,
         # read permission, or a fifo, device or socket. Those are reported as unread, not as a crash.
         for failed in e.args[0]:
             relative = os.path.relpath(str(failed[0]), chosen).replace(os.sep, "/")
-            # What did reach the copy was read. Only its mode or times were not copied.
-            if relative != "." and not relative.startswith("../") and not os.path.lexists(failed[1]):
+            # A file that is in the copy may be cut short, so it counts as not read too.
+            if relative != "." and not relative.startswith("../"):
                 unreadable.append(relative)
+    except OSError as e:  # The skill folder itself can be entered but not listed.
+        raise SkillSourceError(f"The skill folder in {shown} could not be read "
+                               f"({e.strerror or 'error'}). Check its permissions.") from None
     if "SKILL.md" in unreadable or not (skill_dir / "SKILL.md").is_file():
         raise SkillSourceError(f"SKILL.md in {shown} could not be read. Check its permissions.")
     name = _text_field(_front_matter(skill_dir / "SKILL.md"), "name") or dir_name

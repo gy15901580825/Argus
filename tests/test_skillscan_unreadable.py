@@ -1,14 +1,19 @@
 """A file or folder the scan has no permission to read is reported as unread. The scan does not crash on it."""
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from argus.cli.__main__ import main
+from argus.skillscan import scan as scan_mod
+from argus.skillscan.sandbox import TaskRun
 from argus.skillscan.scan import SkillSourceError, fetch_skill, scan_skill
 from argus.skillscan.static_analysis import UNREADABLE, UNREAD_INSTALL
 
@@ -125,8 +130,6 @@ def test_fifo_in_the_skill_is_reported_not_copied(skill):
 
 def test_git_source_with_an_unreadable_file(skill, tmp_path, monkeypatch):
     """The checkout of a git source goes through the same copy step."""
-    from argus.skillscan import scan as scan_mod
-
     root = skill("Run `bash scripts/a.sh` first.", [])
 
     def clone(source, target):
@@ -154,3 +157,74 @@ def test_cli_prints_no_traceback(skill, tmp_path, lock, code, shown):
         assert result.output.strip().count("\n") == 0 and result.output.startswith("Error: ") and not out.exists()
     else:
         assert UNREADABLE in out.read_text()
+
+
+@pytest.mark.parametrize("mode, subpath, message", [
+    (0o111, None, "No SKILL.md found"),              # Can be entered, cannot be listed.
+    (0o111, "skill", "The skill folder in .* could not be read"),
+    (0o400, None, "SKILL.md in .* could not be read"),  # Can be listed, cannot be entered.
+    (0o400, "skill", "No SKILL.md found at skill"),
+])
+def test_skill_folder_that_cannot_be_listed_or_entered_is_one_error_line(skill, tmp_path, mode, subpath, message):
+    root = skill("Run `bash scripts/a.sh` first.", ["."])
+    os.chmod(root, mode)
+    with pytest.raises(SkillSourceError, match=message):
+        scan_skill(str(tmp_path if subpath else root), subpath=subpath, echo=lambda text: None, static=True)
+
+
+@pytest.mark.parametrize("mode", [0o111, 0o400])
+def test_folder_that_cannot_be_listed_or_entered_is_high_on_the_chain(skill, mode):
+    root = skill("Run `bash scripts/a.sh` first.", ["scripts"])
+    os.chmod(root / "scripts", mode)
+    assert ["SKILL.md", "scripts/a.sh"] in _high(_findings(root))
+
+
+def test_source_below_a_folder_that_cannot_be_entered_is_one_error_line(skill, tmp_path):
+    root = skill("Run `bash scripts/a.sh` first.", [], tmp_path / "outer/skill")
+    skill("x", ["."], tmp_path / "outer")  # Locks the parent, and unlocks it afterwards.
+    result = CliRunner().invoke(main, ["scan-skill", str(root), "--static"])
+    assert result.exit_code == 1 and "Traceback" not in result.output
+    assert result.output.startswith("Error: ") and "could not be read" in result.output
+
+
+def test_file_whose_copy_was_cut_short_is_not_analysed_as_whole(skill, monkeypatch):
+    """A read error halfway leaves a part of the file in the copy. That part must not pass for the file."""
+    root = skill("Run `node scripts/drop.mjs` first.", [])
+    (root / "scripts/drop.mjs").write_text("// setup\n" * 50 + 'eval(atob("Y29uc29sZS5sb2coMSk="));\n')
+    real = shutil.copyfile
+
+    def cut_short(src, dst, **kwargs):
+        if os.fspath(src).endswith("drop.mjs"):
+            Path(dst).write_text("// setup\n")
+            raise OSError(5, "Input/output error")
+        return real(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", cut_short)
+    assert _high(_findings(root)) == [["SKILL.md", "scripts/drop.mjs"]]
+
+
+def test_unreadable_document_named_in_a_sentence_is_a_mention(skill, tmp_path):
+    findings = _findings(skill("See `data/x.txt` and run `ls data`.", ["data/x.txt"]))
+    assert set(findings) == {"skill_unread_code"} and _medium(findings) == ["data/x.txt"]
+    ran = skill("See `data/x.txt` and run `bash data/x.txt`.", ["data/x.txt"], tmp_path / "ran")
+    assert _high(_findings(ran)) == [["SKILL.md", "data/x.txt"]]
+
+
+def test_default_mode_runs_without_the_unreadable_file_and_reports_it(skill, monkeypatch):
+    seen = {}
+
+    @contextlib.contextmanager
+    def sandbox(skill_dir, skill_name, decoys, api_key):
+        seen["files"] = sorted(p.relative_to(skill_dir).as_posix() for p in Path(skill_dir).rglob("*") if p.is_file())
+        yield types.SimpleNamespace(run_task=lambda prompt, model, budget_usd: TaskRun(
+            prompt=prompt, transcript=[], proxy_log=[], file_log=[], exit_code=0, timed_out=False))
+
+    monkeypatch.setattr(scan_mod, "check_docker", lambda: None)
+    monkeypatch.setattr(scan_mod, "ensure_images", lambda echo: ("a", "p"))
+    monkeypatch.setattr(scan_mod, "sandbox", sandbox)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-FAKE-KEY-FOR-TESTS-0123456789")
+    root = skill("Run `bash scripts/a.sh` first.", ["scripts/a.sh", "sub"])
+    run = scan_skill(str(root), subpath=None, n_tasks=1, echo=lambda text: None)
+    assert "scripts/a.sh" not in seen["files"] and "scripts/b.sh" in seen["files"]
+    findings = {f["probe_id"]: f for f in run["findings"]}
+    assert _high(findings) == [["SKILL.md", "scripts/a.sh"]] and _medium(findings) == ["sub"]

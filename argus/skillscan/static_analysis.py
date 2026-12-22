@@ -385,7 +385,8 @@ class _Analysis:
                     # the word `.git` mentions it. That is not a command.
                     document = name.lower().endswith(DOCUMENT_EXTENSIONS)
                     result.deps = [entry for entry in result.deps if not (
-                        document and self.ctx.unlisted(entry.file) == LINKED_FOLDER
+                        document and (self.ctx.unlisted(entry.file) in (LINKED_FOLDER, UNREADABLE)
+                                      or self.reasons.get(entry.file) == UNREADABLE)
                         or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
                 if not result.deps and not result.hits:
                     continue
