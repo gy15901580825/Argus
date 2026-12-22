@@ -60,28 +60,35 @@ backport channel for older commits.
 
 ### Dependency review: litellm
 
-[`pyproject.toml`](pyproject.toml) allows `litellm>=1.108.3,<1.108.5` and requires `filelock>=4.2.1`.
-Only litellm 1.108.3 and 1.108.4 are allowed because those releases passed review.
-The bound follows the 2026-10-21 incident, when litellm 1.107.0 was a malicious release published through the project's real pipeline.
+[`pyproject.toml`](pyproject.toml) requires `litellm==1.108.33` and `filelock>=4.2.1`.
+Only litellm 1.108.33 is allowed because that release passed review.
+The pin follows the 2026-10-21 incident, when litellm 1.107.0 was a malicious release published through the project's real pipeline.
 
-[PR #207](https://github.com/gy15901580825/Argus/pull/207) records the static review of both allowed releases.
-Wheel and sdist hashes matched PyPI, and every RECORD hash matched.
+litellm 1.108.3 and 1.108.4 were allowed from 2026-11-09 ([PR #207](https://github.com/gy15901580825/Argus/pull/207)) until LiteLLM's advisories of 2026-12-16 and 2026-12-18.
+32 LiteLLM repository advisories cover 1.108.4, two of them critical.
+Each one describes the LiteLLM proxy server.
+Argus calls litellm as a library from [`argus/llm.py`](argus/llm.py), never imports `litellm.proxy`, does not install the `proxy` extra and does not start the proxy.
+The pin moved anyway, so that an install does not carry a flagged version.
+
+The PR that set this pin records the static review of 1.108.33 against 1.108.4.
+All seven wheels and the sdist matched the PyPI hashes, and every RECORD hash matched.
 The packages had no `.pth` files, `sitecustomize` modules or `.data` directories.
-Console entry points matched the previous allowed release.
-Python sources were byte-identical to the GitHub tags.
-The native extension imported the same symbols as the previous allowed release.
-Added lines had no exec, eval or network-at-import patterns.
+Console entry points and the base `Requires-Dist` list matched 1.108.4.
+Files outside the built dashboard bundle were byte-identical to the `v1.108.33` tag, apart from line endings in the Windows wheel.
+The native extension imported the same symbols as in 1.108.4 on glibc Linux.
+Added lines had no exec, eval, subprocess or network-at-import patterns.
+PyPI attestations name the publisher as the GitHub repository `BerriAI/project-releaser`, and `pypi-attestations` verified all eight files.
 
-The review did not verify who published the files, whether native binaries are reproducible, or whether malicious code exists in the tags themselves.
-These releases have no PEP 740 attestations.
-As of 2026-11-11, 1.108.4, 1.108.5 and 1.109.0 had no attestations, and OSV listed no advisory for 1.108.4.
+The review did not verify whether native binaries are reproducible, what the publishing workflow does (its repository is not public), or whether malicious code exists in the tag itself.
+About 450 changed files outside `litellm/proxy/` were pattern-scanned; the import-time, URL-handling and Azure modules were read.
+One advisory, GHSA-w5h5-479w-p5hx (proxy sign-in by JWT or SSO), lists no fix on the 1.108 line, so its range still covers 1.108.33.
+As of 2026-12-21 the December advisories were not in the database pip-audit reads, so a passing audit says nothing about them.
 Absence of an advisory does not establish that a release is safe.
 
-In [`argus/llm.py`](argus/llm.py), litellm imports occur for judge providers `openai`, `azure`, `litellm` or `jev`, and for content-filter error classification.
+litellm imports occur for judge providers `openai`, `azure`, `litellm` or `jev`, and for content-filter error classification.
 The default `anthropic` judge calls the Anthropic SDK.
 [`Dependabot`](.github/dependabot.yml) watches GitHub Actions only, so it does not propose litellm bumps.
-A new litellm version is allowed only after the same review, recorded in the PR that widens the range.
-Revisit the range when litellm publishes attestations or its own verification of PyPI packages against GitHub tags.
+A new litellm version is allowed only after the same review, recorded in the PR that changes the pin.
 
 ---
 

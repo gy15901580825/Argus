@@ -34,8 +34,9 @@ dependencies = [
     "jsonpath-ng>=1.6",
     "anthropic>=0.40.0",
     # 1.107.0 was a backdoored release (litellm incident 2026-10-21); raise the bound only after review.
-    # 1.108.3 and 1.108.4 were reviewed; 1.108.3 is the first that allows the fixed filelock.
-    "litellm>=1.108.3,<1.108.5",
+    # Only 1.108.33 is allowed: it was reviewed (PR body, 2026-12-21). 1.108.3-1.108.32 are dropped because
+    # upstream advisories from 2026-11 and 2026-12 cover them (all in the LiteLLM proxy server).
+    "litellm==1.108.33",
     # filelock below 4.2.1 has known CVEs; litellm still accepts 3.x.
     "filelock>=4.2.1",
     "grpcio>=1.60",
