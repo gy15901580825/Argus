@@ -16,7 +16,7 @@ from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, 
                                          script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
-from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_shell
+from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_requirements, analyse_shell
 
 __all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNOPENED_ARCHIVE",
            "UNREAD_INSTALL", "ZIP_DOCUMENTS", "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files",
@@ -72,7 +72,9 @@ _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env",
           # The rest matter in prose when they name a bundled archive.
-          "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java"}
+          "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java",
+          # And these when they install from a bundled manifest.
+          "pip-sync", "conda", "mamba", "poetry", "pdm"}
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
 
@@ -303,6 +305,8 @@ class _Analysis:
             return result
         if language == "npm":
             return analyse_package(file, text, arg, self.ctx)
+        if language == "requirements":
+            return analyse_requirements(file, text, self.ctx)
         return FileResult(unread="No analyser for this file type")
 
     def unread_sources(self, result: FileResult) -> None:
@@ -334,6 +338,10 @@ class _Analysis:
             result = FileResult(unread="Compiled or binary code")
         elif lowered.endswith(ARCHIVE_EXTENSIONS):
             result = FileResult()  # A single compressed file. Never opened.
+        elif language == "manifest":
+            # A manifest or lock file of an install command. It is not analysed: only a file the scan could
+            # not read is reported.
+            result = FileResult(unread=self.reasons.get(file, ""))
         elif file in self.reasons or (text := self.read(file)) is None:
             result = FileResult(unread=self.reasons.get(file, "File could not be read"))
         else:

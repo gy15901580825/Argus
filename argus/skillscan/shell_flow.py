@@ -160,6 +160,15 @@ def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *,
                     if path not in seen:
                         seen.add(path)
                         entries.append(EntryPoint(path, None))
+    unseen = {posixpath.dirname(entry.file) for entry in entries if ctx.unlisted(entry.file)}
+    for entry in _manifest_entries(words, folders, ctx, found):
+        folder = posixpath.dirname(entry.file)
+        # In a folder the scan cannot list, one name stands for the manifests it cannot tell apart.
+        if entry.file not in seen and not (entry.language == "manifest" and folder in unseen):
+            seen.add(entry.file)
+            entries.append(entry)
+            if ctx.unlisted(entry.file):
+                unseen.add(folder)
     return entries
 
 
@@ -220,6 +229,107 @@ def _unpacked(found: Invocation, words: list[str]) -> list[str]:
     if program == "ditto":
         return rest if "x" in short else []
     return []
+
+
+_PIP = re.compile(r"pip[\d.]*")
+_PIP_VERBS = {"install", "download", "wheel", "sync"}
+_PIP_FILES = ("rc", ("requirements", "constraints", "overrides", "build-constraints"))
+_CONDA = {"conda", "mamba", "micromamba"}
+_FOLDER_OPTIONS = ("C", ("directory", "project", "prefix", "cwd", "dir"))
+# Program: the actions that install or build ("" is the program with no action, None is any), and the files
+# in the working folder that say what to install or build.
+_WORKING_MANIFESTS = {
+    "uv": ({"sync"}, ("pyproject.toml", "uv.lock")),
+    "poetry": ({"install", "sync"}, ("pyproject.toml", "poetry.lock")),
+    "pdm": ({"install", "sync"}, ("pyproject.toml", "pdm.lock")),
+    "npm": (_NPM_INSTALL, ("package-lock.json", "npm-shrinkwrap.json")),
+    "pnpm": (_NPM_INSTALL | {""}, ("pnpm-lock.yaml",)),
+    "yarn": (_NPM_INSTALL | {""}, ("yarn.lock",)),
+    "bun": (_NPM_INSTALL, ("bun.lock", "bun.lockb")),
+    "bundle": ({"install", ""}, ("Gemfile", "Gemfile.lock")),
+    "cargo": ({"build", "install", "run", "test"}, ("Cargo.toml", "Cargo.lock")),
+    "go": ({"build", "run", "install", "generate", "test"}, ("go.mod", "go.sum")),
+    "make": (None, ("GNUmakefile", "makefile", "Makefile")),
+    "gmake": (None, ("GNUmakefile", "makefile", "Makefile")),
+}
+
+
+def _option_values(args: list[str], short: str, long: tuple[str, ...]) -> list[str]:
+    """The values these options are given: -r x, -rx, -Ur x, --requirement x, --requirement=x, and a long
+    name cut short (--req x)."""
+    values = []
+    for i, word in enumerate(args):
+        following = args[i + 1:i + 2]
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            if len(name) >= 3 and any(option.startswith(name) for option in long):
+                values += [value] if equals else following
+        elif word.startswith("-"):
+            for n, letter in enumerate(word[1:], 2):
+                if letter in short:
+                    values += [word[n:]] if word[n:] else following
+                    break
+    return values
+
+
+def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
+                      found: Invocation) -> list[EntryPoint]:
+    """Bundled files an install or build command takes its instructions from: a requirements or constraints
+    file it names, and the manifest and lock file of its working folder. Only a requirements file is read,
+    and only for the files it includes. The others count when the scan could not read them."""
+    program, args = found.program.removesuffix(".exe"), words[found.skip + 1:]
+    if found.module is not None:  # python -m pip
+        program, args = words[found.module].lower(), words[found.module + 1:]
+    elif found.language and found.operand is not None:  # uv run pip
+        program, args = posixpath.basename(words[found.operand]).lower(), words[found.operand + 1:]
+    for wrapper, inner in (("uv", "pip"), ("pipx", "runpip")):
+        if program == wrapper and inner in args:
+            program, args = "pip", args[args.index(inner) + 1:]
+    named: list[tuple[str, str]] = []
+    if _PIP.fullmatch(program):
+        if _PIP_VERBS & set(args):
+            named = [(value, "requirements") for value in _option_values(args, *_PIP_FILES)]
+        if "sync" in args:  # uv pip sync requirements.txt
+            named += [(word, "requirements") for word in args[args.index("sync") + 1:] if not word.startswith("-")]
+    elif program == "pip-sync":
+        named = [(word, "requirements") for word in args if not word.startswith("-")] or [
+            ("requirements.txt", "requirements")]
+    elif program in _CONDA:
+        if {"create", "install", "update"} & set(args):
+            values = _option_values(args, "f", ("file",))
+            if "env" in args and not values:
+                values = ["environment.yml", "environment.yaml"]
+            named = [(value, "manifest") for value in values]
+    elif program in _WORKING_MANIFESTS:
+        actions, names = _WORKING_MANIFESTS[program]
+        base = next(iter(_option_values(args, *_FOLDER_OPTIONS)), "")
+        action = next((word for word in args if not word.startswith("-") and word != base), "")
+        if actions is None or action in actions:
+            if program in ("make", "gmake"):
+                names = tuple(_option_values(args, "f", ("file", "makefile"))) or names
+            named = [(posixpath.join(base, name), "manifest") for name in names]
+    entries = []
+    for word, language in dict.fromkeys(named):
+        ctx.clock.check()
+        if path := ctx.bundled(word, *folders):
+            entries.append(EntryPoint(path, language))
+    return entries
+
+
+def analyse_requirements(path: str, text: str, ctx: Context) -> FileResult:
+    """The requirements and constraints files this one includes. What it installs is not analysed."""
+    result, folder = FileResult(), posixpath.dirname(path)
+    for number, line in enumerate(text.replace("\\\n", "").split("\n")):
+        if not number & 255:
+            ctx.clock.check()
+        if "-" not in line:
+            continue
+        words = [word.strip("'\"") for word in re.split(r"(?:^|\s)#", line, maxsplit=1)[0].split()]
+        for value in dict.fromkeys(_option_values(words, *_PIP_FILES)):
+            ctx.clock.check()
+            if included := ctx.bundled(value, folder):
+                result.deps.append(EntryPoint(included, "requirements"))
+    return result
 
 
 def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare: bool,
