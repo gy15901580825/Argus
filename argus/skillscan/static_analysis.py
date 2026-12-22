@@ -28,6 +28,7 @@ FILE_SECONDS = 10.0   # One file's analysis deadline. A file that passes it is r
 TOTAL_SECONDS = 90.0  # All files of one skill.
 OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
+GIT_CONTENT = "At or inside .git, which is never read"
 _MAX_NODES = 20000
 _MAX_ITEMS = 40       # Evidence items per rule. The rest are counted in one summary item.
 _MAX_CHAIN = 16
@@ -65,6 +66,20 @@ _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
+
+
+def _in_git(path: str) -> bool:
+    return any(part.lower() == ".git" for part in path.split("/"))
+
+
+class _Paths(set):
+    """The skill's files, plus every path at or inside a `.git` entry the skill has. Those are never listed
+    or read, so a command or an import that points at one resolves here and is reported as unread."""
+    inside_git: Callable[[str], bool] | None = None
+
+    def __contains__(self, path) -> bool:
+        return super().__contains__(path) or (
+            self.inside_git is not None and isinstance(path, str) and _in_git(path) and self.inside_git(path))
 
 
 @dataclass(frozen=True)
@@ -229,7 +244,11 @@ def _linked_markdown(text: str, folder: str, ctx: Context) -> list[str]:
 
 
 class _Analysis:
-    def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]):
+    def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
+                 inside_git: Callable[[str], bool] | None = None):
+        self.listed = paths
+        paths = _Paths(paths)
+        paths.inside_git = inside_git
         self.paths, self.read, self.reasons = paths, read, reasons
         self.end = time.process_time() + TOTAL_SECONDS
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
@@ -273,7 +292,9 @@ class _Analysis:
             return self.results[key]
         file, language, arg = key
         lowered = file.lower()
-        if lowered.endswith(BINARY_EXTENSIONS):
+        if file not in self.listed and _in_git(file):
+            result = FileResult(unread=GIT_CONTENT)
+        elif lowered.endswith(BINARY_EXTENSIONS):
             result = FileResult(unread="Compiled or binary code")
         elif lowered.endswith(ARCHIVE_EXTENSIONS):
             result = FileResult()  # Archives are never opened.
@@ -371,7 +392,7 @@ class _Analysis:
         if result.unread and not flows_only and (file, "unread_code") not in self.seen:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
-            weak = key[1] in _WEAK
+            weak = key[1] in _WEAK and result.unread != GIT_CONTENT
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
         lines: list[str] | None = None
@@ -434,9 +455,11 @@ class _Analysis:
         return self.signals
 
 
-def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str]) -> list[Signal]:
-    """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text."""
-    return _Analysis(paths, read, reasons).run()
+def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
+                  inside_git: Callable[[str], bool] | None = None) -> list[Signal]:
+    """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text.
+    `inside_git` says whether a path lies at or inside a `.git` entry of the skill."""
+    return _Analysis(paths, read, reasons, inside_git).run()
 
 
 class StaticFiles(dict):

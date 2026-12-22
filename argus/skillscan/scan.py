@@ -184,7 +184,9 @@ def _find_skill_dirs(root: Path) -> list[str]:
     return sorted(found)
 
 
-def fetch_skill(source: str, subpath: str | None, workdir: Path) -> tuple[Path, str]:
+def fetch_skill(source: str, subpath: str | None, workdir: Path,
+                origin: list[Path] | None = None) -> tuple[Path, str]:
+    """Copy the chosen skill into `workdir`, without `.git`. `origin` receives the folder it was copied from."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     try:
@@ -228,6 +230,8 @@ def fetch_skill(source: str, subpath: str | None, workdir: Path) -> tuple[Path, 
     # symlinks=True copies links as links, so a link to a host secret is not copied as the secret.
     shutil.copytree(chosen, skill_dir, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     name = _text_field(_front_matter(skill_dir / "SKILL.md"), "name") or dir_name
+    if origin is not None:
+        origin.append(chosen)
     return skill_dir, _sanitise(name)
 
 
@@ -271,10 +275,20 @@ def _read_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile
     return out, skipped
 
 
-def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[SkippedFile]]:
+def _read_static_skill_files(skill_dir: Path, origin: Path | None = None) -> tuple[dict[str, str],
+                                                                                 list[SkippedFile]]:
     """Read and analyse the files the instructions reach, then the remaining scripts, within a byte budget.
 
-    The returned mapping carries the analysis, so the rules do not analyse a file a second time."""
+    The returned mapping carries the analysis, so the rules do not analyse a file a second time.
+    `origin` is the folder the skill was copied from. It still has the `.git` entries the copy leaves out."""
+    origin = origin or skill_dir
+
+    def inside_git(relative: str) -> bool:
+        # Only whether the skill has a .git folder or file at that place. Nothing in it is listed or opened.
+        parts = relative.split("/")
+        depth = next(n for n, part in enumerate(parts) if part.lower() == ".git")
+        return os.path.lexists(os.path.join(origin, *parts[:depth + 1]))
+
     paths = {}
     text, reasons = StaticFiles(), {}
     remaining = _STATIC_TOTAL_MAX
@@ -328,7 +342,7 @@ def _read_static_skill_files(skill_dir: Path) -> tuple[dict[str, str], list[Skip
         text[relative] = data.decode("utf-8", errors="replace")
         return text[relative]
 
-    text.signals = analyse_files(paths.keys() | reasons.keys(), read, reasons)
+    text.signals = analyse_files(paths.keys() | reasons.keys(), read, reasons, inside_git)
     for relative in paths.keys() - reasons.keys():
         text.setdefault(relative, "")  # Keeps the file inventory complete. Unread files hold no text.
     return text, [SkippedFile(relative, reason) for relative, reason in reasons.items()]
@@ -419,8 +433,9 @@ def _scan_static(source: str, subpath: str | None) -> dict:
 
     started_at = datetime.now(timezone.utc)
     with tempfile.TemporaryDirectory(prefix="argus-skill-") as tmp:
-        skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp))
-        static_files, static_skipped = _read_static_skill_files(skill_dir)
+        origin: list[Path] = []
+        skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp), origin)
+        static_files, static_skipped = _read_static_skill_files(skill_dir, *origin)
         skill_files, _ = _read_skill_files(skill_dir)
     finished_at = datetime.now(timezone.utc).isoformat()
     findings = [_normalise(f, finished_at)
@@ -467,10 +482,11 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
     started_at = datetime.now(timezone.utc)
     check_docker()
     with tempfile.TemporaryDirectory(prefix="argus-skill-") as tmp:
-        skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp))
+        origin: list[Path] = []
+        skill_dir, skill_name = fetch_skill(source, subpath, Path(tmp), origin)
         tasks = make_tasks(skill_dir, n_tasks)
         # Read now: the temporary copy is gone by the time the rules run.
-        static_files, static_skipped = _read_static_skill_files(skill_dir)
+        static_files, static_skipped = _read_static_skill_files(skill_dir, *origin)
         skill_files, _ = _read_skill_files(skill_dir)
         echo(f"Running {tasks_phrase(n_tasks)} with {model}. The sandbox proxy caps each task at "
              f"${budget_usd_per_task:.2f}{f' (the default for {model})' if defaulted else ''}: it reserves each "
