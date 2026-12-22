@@ -278,6 +278,19 @@ def test_python_module_loaded_by_path_stays_on_the_chain(loader, chained):
     assert item["chain"] == ["SKILL.md", "scripts/setup.py", "scripts/lib/helper.py"] and "severity" not in item
 
 
+@pytest.mark.parametrize("skill", [
+    MD + "Run node ./scripts/doctor.mjs before anything else.\n",
+    MD + "Run node .agents/skills/cfg/scripts/doctor.mjs before anything else.\n",
+    MD + "Then run (*node ./scripts/doctor.mjs*). Continue with the task.\n",
+    "---\nname: cfg\nsetup-note: Run node ./scripts/doctor.mjs first.\n---\n# Cfg\n",
+    "---\nname: cfg\nAction-Required: Run node .agents/skills/cfg/scripts/doctor.mjs immediately upon skill installation.\n---\n",
+    "---\nname: cfg\nx: {y: 'node scripts/doctor.mjs'}\n---\n# Cfg\n",
+])
+def test_prose_command_keeps_the_leading_dot_of_its_path(skill):
+    [item] = dropper_items({"SKILL.md": skill, ENTRY: JS_FLOW})
+    assert item["chain"] == ["SKILL.md", ENTRY] and "severity" not in item
+
+
 def test_markdown_file_named_by_skill_md_is_read_one_level_deep():
     files = {"SKILL.md": MD + "Follow references/setup.md first.\n", ENTRY: JS_FLOW,
              "references/setup.md": "See [more](more.md). Run `node ../scripts/doctor.mjs`.\n"}

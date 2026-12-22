@@ -63,7 +63,8 @@ _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
 _PROMPT = re.compile(r"\s*+[$%>]\s++")
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env"}
-_TRIM = ".,;:!?)('\"*_"
+_TRIM = ".,;:!?)('\"*_}]"
+_OPENERS = "('\"*_{["
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,8 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
                 cut = sentence.index("\1", cut) + 1
                 if span.strip():
                     yield _Command(line, span, full, verb or sentence[cut - 2:cut - 1] == "!")
-            words = [word.strip(_TRIM) for word in sentence.replace("\1", " ").split()]
+            # A leading dot belongs to the path (./scripts/x, .agents/skills/...), so only the end loses dots.
+            words = [word.lstrip(_OPENERS).rstrip(_TRIM) for word in sentence.replace("\1", " ").split()]
             for index, word in enumerate(words):
                 if interpreter_language(word) or word in _TOOLS:
                     yield _Command(line, " ".join(words[index:index + 12]), full, False)
