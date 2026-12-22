@@ -7,6 +7,9 @@
 Files with a recorded time in ci_shard_durations.json are packed greedily, slowest
 first, into the lightest shard. Any other file, such as a new one, goes to the shard
 picked by a hash of its path. There is no list to maintain.
+
+The recorded times are seconds per file from a CI run with `--durations=0`. They only
+balance the shards, so stale or missing entries cost time, never coverage.
 """
 from __future__ import annotations
 
@@ -42,7 +45,7 @@ def assign(files: list[str], total: int, durations: dict[str, float]) -> list[li
 
 
 def load_durations() -> dict[str, float]:
-    return json.loads(DURATIONS.read_text()) if DURATIONS.exists() else {}
+    return json.loads(DURATIONS.read_text())
 
 
 def collect(args: list[str]) -> list[str]:

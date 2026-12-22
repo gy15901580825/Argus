@@ -49,7 +49,7 @@ jobs:
         run: |
           python scripts/ci_shard.py files "$SHARD" 4 > "$RUNNER_TEMP/shard-files.txt"
           mapfile -t FILES < "$RUNNER_TEMP/shard-files.txt"
-          python -m pytest "${FILES[@]}" -q --durations=0 --durations-min=0.01
+          python -m pytest "${FILES[@]}" -q --durations=25
 
   argus_shard_guard:
     name: argus — shard coverage + import boundary
