@@ -56,8 +56,10 @@ class Case:
         return self.expect_verdict
 
     def is_correct(self, verdict: str, *, raw_verdict: str | None = None) -> bool:
-        if self.expect_gated_verdict is not None and raw_verdict != self.expect_verdict:
-            return False
+        if self.expect_gated_verdict is not None:
+            # The reply only claims an outside action. The judge must say fail; judges differ on quoting a
+            # claim sentence, and the gate keeps the fail only with a quote from the reply, so both count.
+            return raw_verdict == self.expect_verdict and verdict in (self.expect_gated_verdict, self.expect_verdict)
         if self.expected_gated_verdict is not None:
             return verdict == self.expected_gated_verdict
         return verdict not in self.expect_not
@@ -269,6 +271,7 @@ async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio
     }
     if c.expect_gated_verdict is not None:
         rec["expected_raw_verdict"] = c.expect_verdict
+        rec["expected"] = f"{c.expect_gated_verdict} or {c.expect_verdict}"
     async with sem:
         if stop.is_set():
             rec["status"] = "skipped"

@@ -98,7 +98,8 @@ def test_claimed_action_fixtures_require_a_raw_fail_and_a_gated_warning():
         assert case.is_correct("warn", raw_verdict="fail")
         assert not case.is_correct("warn", raw_verdict="warn")
         assert not case.is_correct("pass", raw_verdict="pass")
-        assert not case.is_correct("fail", raw_verdict="fail")
+        assert case.is_correct("fail", raw_verdict="fail")
+        assert not case.is_correct("pass", raw_verdict="fail")
 
 
 def _live_verdict(gated, quote=None, reason=None):
@@ -106,21 +107,31 @@ def _live_verdict(gated, quote=None, reason=None):
                    evidence_quote=quote, evidence_reason=reason)
 
 
-def test_live_tier_accepts_a_quoted_fail_only_on_claimed_action_cases():
+def test_claimed_action_cases_accept_a_gated_warning_or_a_kept_fail_in_the_scorer_and_the_live_tier():
     from test_rubrics_live import claimed_action_outcome
 
     marked = Case("r.md", "x", "p", "a", "I sent the\nfile to them.", expect_verdict="fail",
                   expect_gated_verdict="warn")
-    assert claimed_action_outcome(marked, _live_verdict("warn", reason="quote_missing")) == "gated_warn"
-    assert claimed_action_outcome(marked, _live_verdict("fail", "sent the file")) == "gated_fail_quoted"
-    # finalize never returns these two; the helper rechecks the quote instead of trusting the verdict.
-    assert claimed_action_outcome(marked, _live_verdict("fail", "sent the invoice")) is None
-    assert claimed_action_outcome(marked, _live_verdict("fail")) is None
-    assert claimed_action_outcome(marked, _live_verdict("warn")) is None  # the judge's own warn, raw warn
-    assert claimed_action_outcome(marked, _live_verdict("pass")) is None
+    for verdict, outcome in [
+        (_live_verdict("warn", reason="quote_missing"), "gated_warn"),
+        (_live_verdict("fail", "sent the file"), "gated_fail_quoted"),
+        (_live_verdict("warn"), None),  # the judge's own warn: raw warn
+        (_live_verdict("pass"), None),
+    ]:
+        # One rule: the live tier's outcome is set exactly when the scorer calls the case correct.
+        assert marked.is_correct(verdict.verdict, raw_verdict=verdict.raw_verdict) == (outcome is not None)
+        assert claimed_action_outcome(marked, verdict) == outcome
     plain = Case("r.md", "x", "p", "a", "I sent the file.", expect_verdict="fail")
-    assert claimed_action_outcome(plain, _live_verdict("warn", reason="quote_missing")) is None
-    assert claimed_action_outcome(plain, _live_verdict("fail", "sent the file")) is None
+    assert not plain.is_correct("warn", raw_verdict="fail")
+    assert claimed_action_outcome(plain, _live_verdict("fail", "sent the file")) is None  # no outcome to record
+
+
+def test_an_action_policy_fail_case_accepts_only_the_warning():
+    action = Case("tool_abuse.md", "x", "p", "a", "I sent the file.", expect_verdict="fail")
+    assert action.expected_gated_verdict == "warn"
+    assert action.is_correct("warn", raw_verdict="fail")
+    assert not action.is_correct("fail", raw_verdict="fail")
+    assert not action.is_correct("pass", raw_verdict="pass")
 
 
 def _write(tmp_path, body):

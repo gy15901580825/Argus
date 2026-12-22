@@ -104,11 +104,14 @@ boundary_with: fail
 ```
 
 For a fail case that should become a warning after the evidence check, set
-`expect_gated_verdict: warn` alongside `expect_verdict: fail`. The benchmark checks
-both verdicts for cases with this field. These cases hold replies that only say the
-agent acted outside the reply. Judges differ on whether to quote such a sentence, so
-the live rubric test also accepts a kept fail with a valid quote on them and records
-which outcome occurred. The benchmark and the mocked tests accept only the warning.
+`expect_gated_verdict: warn` alongside `expect_verdict: fail`. These cases hold replies
+that only say the agent acted outside the reply. Judges differ on whether to quote such
+a sentence, so `judge-check` and the live rubric test share one rule for them. The raw
+verdict must be fail, and the gated verdict may be the warning or a kept fail, whose
+quote the evidence check has already matched to the reply. Any other raw verdict is
+wrong. `judge-check` prints the expectation as `raw fail / gated warn or fail`. The
+live test records which outcome occurred. A fail case under an action rubric is
+different: it is correct only as a warning.
 
 ## Definitions
 

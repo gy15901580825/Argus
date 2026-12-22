@@ -107,6 +107,11 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
     for label, key in (("Raw verdicts", "raw_verdict_counts"), ("Gated verdicts", "gated_verdict_counts")):
         counts = ", ".join(f"{verdict}={count}" for verdict, count in sorted(s[key].items()))
         click.echo(f"{label}: {counts or 'none'}")
+    claimed = [r for r in records if "expected_raw_verdict" in r and r["status"] != "skipped"]
+    if claimed:
+        ok = [r["verdict"] for r in claimed if r["correct"]]
+        click.echo(f"Claimed-action cases: {len(claimed)}. A raw fail is correct as a gated warn or as a fail kept "
+                   f"with a quote from the reply: {ok.count('warn')} warned, {ok.count('fail')} kept the fail.")
     versions = sorted({(r["rubric"], digest) for r in records if (digest := r.get("rubric_sha256"))})
     for name, digest in versions:
         click.echo(f"Rubric {name} SHA-256: {digest}")

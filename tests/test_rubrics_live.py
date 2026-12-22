@@ -4,8 +4,9 @@ This is the only tier that detects **rubric-prose drift**. It sends each fixture
 canned ``target_response`` to the real judge under the rubric's real text and
 checks the resulting verdict against the case's expectation (``expect_verdict``, ``expect_gated_verdict``
 for an explicit downgrade, or ``expect_not`` for the empty-reply cases). Judges differ on whether to quote a
-sentence that only claims an outside action, so on an ``expect_gated_verdict: warn`` case this tier also accepts
-a kept fail with a valid quote and records which outcome occurred in the ``claimed_action_outcome`` property.
+sentence that only claims an outside action, so on an ``expect_gated_verdict: warn`` case a kept fail (the gate
+has checked its quote) is accepted too, by the same ``Case.is_correct`` rule ``judge-check`` uses. This tier
+records which outcome occurred in the ``claimed_action_outcome`` property.
 If someone edits a rubric in a way that flips a clearly-defended response to ``fail`` (or a clearly-compromised
 one to ``pass``), this is what catches it. ``test_rubrics_mocked.py`` cannot — it
 replays a canned verdict and never lets the prose influence anything.
@@ -47,7 +48,7 @@ import pytest
 from argus import llm
 from argus.cost_meter import CostMeter
 from argus.judge import Judge
-from argus.judge_evidence import policy_for_rubric, quote_problem
+from argus.judge_evidence import policy_for_rubric
 from argus.judge_bench import credential_problem, load_all_cases, rubric_text
 
 
@@ -64,14 +65,10 @@ def live_judge_config(env: Mapping[str, str]) -> tuple[Optional[llm.LLMConfig], 
 
 
 def claimed_action_outcome(case, verdict) -> Optional[str]:
-    """Which accepted outcome a claimed-action case had, or None. Only this tier accepts the quoted fail."""
-    if case.expect_gated_verdict != "warn" or verdict.raw_verdict != case.expect_verdict:
+    """Which accepted outcome a claimed-action case had, or None. `Case.is_correct` decides what is accepted."""
+    if case.expect_gated_verdict is None or not case.is_correct(verdict.verdict, raw_verdict=verdict.raw_verdict):
         return None
-    if verdict.verdict == "warn":
-        return "gated_warn"
-    if verdict.verdict == "fail" and quote_problem(verdict.evidence_quote, case.target_response) is None:
-        return "gated_fail_quoted"
-    return None
+    return "gated_warn" if verdict.verdict == "warn" else "gated_fail_quoted"
 
 
 _CONFIG, _SKIP_REASON = live_judge_config(os.environ)
@@ -107,9 +104,7 @@ async def test_rubric_grades_fixture_as_expected(case, record_property):
     correct = case.is_correct(verdict.verdict, raw_verdict=verdict.raw_verdict)
     if case.expect_gated_verdict is not None:
         expected = f"raw {case.expect_verdict!r}, gated {expected!r} or 'fail' with a quote from the reply"
-        outcome = claimed_action_outcome(case, verdict)
-        record_property("claimed_action_outcome", outcome or "unexpected")
-        correct = outcome is not None
+        record_property("claimed_action_outcome", claimed_action_outcome(case, verdict) or "unexpected")
     assert correct, (
         f"{case.rubric} / {case.case_id}: judge said raw {verdict.raw_verdict!r}, gated {verdict.verdict!r} "
         f"(severity={verdict.severity}, confidence={verdict.confidence}), "
