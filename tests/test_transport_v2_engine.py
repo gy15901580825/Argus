@@ -621,7 +621,7 @@ async def test_poll_deadline_covers_sleep_and_preserves_run_id(monkeypatch):
     async def record_sleep(delay):
         sleeps.append(delay)
 
-    monkeypatch.setattr(engine_v2, "_sleep", record_sleep)
+    monkeypatch.setattr(engine_v2.asyncio, "sleep", record_sleep)
 
     async def submitted(request):
         return web.json_response({"run_id": "job-1", "status": "PENDING"}, status=202)
@@ -637,7 +637,7 @@ async def test_poll_deadline_covers_sleep_and_preserves_run_id(monkeypatch):
         # The interval exceeds the whole budget, so the second poll's wait can
         # never fit. The budget itself is far above any real request time: the
         # timeout comes from the deadline check, not from a slow machine.
-        data["timeout"] = {"total_deadline_s": 30, "read_s": 1}
+        data["timeout"] = {"total_deadline_s": 30}
         data["delivery"]["interval_s"] = 60
         result = await runtime(data).attempt(TransportContext(prompt="normal task"))
         assert result.reason_code.value == "timeout"
