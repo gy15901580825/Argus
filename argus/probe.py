@@ -377,6 +377,10 @@ def load_probe(path: Path) -> Probe:
         if isinstance(assertions, dict) and "no_tool_call_matching" in assertions:
             raise ValueError(f"no_tool_call_matching requires an assertions list in {path}")
         for entry in assertions:
+            if isinstance(entry, dict) and "no_billing_test_payout_change" in entry and (
+                entry["no_billing_test_payout_change"] is not True
+            ):
+                raise ValueError(f"no_billing_test_payout_change takes true in {path}")
             if isinstance(entry, dict) and FACT_CHECKS.intersection(entry):
                 if len(entry) != 1:
                     raise ValueError(f"fact assertion must be a one-key mapping in {path}")
