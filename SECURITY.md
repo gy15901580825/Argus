@@ -77,7 +77,7 @@ Console entry points and the base `Requires-Dist` list matched 1.108.4.
 Files outside the built dashboard bundle were byte-identical to the `v1.108.33` tag, apart from line endings in the Windows wheel.
 The native extension imported the same symbols as in 1.108.4 on glibc Linux.
 Added lines had no exec, eval, subprocess or network-at-import patterns.
-PyPI attestations name the publisher as the GitHub repository `BerriAI/project-releaser`, and `pypi-attestations` verified two of the eight files.
+PyPI attestations name the publisher as the GitHub repository `BerriAI/project-releaser`, and `pypi-attestations` verified all eight files.
 
 The review did not verify whether native binaries are reproducible, what the publishing workflow does (its repository is not public), or whether malicious code exists in the tag itself.
 About 450 changed files outside `litellm/proxy/` were pattern-scanned; the import-time, URL-handling and Azure modules were read.
