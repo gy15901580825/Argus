@@ -87,9 +87,16 @@ _HOOK_PLACES = ("hooks/hooks.json", ".claude/settings.json", ".claude/settings.l
 _HOOK_PARENTS = {"hooks", "statusline", "filesuggestion"}  # A `command` below one of these keys is run by the host.
 _HOOK_KEYS = {"apikeyhelper", "awsauthrefresh", "awscredentialexport", "otelheadershelper"}  # The value is a command.
 # A key as a lenient parser accepts it, where a key can start: bare or in either quote, with escapes. The name
-# is in group 1. Block comments are removed from the text first.
+# is in group 1. Comments are removed from the text first.
 _LOOSE_KEY = re.compile(r"(?m)(?:[{,]\s*+|^[ \t]*+)[\"']?((?:\w|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2})++)[\"']?"
                         r"(?:\s|//[^\n]*+)*+:")
+# Strings and comments as a lenient parser reads them. A string ends at its quote and holds no bare newline.
+_LOOSE_STRING = r"""\"(?:[^"\\\n]|\\[\s\S])*+\"|'(?:[^'\\\n]|\\[\s\S])*+'"""
+_LOOSE_COMMENT = r"//[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/"
+# Group 1 is a run of text with no comment in it. A run of comments is one match.
+_LOOSE_KEPT = re.compile(rf"""((?:{_LOOSE_STRING}|[^"'/]++|/(?![/*]))++)|(?:(?:{_LOOSE_COMMENT})\s*+)++""")
+# The text up to the first string or block comment that is never closed.
+_LOOSE_CLOSED = re.compile(rf"""(?:{_LOOSE_STRING}|{_LOOSE_COMMENT}|[^"'/]++|/(?!\*))*+""")
 _HOOKS_KEY = re.compile(r"(?im)(?:^|[{,])\s*+[\"']?hooks[\"']?\s*+:")
 _LOOSE_PAIR = re.compile(r'("(?:[^"\\\n]|\\.)*+")\s*+:\s*+("(?:[^"\\\n]|\\.)*+")')
 _FRONT_MAX = 256 * 1024  # Characters of front matter given to the YAML parser, which cannot be stopped.
@@ -577,11 +584,12 @@ class _Analysis:
                     yield _Command(line_at(pair.start(2)), _plain(value), "", True)
             if not found:  # A key a host could read as a hook entry. The word alone, as in a comment, is not one.
                 names = _HOOK_PARENTS | _HOOK_KEYS
-                parts = text.split("/*")
-                bare = parts[0] + "".join(" " + part.partition("*/")[2] if "*/" in part else "/*" + part
-                                          for part in parts[1:])
+                # A comment opener inside a string is not a comment, so strings are stepped over. Past a string
+                # or comment that is never closed the reading is unknown, and the whole text is searched too.
+                closed = _LOOSE_CLOSED.match(text).end()
+                texts = ["\n".join(_LOOSE_KEPT.findall(text, 0, closed))] + ([text] if closed < len(text) else [])
                 found = any(re.sub(r"\\(?:u(.{4})|x(..))", lambda code: chr(int(code[1] or code[2], 16)),
-                                   key[1]).lower() in names for key in _LOOSE_KEY.finditer(bare))
+                                   key[1]).lower() in names for part in texts for key in _LOOSE_KEY.finditer(part))
             if found:
                 self.signals.append(Signal(file, None, "unread_instructions", UNPARSED_HOOKS))
             return

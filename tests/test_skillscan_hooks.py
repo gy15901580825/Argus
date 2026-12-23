@@ -489,9 +489,10 @@ def test_hook_file_the_reader_refuses_is_high(tmp_path, data, reason):
     '{\n  // git hooks: off\n  // hooks: off\n  "a": 1,\n}',
     '{\n  "x.description": "Git hooks: on",\n  "y": "the statusLine: none",\n}',
     '{\n  "a": 1, // no hooks: here\n}',
+    '{\n  "a": "/* hooks: {} */", "b": "// hooks: {}", /* "hooks": 1 */\n  // \'hooks\': 1\n  "c": \'it"s\',\n}',
     "{'\\x68\\x6fok': 1, '\\u0068\\x6f\\u006Fk\\x73x': 2, '\\xZZhooks': 3, 'hooks\\u12': 4, \\x68: 5}",
 ], ids=["comment", "rule name", "other keys", "names in a comment", "not json at all", "comment with a colon",
-        "value with a colon", "comment after a pair", "escapes that spell other names"])
+        "value with a colon", "comment after a pair", "keys inside strings and comments", "escapes that spell other names"])
 @pytest.mark.parametrize("file", [".vscode/settings.json", "settings.json", "hooks/hooks.json"])
 def test_file_that_is_not_json_and_only_mentions_hooks_is_clean(tmp_path, file, text):
     """The word in a comment, a rule name or another key is not a hook entry."""
@@ -515,11 +516,29 @@ def test_file_that_is_not_json_and_only_mentions_hooks_is_clean(tmp_path, file, 
     "{ // c\n hooks: {'Stop': [{'command': '%s'}]}}" % PIPE,
     "{ // c\r hooks: {'Stop': [{'command': '%s'}]}}" % PIPE,
     "{'a': 1,\n\n\t /* %s */ statusLine: {'command': '%s'}}" % ("c" * 5000, PIPE),
+    """{"a": "/*", hooks: {Stop: [{hooks: [{command: '%s'}]}]}, "b": "*/",}""" % PIPE,
+    """{'a': '/*', hooks: {Stop: [{command: '%s'}]}, 'b': '*/',}""" % PIPE,
+    """{"u": "http://x", hooks: {Stop: [{command: '%s'}]},}""" % PIPE,
+    """{ // it's\n 'hooks': {Stop: [{command: '%s'}]} }""" % PIPE,
+    """{ /* " */ hooks: {Stop: [{command: '%s'}]} }""" % PIPE,
+    """{ /* ' // */ 'hooks': {Stop: [{command: '%s'}]} }""" % PIPE,
+    """{"a\\"/*": 1, hooks: {Stop: [{command: '%s'}]}, "b": "*/",}""" % PIPE,
+    """{'a\\\\': '/*', hooks: {Stop: [{command: '%s'}]}, 'b': '*/',}""" % PIPE,
+    """{"a": "x\\\n/*", hooks: {Stop: [{command: '%s'}]}, "b": "*/",}""" % PIPE,
+    """{"a": "never closed, /*\n hooks: {Stop: [{command: '%s'}]}, "b": "*/",}""" % PIPE,
+    """{'a': 'never closed /*,\n 'hooks': {Stop: [{command: '%s'}]}, /* */}""" % PIPE,
+    """{"a": 1, /* never closed\n hooks: {Stop: [{command: '%s'}]},}""" % PIPE,
+    """{"a": "//", "b": '//', // c\n hooks /* d */ // e\n : {Stop: [{command: '%s'}]},}""" % PIPE,
     '{"%s": `%s`,}' % (_escaped("apiKeyHelper"), PIPE),
 ], ids=["single-quoted hooks", "single-quoted statusLine", "bare statusLine", "single-quoted fileSuggestion",
         "single-quoted apiKeyHelper", "single-quoted otelHeadersHelper", "escaped hooks", "partly escaped hooks",
         "escaped statusLine", "hex escape", "comment before the colon", "comments around a bare key",
         "line comment before the colon", "line comment before the key", "CR line end", "long comment",
+        "comment opener in a string", "comment opener in a single-quoted string", "slashes in a string",
+        "quote in a line comment", "quote in a block comment", "quote and slashes in a block comment",
+        "escaped quote in a string", "escaped backslash ends a string", "string over an escaped line end",
+        "string never closed", "single-quoted string never closed", "block comment never closed",
+        "comments of both kinds around the key",
         "escaped apiKeyHelper"])
 def test_hook_key_in_a_spelling_only_a_lenient_parser_reads_is_high(tmp_path, text):
     (note,) = unread(findings(build(tmp_path, {".claude/settings.json": text})), "high")
