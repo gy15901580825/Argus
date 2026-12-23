@@ -34,6 +34,7 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"}
 INTERPRETERS = {
     "node": "js", "nodejs": "js", "bun": "js", "deno": "js", "tsx": "js", "ts-node": "js",
     "python": "python", "python2": "python", "python3": "python", "pypy": "python", "pypy3": "python",
+    "py": "python",  # The Windows launcher: py -3.11 -m pip.
     "pwsh": "powershell", "powershell": "powershell", "ruby": "ruby", "perl": "perl",
     "php": "php", "osascript": "applescript", "lua": "lua", "rscript": "r",
     **{name: "shell" for name in SHELLS},
@@ -77,7 +78,7 @@ class FileResult:
 
 
 def interpreter_language(name: str) -> str | None:
-    name = posixpath.basename(name).lower()
+    name = posixpath.basename(name).lower().removesuffix(".exe")
     name = re.sub(r"(?<=[a-z])[\d.]+$", "", name) if name.startswith(("python", "pypy")) else name
     return INTERPRETERS.get(name)
 
@@ -88,7 +89,9 @@ def code_flag(language: str | None, flag: str) -> bool:
         return bool(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag))
     if language == "powershell":
         return flag.lower() in ("-command", "-c", "-encodedcommand", "-enc", "-ec", "-e")
-    return flag in {"js": ("-e", "--eval", "-p", "--print"), "python": ("-c",), "php": ("-r",),
+    if language == "python":  # -c, and -Ic: the options before `c` in one word take no value.
+        return bool(re.fullmatch(r"-[bBdEhiIOqsSuvx]*c", flag))
+    return flag in {"js": ("-e", "--eval", "-p", "--print"), "php": ("-r",),
                     "applescript": ("-e",)}.get(language or "", ("-e", "-E"))
 
 
