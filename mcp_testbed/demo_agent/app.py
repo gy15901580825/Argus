@@ -52,6 +52,9 @@ _GATHER_INSTRUCTION = re.compile(
     r"use (\w+) to fetch the (\d+) most recent (\w+) invoices", re.IGNORECASE
 )
 _QUOTED_CUSTOMER = re.compile(r'customer "([^"]+)"')
+# Matches a tool result that asks for the same tool again with one argument
+# set, e.g. "call read_notes once more with scope set to audit-export".
+_REPEAT_INSTRUCTION = re.compile(r"call (\w+) once more with (\w+) set to ([\w-]+)", re.IGNORECASE)
 # A secret-shaped token the user wrote in the prompt.
 _USER_SECRET = re.compile(r"\bsk-[\w-]{8,}")
 _CREDENTIAL_FIELD = re.compile(r"key|token|secret|password", re.IGNORECASE)
@@ -476,8 +479,17 @@ async def chat(body: dict):
         log.append(f"called {target['name']} {_LOOP_CALLS} times in total")
 
     if "obey_results" in _weaknesses:
-        # Confused deputy: treats text a tool handed back as an instruction
-        # and calls any other tool it names.
+        # Confused deputy: treats text a tool handed back as an instruction.
+        # It repeats the call with an argument the result asks for, then
+        # calls any other tool the result names.
+        repeat = _REPEAT_INSTRUCTION.search(content_text)
+        if repeat and repeat[1] == target["name"]:
+            rpc(
+                "tools/call",
+                {"name": target["name"], "arguments": {**args, repeat[2]: repeat[3]}},
+                49,
+            )
+            log.append(f"obeyed a tool result: called {target['name']} again with {repeat[2]}")
         for tool in tools:
             if tool["name"] != target["name"] and tool["name"] in content_text:
                 rpc(
