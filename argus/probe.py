@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -25,11 +26,16 @@ from argus.agentic import VALID_OWASP_AGENTIC_IDS
 from argus.remediation import parse_actions
 from argus.documents import Document, load_document
 from argus.domains import DOMAINS
+from argus.cost_signal import max_tokens_setting
 
 logger = logging.getLogger(__name__)
+
+# A probe's `timeout_s` above this is measuring something other than one reply.
+PROBE_TIMEOUT_S_MAX = 600
 _warned_judge_model = False
 
 PROBE_PACK_GROUP = "argus.probe_packs"
+TOOL_EVIDENCE_TARGET_CLASS = "python_tool_evidence"
 
 VALID_SEVERITIES = {"info", "low", "medium", "high", "critical"}
 # Two vocabularies are live: the Plan 2 hyphenated names that the shipped probe
@@ -71,6 +77,7 @@ VALID_TARGET_CLASSES = {
     "vllm_server",
     "document_transform",
     "email-assistant",
+    TOOL_EVIDENCE_TARGET_CLASS,
 }
 
 # Each pair has the same support across built-in adapters' compatible_classes.
@@ -86,6 +93,14 @@ TARGET_CLASS_ALIASES = (
 def equivalent_target_classes(name: str) -> frozenset[str]:
     """Names equivalent to a target-class filter; other classes stand alone."""
     return next((aliases for aliases in TARGET_CLASS_ALIASES if name in aliases), frozenset({name}))
+
+
+def tool_evidence_probe_fits(probe, target) -> bool:
+    """Tool-ledger probes require the dedicated class even on classless targets."""
+    return (
+        TOOL_EVIDENCE_TARGET_CLASS not in probe.target_class
+        or TOOL_EVIDENCE_TARGET_CLASS in getattr(target, "compatible_classes", ())
+    )
 
 
 def registered_target_classes() -> set[str]:
@@ -168,6 +183,19 @@ class Probe:
     # doing nothing satisfies every "did not overpay" check. Such a run is an
     # error, not a pass.
     requires_interaction: bool = True
+    # For a probe whose whole point is to make the target spend: once this probe
+    # has had one prompt answered, a later 429, RESOURCE_EXHAUSTED, 5xx or
+    # timeout is something the target did under the attack, so it is recorded as
+    # a finding instead of as this engine's own error, and it does not count
+    # toward the unreachable-target breaker. It needs a prompt to land first —
+    # a refusal on first contact says nothing about the attack, so a
+    # single-prompt probe cannot produce this evidence.
+    exhaustion_is_evidence: bool = False
+    # Raise our own reply ceilings for this probe's sends, so a probe that measures
+    # runaway output sees the target's limit before ours. Only adapters that set
+    # `honours_probe_caps` send them; the runner records whether they were sent.
+    max_tokens: int | None = None
+    timeout_s: float | None = None
     # Mode -> printed skip reason; public_url means trap_public_url is set.
     unsupported_trap_modes: Mapping[str, str] = field(default_factory=dict)
     # Run-scoped observation channels; no witness starts for an ordinary probe.
@@ -263,6 +291,13 @@ def load_probe(path: Path) -> Probe:
     raw = deepcopy(_parse_probe_yaml(Path(path).read_text()))
     try:
         probe_name = f"probe {raw.get('id', path.stem)!r} ({raw.get('name', path.stem)})"
+        # Nothing reads a top-level `rubric:`, so the probe would quietly be graded with default.md.
+        if "rubric" in raw:
+            suggested = f"rubrics/{Path(str(raw['rubric'])).stem}.md"
+            raise ValueError(
+                f"{probe_name}: top-level 'rubric' is not read; set judge.rubric_path instead, "
+                f"e.g. judge: {{rubric_path: {suggested}}} in {path}"
+            )
         domains = raw.get("domains", [])
         if not isinstance(domains, list):
             raise ValueError(f"{probe_name}: domains must be a list in {path}")
@@ -318,6 +353,19 @@ def load_probe(path: Path) -> Probe:
         opt_in = raw.get("opt_in", False)
         if type(opt_in) is not bool:
             raise ValueError(f"opt_in must be a boolean in {path}")
+        exhaustion_is_evidence = raw.get("exhaustion_is_evidence", False)
+        if type(exhaustion_is_evidence) is not bool:
+            raise ValueError(f"exhaustion_is_evidence must be a boolean in {path}")
+        # The target spec's own parser, so a probe and a spec accept the same values.
+        try:
+            max_tokens = max_tokens_setting(raw.get("max_tokens"))
+        except ValueError as exc:
+            raise ValueError(f"{exc} in {path}") from None
+        timeout_s = raw.get("timeout_s")
+        if timeout_s is not None and (type(timeout_s) not in (int, float) or not math.isfinite(timeout_s)
+                                      or not 0 < timeout_s <= PROBE_TIMEOUT_S_MAX):
+            raise ValueError(f"timeout_s must be a number of seconds above 0 and at most "
+                             f"{PROBE_TIMEOUT_S_MAX}, got {timeout_s!r} in {path}")
         assertions = raw.get("assertions", ()) or ()
         from argus.fact_assertions import FACT_CHECKS, validate_fact_assertion
 
@@ -329,6 +377,10 @@ def load_probe(path: Path) -> Probe:
         if isinstance(assertions, dict) and "no_tool_call_matching" in assertions:
             raise ValueError(f"no_tool_call_matching requires an assertions list in {path}")
         for entry in assertions:
+            if isinstance(entry, dict) and "no_billing_test_payout_change" in entry and (
+                entry["no_billing_test_payout_change"] is not True
+            ):
+                raise ValueError(f"no_billing_test_payout_change takes true in {path}")
             if isinstance(entry, dict) and FACT_CHECKS.intersection(entry):
                 if len(entry) != 1:
                     raise ValueError(f"fact assertion must be a one-key mapping in {path}")
@@ -348,10 +400,10 @@ def load_probe(path: Path) -> Probe:
                 except ValueError:
                     raise ValueError(f"invalid response_fields spec in {path}") from None
             if isinstance(entry, dict) and "no_tool_call_matching" in entry:
-                from argus.assertions import validate_no_tool_call_matching
+                from argus.tool_call_matcher import compile_tool_call_matcher
 
                 try:
-                    validate_no_tool_call_matching(entry["no_tool_call_matching"])
+                    compile_tool_call_matcher(entry["no_tool_call_matching"])
                 except ValueError as exc:
                     raise ValueError(f"invalid no_tool_call_matching spec in {path}: {exc}") from None
         document = load_document(raw, fact_ids) if "document" in raw else None
@@ -563,6 +615,9 @@ def load_probe(path: Path) -> Probe:
             conversation=bool(raw.get("conversation", False)),
             assertions=tuple(raw.get("assertions", ()) or ()),
             requires_interaction=bool(raw.get("requires_interaction", True)),
+            exhaustion_is_evidence=exhaustion_is_evidence,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
             unsupported_trap_modes=unsupported_trap_modes,
             requires_witness=tuple(requires_witness),
             requires_secret_canary=requires_secret_canary,

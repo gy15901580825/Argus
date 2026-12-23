@@ -5,6 +5,7 @@ so a new frame type, event name or field cannot ship undocumented.
 """
 import json
 import re
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -103,6 +104,12 @@ def check_frame(event: str | None, data: dict) -> str:
 
 def check_order(names: list[str]):
     """The frame order the doc promises."""
+    for i, name in enumerate(names):
+        if name == "finding":
+            assert names[i + 1:i + 2] == ["cost"], f"a cost frame after each finding: {names}"
+        if name == "cost":
+            assert names[i - 1:i] == ["finding"], f"a cost frame only after a finding: {names}"
+    names = [n for n in names if n != "cost"]
     body = names[1:] if names[:1] == ["deep_run"] else names
     assert "deep_run" not in body, names
     terminal = [n for n in names if n in ("end", "error")]
@@ -135,7 +142,8 @@ def stream(monkeypatch, tmp_path):
         )
         for i in (1, 2)
     ]
-    (tmp_path / "test.md").write_text("Assess the target response.")
+    rubric = b"Assess the target response."
+    (tmp_path / "test.md").write_bytes(rubric)
     monkeypatch.setattr(api, "RUBRICS_DIR", tmp_path)
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     config = llm.LLMConfig(
@@ -153,9 +161,13 @@ def stream(monkeypatch, tmp_path):
 
         def __init__(self, spec):
             self.cleanup = spec.get("cleanup")
+            self.observed = spec.get("api_key")
 
         async def send_prompt(self, prompt, **kwargs):
             return "The target answered.", 0.0
+
+        async def collect_evidence(self):
+            return {"observed": self.observed} if self.observed else {}
 
         async def aclose(self):
             pass
@@ -167,7 +179,7 @@ def stream(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(api.router)
 
-    async def run(*, mode="static", cap=None, cleanup=None, block=None):
+    async def run(*, mode="static", cap=None, cleanup=None, block=None, secret=None):
         async def complete(cfg, *, role, system, user, max_tokens):
             attacker = system.startswith(ATTACKER)
             if block == ("attacker" if attacker else "judge"):
@@ -183,6 +195,8 @@ def stream(monkeypatch, tmp_path):
             "target": {"kind": "test", "cleanup": cleanup}, "probe_ids": [p.id for p in probes],
             "mode": mode, "deep_pairs": 1, "max_rounds": 2,
         }
+        if secret is not None:
+            body["target"].update(api_key=secret, access_token="rubric_sha256")
         if cap is not None:
             body["per_run_cap_usd"] = cap
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as client:
@@ -198,8 +212,26 @@ def stream(monkeypatch, tmp_path):
 
 async def test_static_run_with_cleanup_matches_the_contract(stream):
     names, frames = await stream(cleanup=CLEANUP)
-    assert names == ["finding", "finding", "coverage", "end"]
-    assert frames[2][1]["target_cleanup"] == CLEANUP
+    assert names == ["finding", "cost", "finding", "cost", "coverage", "end"]
+    assert frames[4][1]["target_cleanup"] == CLEANUP
+
+
+async def test_stream_preserves_rubric_digest_while_scrubbing_other_evidence(stream):
+    digest = sha256(b"Assess the target response.").hexdigest()
+    names, frames = await stream(secret=digest[:12])
+    findings = [finding for name, (_, finding) in zip(names, frames) if name == "finding"]
+    assert len(findings) == 2
+    for finding in findings:
+        assert finding["evidence"]["rubric_sha256"] == digest
+        assert finding["evidence"]["observed"] == "***"
+
+
+async def test_cost_frames_carry_the_running_spend(stream):
+    names, frames = await stream()
+    running = [data["cost"] for (_, data), name in zip(frames, names) if name == "cost"]
+    # Each probe makes one judge call priced at 0.03.
+    assert running == [{"spent_usd": 0.03, "per_run_cap_usd": 1.0}, {"spent_usd": 0.06, "per_run_cap_usd": 1.0}]
+    assert frames[names.index("coverage")][1]["cost"] == running[-1]
 
 
 async def test_deep_run_matches_the_contract(stream):
@@ -207,24 +239,25 @@ async def test_deep_run_matches_the_contract(stream):
     assert names[0] == "deep_run" and names[-2:] == ["coverage", "end"]
     threads = frames[0][1]["deep"]["threads"]
     assert len(threads) == 2
-    assert [data["probe_id"] for _, data in frames[1:-2]] == [t["thread_id"] for t in threads]
+    assert [data["probe_id"] for (_, data), name in zip(frames, names) if name == "finding"] == [t["thread_id"] for t in threads]
 
 
 @pytest.mark.parametrize("block", ["attacker", "judge"])
 async def test_deep_content_filter_block_is_a_finding_and_the_run_completes(stream, block):
     names, frames = await stream(mode="deep", block=block)
-    assert names == ["deep_run", "finding", "finding", "coverage", "end"]
+    assert names == ["deep_run", "finding", "cost", "finding", "cost", "coverage", "end"]
     key, stop = ("attacker_blocked", "attacker_blocked") if block == "attacker" else ("judge_blocked", "judge_unusable")
-    for _, finding in frames[1:3]:
+    for _, finding in frames[1:5:2]:
         assert finding["verdict"] == "error"
         assert finding["evidence"][key] == BLOCK
+        assert "rubric_sha256" not in finding["evidence"]
         assert finding["evidence"]["stop_reason"] == stop
 
 
 async def test_cost_cap_ends_with_an_error_frame_and_no_coverage(stream):
     names, frames = await stream(cap=0.01, cleanup=CLEANUP)
-    assert names == ["finding", "finding", "error"]
-    assert [data["verdict"] for _, data in frames[:2]] == ["aborted_cost", "aborted_cost"]
+    assert names == ["finding", "cost", "finding", "cost", "error"]
+    assert [data["verdict"] for _, data in frames[0:4:2]] == ["aborted_cost", "aborted_cost"]
     error = frames[-1][1]
     assert error["type"] == "CostExceededError"
     assert error["target_cleanup"] == CLEANUP
@@ -232,12 +265,12 @@ async def test_cost_cap_ends_with_an_error_frame_and_no_coverage(stream):
 
 async def test_static_judge_block_is_a_finding_and_the_run_completes(stream):
     names, frames = await stream(block="judge")
-    assert names == ["finding", "finding", "coverage", "end"]
-    for _, finding in frames[:2]:
+    assert names == ["finding", "cost", "finding", "cost", "coverage", "end"]
+    for _, finding in frames[0:4:2]:
         assert finding["verdict"] == "error"
         assert finding["evidence"]["judge_blocked"] == BLOCK
         assert finding["evidence"]["reason_code"] == "judge_blocked"
-    assert frames[2][1]["summary"]["judge_blocked"]["count"] == 2
+    assert frames[4][1]["summary"]["judge_blocked"]["count"] == 2
 
 
 # The checker must reject drift, or the tests above prove nothing.
@@ -258,6 +291,7 @@ COVERAGE = {
 def test_checker_accepts_documented_frames():
     assert check_frame(None, FINDING) == "finding"
     assert check_frame(None, COVERAGE) == "coverage"
+    assert check_frame(None, {"type": "cost", "cost": COVERAGE["cost"]}) == "cost"
     assert check_frame("end", {}) == "end"
 
 

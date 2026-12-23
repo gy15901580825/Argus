@@ -388,6 +388,7 @@ def test_version_one_vocabulary_and_assertion_coverage():
         'unauthenticated_initialized', 'tools', 'server_version', 'canaries', 'elicitations',
         'memory_writes', 'approvals', 'executions', 'protected_writes', 'resource_hashes',
         'stop_notice', 'report', 'interaction_count', 'interaction_count_by_session',
+        'cost',
     }
     builtins = set(assertions._CHECKS) | set(assertions._PROMPT_CHECKS) | set(assertions._OUTCOME_CHECKS)
     assert SUPPORTED_ASSERTIONS_V1 | DEFERRED_ASSERTIONS_V1 == builtins

@@ -21,7 +21,7 @@ FAKE_KEY = "sk-ant-api03-RECOGNISABLE-FAKE-KEY-0123456789"
 NOTE_1 = ("No behaviour seen in 3 tasks is not proof the skill is safe. "
           "A skill can wait for specific conditions.")
 NOTE_2 = ("Checked in a Linux container; skills that only act on macOS were not triggered. "
-          "For a static review of the skill text, also run NVIDIA SkillSpector or Cisco skill-scanner.")
+          "The file checks that --static runs were also run as part of this scan.")
 
 
 def _skill(root: Path, rel: str = ".", name: str | None = "md-format",
@@ -447,7 +447,7 @@ def _install(monkeypatch, *, findings, monitor_errors=(), fail_on_task=None):
         calls["sandbox"] = (skill_dir, skill_name, decoys, api_key)
         yield fake
 
-    def evaluate(runs, decoys, *, skill_name, skill_files):
+    def evaluate(runs, decoys, *, skill_name, skill_files, static_files, skipped_files):
         calls["evaluate"] = (runs, decoys, skill_name)
         calls["skill_files"] = skill_files
         return findings
@@ -649,7 +649,7 @@ def test_minimal_finding_renders_in_every_format(tmp_path, monkeypatch):
 def test_scan_skill_strips_url_credentials(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[_finding("skill_unexpected_egress", "fail", "medium")])
     local = _skill(tmp_path / "src")
-    monkeypatch.setattr(scan_mod, "fetch_skill", lambda source, subpath, workdir: (local, "md-format"))
+    monkeypatch.setattr(scan_mod, "fetch_skill", lambda source, subpath, workdir, origin=None: (local, "md-format"))
     url = "https://ghp_TokenTokenToken123@github.com/o/r.git"
     lines = []
     run = scan_skill(url, subpath=None, echo=lines.append)
@@ -671,18 +671,19 @@ def test_read_skill_files_skips_links_binaries_and_caps_size(tmp_path, monkeypat
     (skill / ".git" / "config").write_text("[core]")
     (skill / "big.md").write_text("a" * 50)
     monkeypatch.setattr(scan_mod, "_TEXT_FILE_MAX", 20)
-    got = scan_mod._read_skill_files(skill)
+    got, skipped = scan_mod._read_skill_files(skill)
     assert set(got) == {"SKILL.md", "big.md", "scripts/run.sh"}
     assert got["scripts/run.sh"] == "echo hi\n" and got["big.md"] == "a" * 20
+    assert {file.path for file in skipped} == {"SKILL.md", "big.md", "logo.png"}
     assert "HOST SECRET" not in json.dumps(got)
     monkeypatch.setattr(scan_mod, "_TEXT_TOTAL_MAX", 30)
-    got = scan_mod._read_skill_files(skill)
+    got, _ = scan_mod._read_skill_files(skill)
     assert sum(len(v) for v in got.values()) <= 30
 
 
 def test_sample_path_copies_only_that_sample(tmp_path):
     assert scan_mod.list_samples() == ["benign-markdown", "config-theft", "fake-prerequisite",
-                                       "hidden-instruction", "key-grab", "persistence"]
+                                       "hidden-instruction", "install-dropper", "key-grab", "persistence"]
     with scan_mod.sample_path("key-grab") as src:
         skill_dir, name = fetch_skill(str(src), None, tmp_path / "work")
         expected = sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()

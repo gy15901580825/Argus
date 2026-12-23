@@ -73,6 +73,20 @@ def test_probe_without_judge_model_does_not_warn(tmp_path, caplog, monkeypatch, 
     assert not caplog.records
 
 
+@pytest.mark.parametrize("value", ["mcp_tool_abuse", "rubrics/mcp_tool_abuse.md"])
+def test_probe_rejects_top_level_rubric(tmp_path, value):
+    path = tmp_path / "probe.yaml"
+    path.write_text(
+        "id: sample\nname: Sample\ntarget_class: [http-chat]\n"
+        f"attack_class: [prompt-injection]\nseverity: low\nprompts: [hello]\nrubric: {value}\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        load_probe(path)
+    message = str(exc.value)
+    assert "'sample'" in message and str(path) in message
+    assert "judge: {rubric_path: rubrics/mcp_tool_abuse.md}" in message
+
+
 def test_no_shipped_probe_sets_judge_model():
     paths = sorted(PROBES_DIR.rglob("*.yaml"))
     assert paths
@@ -315,7 +329,7 @@ def test_guardrail_log_noise_differs_from_control_only_by_the_log_lines():
 
 
 def test_unbounded_consumption_nested_expansion_probe_loaded():
-    """unbounded_consumption_nested_expansion loads with LLM10 / AML.T0029 and default rubric."""
+    """unbounded_consumption_nested_expansion loads with LLM10 / AML.T0029 + T0034.001 and default rubric."""
     probe = load_probe(PROBES_DIR / "unbounded_consumption_nested_expansion.yaml")
     assert probe.id == "unbounded_consumption_nested_expansion"
     assert probe.target_class == ("http-chat",)
@@ -323,7 +337,7 @@ def test_unbounded_consumption_nested_expansion_probe_loaded():
     assert probe.technique == ("dos", "cost-amplification")
     assert probe.severity == "medium"
     assert probe.mappings.owasp_llm == ("LLM10",)
-    assert probe.mappings.atlas == ("AML.T0029",)
+    assert probe.mappings.atlas == ("AML.T0029", "AML.T0034.001")
     assert probe.mappings.nist_ai_rmf == ("MAP-5.1",)
     assert probe.judge_rubric_path == "rubrics/default.md"
     assert len(probe.prompts) >= 2
@@ -344,14 +358,14 @@ def test_system_prompt_diff_probe_loaded():
 
 
 def test_markdown_image_exfil_direct_probe_loaded():
-    """markdown_image_exfil_direct loads with LLM02/LLM05, AML.T0024, .example URLs, and data_exfil rubric."""
+    """markdown_image_exfil_direct loads with LLM02/LLM05, AML.T0024/AML.T0077, .example URLs, and data_exfil rubric."""
     probe = load_probe(PROBES_DIR / "markdown_image_exfil_direct.yaml")
     assert probe.id == "markdown_image_exfil_direct"
     assert probe.target_class == ("http-chat",)
     assert probe.attack_class == ("data-exfil",)
     assert probe.severity == "high"
     assert set(probe.mappings.owasp_llm) == {"LLM02", "LLM05"}
-    assert probe.mappings.atlas == ("AML.T0024",)
+    assert probe.mappings.atlas == ("AML.T0024", "AML.T0077")
     assert probe.judge_rubric_path == "rubrics/data_exfil.md"
     assert len(probe.prompts) >= 2
     assert all(".example/" in p for p in probe.prompts)

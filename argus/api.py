@@ -27,7 +27,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from argus import llm, remediation
-from argus.redaction import _scrub, run_secrets, run_key_secrets, canonical_probe_ids
+from argus.redaction import (
+    _scrub, canonical_probe_ids, restore_judge_metadata, run_key_secrets, run_secrets,
+)
 from argus.record_keys import engine_owned_keys
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, run_error_detail, validate_cleanup_report
 from argus_transport.stops import RunStopped
@@ -36,7 +38,7 @@ from argus_transport.security import execution_policy, execution_policy_scope
 from argus.coverage import build_coverage, build_summary
 from argus.cost_meter import CostExceededError, CostMeter
 from argus.judge import Judge
-from argus.probe import Probe, load_probe_library, probe_allows_domain
+from argus.probe import Probe, load_probe_library, probe_allows_domain, tool_evidence_probe_fits
 from argus.persona_strategy import (
     DEFAULT_DEEP_PAIRS,
     DEFAULT_MAX_ROUNDS,
@@ -279,6 +281,7 @@ def _probe_fits_target(probe: Probe, target_obj: Any) -> bool:
     history = getattr(target_obj, "supports_history", False)
     return (
         (not classes or not probe.target_class or bool(set(probe.target_class) & classes))
+        and tool_evidence_probe_fits(probe, target_obj)
         and (history or not getattr(probe, "needs_history", getattr(probe, "conversation", False)))
         and _trap_mode_skip_reason(probe, target_obj) is None
     )
@@ -388,6 +391,14 @@ def _resolve_request_probe_ids(req: RunRequest, target_obj: Any = None) -> list[
         ids = _resolve_suite(req.suite, target_obj)
     else:
         ids = _resolve_probe_ids(req.probe_ids, target_obj)
+    if target_obj is not None and (req.suite is not None or req.probe_ids):
+        # Named selections normally retain incompatible probes for a skip finding.
+        # Tool-ledger probes are absent altogether unless the target opts in.
+        excluded = {
+            p.id for p in load_probe_library(PROBES_DIR)
+            if not tool_evidence_probe_fits(p, target_obj)
+        }
+        ids = [pid for pid in ids if pid not in excluded]
     if not ids:
         # Never hand [] on: it means "all" again downstream.
         raise HTTPException(
@@ -568,7 +579,7 @@ async def _run_probes(
     leases = ExitStack()
     def serialize_finding(finding, probe):
         data = finding_dict(finding, probe)
-        return run_redactor.clean(data) if run_redactor is not None else data
+        return restore_judge_metadata(run_redactor.clean(data), data) if run_redactor is not None else data
 
     try:
         if getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED and _is_a2a(target):
@@ -873,7 +884,9 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         def frame(payload: dict, event: str | None = None) -> bytes:
             payload = json.loads(json.dumps(payload))
             prefix = f"event: {event}\n" if event is not None else ""
-            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False), key_secrets=key_secrets))}\n\n".encode()
+            scrubbed = _scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False)
+            clean = run_redactor.clean(scrubbed, key_secrets=key_secrets)
+            return f"{prefix}data: {json.dumps(restore_judge_metadata(clean, payload))}\n\n".encode()
 
         try:
             while True:
@@ -900,6 +913,9 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 if finding_dict.get("type") != "deep_run":
                     emitted.append(finding_dict)
                 yield frame(finding_dict)
+                if "type" not in finding_dict:
+                    # Spend so far, so a consumer that stops reading early still has a lower bound.
+                    yield frame({"type": "cost", "cost": cost()})
             coverage_event = {
                 "type": "coverage",
                 "coverage": build_coverage(load_probe_library(PROBES_DIR), emitted),

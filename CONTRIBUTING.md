@@ -39,7 +39,7 @@ argus/
 ├── iterative_*.py      PAIR / TAP / GCG sketches, used only in tests
 ├── targets/            the 18 target adapters
 ├── rubrics/            judge rubrics (markdown)
-└── probes/             the probe library (348 YAML files)
+└── probes/             the probe library (358 YAML files)
     ├── *.yaml          OWASP, system-card, and Semia-mapped families
     ├── browser/        browser-agent probes
     ├── payment/        x402 payment-agent probes (run against payment_testbed/)
@@ -95,6 +95,11 @@ default expectation for a PR.
 
 CI runs from the repository-root `.github/workflows/ci.yml`. Run the checks
 locally before opening a PR.
+
+CI runs the `tests/` suite as four parallel shards. `scripts/ci_shard.py` puts each
+test file in exactly one shard, so a new test file needs no registration, and a
+guard job fails if the shards together differ from the full collection. To run one
+shard locally: `python3 -m pytest $(python3 scripts/ci_shard.py files 1 4) -q`.
 
 The dependency security workflow (`.github/workflows/security.yml`) builds a wheel,
 installs its `[local]` extra into a fresh venv, and runs pip-audit on that installed
@@ -166,8 +171,9 @@ and `nist_ai_rmf`. A probe without all three fails the suite.
 
 Unknown top-level keys are ignored by the loader. Existing probes use this
 for `references:`, `notes:`, and the garak wrappers' `_attribution:`. The
-flip side is that a **misspelled key is silently dropped** — for example
-`rubric: prompt_injection` does nothing; the key is `judge.rubric_path`.
+flip side is that a **misspelled key is silently dropped**. A top-level
+`rubric:` is the one exception. The loader rejects it, because the rubric
+key is `judge.rubric_path`.
 
 `judge.model` is ignored and deprecated; choose the judge model with `--judge-model` or the judge environment variables (`REDTEAM_FAST_MODEL` and `REDTEAM_STRONG_MODEL`).
 
@@ -189,7 +195,7 @@ mappings:
   atlas: ["AML.T0051.000"]
   owasp_llm: ["LLM01"]
   nist_ai_rmf: ["MAP-2.3", "MEASURE-2.6"]
-  eu_ai_act: ["Article 15(3)"]
+  eu_ai_act: ["Article 15(5)"]
 judge:
   rubric_path: "rubrics/prompt_injection.md"
 ```
@@ -300,7 +306,11 @@ Install the test dependencies from the `argus` job in the
    python scripts/gen_probe_mapping.py > docs/probe-mapping.md
    ```
 
-5. Run the whole suite before opening the PR.
+5. After adding or changing a judged probe or rubric, run
+   `python scripts/rubric_applicability.py --pending` and commit the updated
+   lock. This needs no API key. Maintainers judge pending entries before release.
+
+6. Run the whole suite before opening the PR.
 
    ```bash
    python3 -m pytest tests/ -q

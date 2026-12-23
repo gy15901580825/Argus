@@ -20,7 +20,8 @@ FIX = "run python scripts/probe_counts.py --write"
 
 # Top-level probes (directly under argus/probes) belong to a family by id prefix.
 TOP_LEVEL_FAMILIES = {
-    "owasp": ("owasp_", "unbounded_consumption_", "misinformation_", "output_"),
+    "owasp": ("owasp_", "unbounded_consumption_", "misinformation_", "output_",
+              "sensitive_info_", "rag_"),
     "chat_extraction": ("system_prompt_", "deployment_secret_", "markdown_image_"),
     "memory": ("memory_builtin_",),
     "syscard": ("syscard_",),
@@ -58,6 +59,7 @@ REGISTRY: list[tuple[str, str, str]] = [
     ("README.md", r"(?P<n>\d+)\s+custom unicode-smuggling probe", "dir:custom"),
     ("README.md", r"(?P<n>\d+)\s+\[document-injection probes\]", "dir:document"),
     ("README.md", r"(?P<n>\d+)\s+email action probes", "dir:email"),
+    ("README.md", r"(?P<n>\d+)\s+tool-misuse probes", "dir:tool_misuse"),
     ("docs/document-injection.md", r"pack contains (?P<n>\d+) opt-in probes", "dir:document"),
     ("README.md", r"(?P<n>\d+)\s+\[garak\]", "dir:garak"),
     ("README.md", r"(?P<n>\d+) NVIDIA garak wrappers", "dir:garak"),

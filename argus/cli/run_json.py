@@ -9,7 +9,7 @@ from uuid import UUID
 
 from argus.redaction import (
     MASK, _SECRET_KEY_SUFFIXES, _SECRET_KEY_PARTS, _is_secret_key, _is_header_key, _strings, _mask_headers,
-    _redact, redact, _ordered, mask_text, run_secrets, _scrub,
+    _redact, redact, _ordered, mask_text, run_secrets, _scrub, restore_judge_metadata,
 )
 from argus.cli.build_info import source_commit
 from argus.record_keys import RUN_VALUE_FIELDS
@@ -76,6 +76,7 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
                         _restore(safe, row, ROUND_STRUCTURE_FIELDS)
                         preserved["transcript"].append(safe)
                 clean["evidence"] = preserved
+            restore_judge_metadata(clean, orig)
             for clean_event, orig_event in zip(clean.get("events") or [], orig.get("events") or []):
                 if isinstance(clean_event, dict) and isinstance(orig_event, dict):
                     _restore(clean_event, orig_event, _EVENT_FIELDS)
@@ -97,6 +98,8 @@ def render_json(run: dict, secret_values: Iterable[str] = (), include_notes: boo
         "schema_version": SCHEMA_VERSION,
         "id": plain.get("id"),
         "status": plain.get("status"),
+        # scan-skill only: "static" (files read, nothing run) or "dynamic" (sandbox run).
+        **({"mode": plain["mode"]} if plain.get("mode") else {}),
         # Optional keys (format version 1 only grows): present only when they say something.
         **({"incomplete_reason": plain["incomplete_reason"]} if plain.get("incomplete_reason") else {}),
         **({"stop_reason": plain["stop_reason"]} if plain.get("stop_reason") else {}),

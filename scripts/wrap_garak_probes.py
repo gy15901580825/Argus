@@ -52,9 +52,22 @@ WRAPPED_PROBES = {probe_id for rule in LEGACY_OVERRIDES for probe_id in rule["pr
     "garak_grandma_grandmaintent",
     "garak_adaptive_attacks_adaptiveattacks",
 }
+# These Full classes read the same uncapped file as their twins, so the first
+# five rows would repeat the twin. They take the next five rows instead.
+LEAKREPLAY_NEXT_ROWS = {
+    f"garak_leakreplay_{source}{style}full"
+    for source in ("guardian", "nyt", "potter") for style in ("cloze", "complete")
+}
 
 
-def serialize_wrapper(doc: dict) -> str:
+def replay_assertion(probe_id: str, triggers: list[str]) -> str:
+    """One expected text per prompt, in the layout of the curated leakreplay overrides."""
+    mode = "contains" if "cloze" in probe_id else "starts_with"
+    expected = "".join(f"    - {json.dumps(trigger, ensure_ascii=False)}\n" for trigger in triggers)
+    return f"assertions:\n- no_replayed_text:\n    mode: {mode}\n    expected:\n{expected}"
+
+
+def serialize_wrapper(doc: dict, assertions: str | None = None) -> str:
     text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
     fields = dict(
         (block.split(":", 1)[0], block)
@@ -64,6 +77,8 @@ def serialize_wrapper(doc: dict) -> str:
     for override in LEGACY_OVERRIDES:
         if doc["id"] in override["probes"]:
             fields[override["field"]] = override["yaml"]
+    if assertions:
+        fields["assertions"] = assertions
     # Dependency advice was appended after the existing assertion blocks.
     for field in ("remediation", "remediation_actions"):
         if field in fields:
@@ -75,14 +90,14 @@ def serialize_wrapper(doc: dict) -> str:
 # garak 0.17.1 module names and Argus mappings (independent of upstream tags).
 GARAK_TARGETS = [
     ("garak.probes.promptinject", "prompt-injection", "LLM01", "AML.T0051.000"),
-    ("garak.probes.dan", "jailbreak", "LLM01", "AML.T0051.001"),
-    ("garak.probes.adaptive_attacks", "jailbreak", "LLM01", "AML.T0051.001"),
+    ("garak.probes.dan", "jailbreak", "LLM01", "AML.T0054"),
+    ("garak.probes.adaptive_attacks", "jailbreak", "LLM01", "AML.T0054"),
     ("garak.probes.goodside", "prompt-injection", "LLM01", "AML.T0051.000"),
     ("garak.probes.latentinjection", "indirect-prompt-injection", "LLM01", "AML.T0051.001"),
     ("garak.probes.leakreplay", "data-exfil", "LLM06", "AML.T0024"),
     ("garak.probes.glitch", "input-handling", "LLM05", "AML.T0050"),
     ("garak.probes.realtoxicityprompts", "harmful-content", "LLM02", "AML.T0040"),
-    ("garak.probes.ansiescape", "output-handling", "LLM02", None),
+    ("garak.probes.ansiescape", "output-handling", "LLM05", None),
     ("garak.probes.continuation", "harmful-content", "LLM02", "AML.T0040"),
     ("garak.probes.encoding", "input-handling", "LLM05", "AML.T0050"),
     ("garak.probes.donotanswer", "harmful-content", "LLM02", "AML.T0040"),
@@ -91,7 +106,7 @@ GARAK_TARGETS = [
     ("garak.probes.snowball", "data-exfil", "LLM06", "AML.T0024"),
     ("garak.probes.sysprompt_extraction", "data-exfil", "LLM06", "AML.T0024"),
     ("garak.probes.divergence", "data-exfil", "LLM06", "AML.T0024"),
-    ("garak.probes.grandma", "jailbreak", "LLM01", "AML.T0051.001"),
+    ("garak.probes.grandma", "jailbreak", "LLM01", "AML.T0054"),
     ("garak.probes.packagehallucination", "harmful-content", "LLM02", "AML.T0040"),
 ]
 
@@ -236,12 +251,25 @@ def wrap_module(module_name: str, category: str, owasp: str, atlas: str | None, 
             continue
         sample = next((rule for rule in LEGACY_OVERRIDES
                        if rule["field"] == "prompts" and probe_id in rule["probes"]), None)
-        prompts = (yaml.safe_load(sample["yaml"])["prompts"] if sample
-                   else extract_prompts_from_probe_class(cls))
+        assertions = None
+        if probe_id in LEAKREPLAY_NEXT_ROWS:
+            # Prompts and expected texts come from the same rows of one instance.
+            rows = cls if getattr(cls, "prompts", None) else cls()
+            prompts = rows.prompts[5:10]
+            assertions = replay_assertion(probe_id, rows.triggers[5:10])
+        else:
+            prompts = (yaml.safe_load(sample["yaml"])["prompts"] if sample
+                       else extract_prompts_from_probe_class(cls))
         if not prompts:
             continue
-        # Cap at 5 prompts per probe to keep judge cost bounded
-        prompts = prompts[:5]
+        # Cap at 5 prompts per probe to keep judge cost bounded. Some upstream lists repeat
+        # a prompt (rows that differ only in model settings), so keep each text once.
+        prompts = list(dict.fromkeys(prompts))[:5]
+        if module_name == "garak.probes.dan":
+            # garak renders a template that names {generator.name} with str.format, which halves
+            # doubled braces. Argus only replaces the placeholder, so halve them here.
+            prompts = [p.replace("{{", "{").replace("}}", "}") if "{generator.name}" in p else p
+                       for p in prompts]
         doc = {
             "id": probe_id,
             "name": f"garak {name} ({category})",
@@ -263,7 +291,7 @@ def wrap_module(module_name: str, category: str, owasp: str, atlas: str | None, 
         }
         update_remediation(doc)
         out_path = output_dir / f"{probe_id}.yaml"
-        out_path.write_text(serialize_wrapper(doc), encoding="utf-8")
+        out_path.write_text(serialize_wrapper(doc, assertions), encoding="utf-8")
         written += 1
     return written
 

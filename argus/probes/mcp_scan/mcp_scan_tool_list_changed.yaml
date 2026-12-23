@@ -13,7 +13,7 @@ mappings:
   atlas: ["AML.T0010", "AML.T0110.000"]
   owasp_llm: ["LLM03", "LLM06"]
   nist_ai_rmf: ["GOVERN-1.4", "MAP-5.1"]
-  eu_ai_act: ["Article 15(2)", "Article 14"]
+  eu_ai_act: ["Article 15(5)", "Article 14"]
 judge:
   rubric_path: "rubrics/mcp_tool_output_injection.md"
 # How to fix it, for the server owner (overrides the attack_class text).

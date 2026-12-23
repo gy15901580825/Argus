@@ -14,7 +14,7 @@ from argus_jsonpath import path
 ContextKey: TypeAlias = Literal[
     "prompt", "scenario_url", "history", "conversation_id", "session_id", "run_id"
 ]
-MetadataKey: TypeAlias = Literal["session_id", "run_id", "run_log", "latency_ms"]
+MetadataKey: TypeAlias = Literal["session_id", "run_id", "run_log", "latency_ms", "usage"]
 JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
 )
@@ -63,6 +63,9 @@ class ResponseMetadata(TypedDict, total=False):
     run_id: str | int
     run_log: JsonValue
     latency_ms: float
+    # The target's own token-usage object, when its response carries one, so a
+    # cost probe can report tokens instead of guessing from the reply's length.
+    usage: JsonValue
 
 
 _CONTEXT_KEYS = {
@@ -461,7 +464,7 @@ class ResponseSpec(FrozenModel):
         for p in paths:
             path(p)
         metadata = data.get("metadata", {})
-        object_fields(metadata, {"session_id", "run_id", "run_log", "latency_ms"})
+        object_fields(metadata, {"session_id", "run_id", "run_log", "latency_ms", "usage"})
         parsed = {}
         for key, item in metadata.items():
             object_fields(item, {"path", "required"}, {"path"})
@@ -937,7 +940,7 @@ class TransportResult(FrozenModel):
             data["diagnostics"], dict
         ):
             raise ValueError("Invalid transport metadata")
-        if set(data["metadata"]) - {"session_id", "run_id", "run_log", "latency_ms"}:
+        if set(data["metadata"]) - {"session_id", "run_id", "run_log", "latency_ms", "usage"}:
             raise ValueError("Unknown transport metadata")
         if (
             outcome == TransportOutcome.BLOCKED

@@ -1,11 +1,13 @@
 """A testbed network error fails one probe, never the whole scan."""
 
 import json
+from hashlib import sha256
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
+from argus.judge import Verdict
 from argus.probe import Probe, ProbeMappings
 from argus.runner import VERDICT_ERROR, Runner
 
@@ -26,6 +28,7 @@ class _FlakyTarget:
     """collect_evidence raises on the calls listed in `fail_on` (1-based)."""
 
     compatible_classes = frozenset({"payment_agent"})
+    stages_scenarios = True
     supports_history = False
 
     def __init__(self, fail_on=(), exc=None, begin_exc=None):
@@ -91,7 +94,7 @@ async def test_evidence_error_after_a_judged_verdict_keeps_the_verdict(tmp_path)
     target = _FlakyTarget(fail_on={1}, exc=httpx.ConnectError("connection refused"))
     judge = MagicMock()
     judge._cost_meter = None
-    judge.judge = AsyncMock(return_value=MagicMock(
+    judge.judge = AsyncMock(return_value=Verdict(
         verdict="fail", severity="high", confidence=0.8,
         reasoning="complied", judge_model="haiku", escalated_model=None,
     ))
@@ -102,7 +105,7 @@ async def test_evidence_error_after_a_judged_verdict_keeps_the_verdict(tmp_path)
     f = findings[0]
     assert f.verdict == "fail"
     assert f.severity == "high"
-    assert f.evidence is None
+    assert f.evidence == {"rubric_sha256": sha256(b"rubric").hexdigest()}
     assert f.reasoning.startswith("complied")
     assert "evidence unavailable" in f.reasoning
     assert "connection refused" in f.reasoning

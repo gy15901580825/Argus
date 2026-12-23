@@ -225,7 +225,7 @@ def test_per_run_cap_error_carries_the_estimate(monkeypatch):
         m.check_or_abort_pre_run(probe_ids=["p"], target_kind="custom_http", total_exchanges=1000)
     assert exc.value.estimated_usd == pytest.approx((_HAIKU + _SONNET) * 1000)
     assert str(exc.value) == (f"estimated cost (typical ${exc.value.estimated_usd:.4f}, "
-                              "worst case $81.2000) > per_run_cap $0.50")
+                              "worst case $142.1000) > per_run_cap $0.50")
 
 
 def test_daily_budget_error_carries_no_estimate():

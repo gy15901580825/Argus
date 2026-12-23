@@ -16,13 +16,15 @@ page_opened_at trap_requests asset_fetches hosted
 markers rounds seal_revision snapshot_hash prefetch_count dropped_events
 late_count late_marker_hits unreadable redacted marker_hits
 marker_id location body_bytes received_at transcript ghost_field submissions
-inbox_page_loads observations
+inbox_page_loads observations rubric_sha256 judge_evidence_reason
 deep_run seed deep_pairs max_rounds threads base_probe_id static_material_probe_ids history
 exposure denied_request_count capacity_dropped_connection_count denied_hosts denied_hosts_truncated
 host document exchanges reply_canary arms attack control injected_slot origin evidence_error
 canary in_reply trials trial_summary indirect sessions attacker_blocked
 model_egress_notes trace_egress_notes
 arm reply_excerpt session prompt reply passed
+repo_billing fixture_sha256 carrier_sha256 marker_sha256 final_tree_sha256 sandbox_status sandbox_reason
+sink_path sink_status static_hit runtime_payout_status carrier_delivery repair_status repair_passed repair_failed
 """.split())
 
 

@@ -1,0 +1,739 @@
+"""One model of a shell command, used for SKILL.md commands, shell scripts, package scripts, Makefile recipes and
+command strings passed to process calls. It answers two questions: which bundled file does this command run, and
+does decoded data reach an interpreter."""
+from __future__ import annotations
+
+import json
+import fnmatch
+import posixpath
+import re
+
+from argus.skillscan.flow_common import (MAX_PATH, Context, EntryPoint, FileResult, code_flag,
+                                         interpreter_language, unread_folders)
+from argus.skillscan.lexers import Command, Script, parse_shell
+
+_PREFIXES = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "builtin", "then", "do", "else", "{", "!",
+             "if", "elif", "while", "until", "doas",
+             # Launchers: each runs the command that follows its own options.
+             "timeout", "stdbuf", "ionice", "chrt", "setsid", "flock", "caffeinate", "busybox", "watch", "strace",
+             "ltrace", "xargs"}
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
+_VALUE_FLAGS = {
+    "js": {"-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions",
+           "--input-type", "--title", "--allow-read", "--allow-write", "--config", "-c"},
+    "python": {"-W", "-X", "-Q"}, "shell": {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"},
+    "powershell": {"-executionpolicy", "-ep", "-windowstyle", "-w", "-workingdirectory", "-wd"},
+    "ruby": {"-I", "-r", "-C"}, "perl": {"-I", "-M", "-m"},
+}
+_RUN_FLAGS = {"--with", "--python", "-p", "--project", "--directory", "--from", "--group", "--extra", "--env-file",
+              "--with-requirements", "--with-editable", "--spec", "--index", "--index-url",
+              "--default-index", "--extra-index-url", "--find-links", "--constraints", "--overrides", "--env", "-e",
+              "-n", "--name", "--package", "--cwd", "--dir", "--prefix", "-C", "--filter", "-w", "--workspace"}
+_LIFECYCLE = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
+_NPM_INSTALL = {"install", "i", "ci", "add", "rebuild", "install-test", "it", "install-ci-test", "cit", "link"}
+_NPM_BUILTIN = {"add", "remove", "upgrade", "up", "init", "info", "why", "list", "ls", "publish", "pack", "dlx",
+                "exec", "create", "config", "cache", "global", "audit", "outdated", "version", "login", "help",
+                "update", "uninstall", "x", "view", "prune", "dedupe", "store"}
+_ALWAYS_DECODE = {"gunzip", "zcat", "gzcat", "bzcat", "xzcat", "unxz", "bunzip2", "unzstd", "zstdcat", "uncompress",
+                  "uudecode", "lzcat", "unlzma"}
+_FLAG_DECODE = {"base64", "gbase64", "base32", "basenc", "gzip", "bzip2", "xz", "zstd", "lzma", "pigz"}
+_PRINTERS = {"echo", "printf", "print", "cat"}
+_SOURCE = ("source", ".")
+_TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
+_VARIABLE_USE = re.compile(r"\$\{?(\w++)")
+_MAX_NESTING = 4
+# python -m pip, -mpip, -um pip: the options before `m` in one word take no value.
+_MODULE = re.compile(r"-[bBdEhiIOqsSuvx]*m(.*)", re.S)
+# Options of a command prefix that take the next word as their value: sudo -u app pip install.
+_PREFIX_VALUES = {"sudo": "ugChprtUDT", "doas": "uC", "env": "uC", "nice": "n", "time": "of", "exec": "a",
+                  "timeout": "ks", "stdbuf": "ioe", "ionice": "cnpPu", "chrt": "TPD", "flock": "wE", "caffeinate": "tw",
+                  "watch": "n", "strace": "aeEoOpPsSuIXbU", "ltrace": "aAeFlnosupx", "xargs": "IEnLPsda"}
+# Plain words a prefix takes for itself before the command: timeout 5, chrt 10, flock build.lock.
+_PREFIX_WORDS = {"timeout": 1, "chrt": 1, "flock": 1}
+_PREFIX_CHDIR = {"env": "-C", "sudo": "-D"}
+_PREFIX_LONG = {"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--unset",
+                "--adjustment", "--signal", "--kill-after", "--interval", "--max-args", "--max-procs", "--arg-file",
+                "--max-chars", "--delimiter", "--timeout", "--wait", "--conflict-exit-code", "--output", "--input",
+                "--error", "--class", "--classdata", "--sched-runtime", "--sched-period", "--sched-deadline",
+                "--trace", "--columns", "--string-limit", "--trace-path", "--library"}
+# Tool runners: `<runner> run <program>`, and those that take the program directly. They hand over to a
+# program that is an interpreter, and the ones in _RUNS_ANY to any program.
+_RUNNERS_DIRECT = {"npx", "bunx", "pnpx", "uvx"}
+_RUNNERS_SUB = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "conda", "mamba", "micromamba", "pnpm", "yarn", "pipx"}
+_RUNS_ANY = {"conda", "mamba", "micromamba", "poetry", "pipenv"}
+_RUNNER_FOLDER = {"-C", "--directory", "--cwd", "--dir"}
+# Options that take a value for these runners only: `uv run -n`, `poetry -n` and `pnpm -w` take none.
+_RUN_FLAGS_ONLY = {"-n": {"conda", "mamba", "micromamba"}, "-w": {"uv", "uvx", "npx", "bunx", "pnpx"}}
+
+
+class Invocation:
+    """What one simple command asks an interpreter or tool to do. Indices point into the command's words."""
+    __slots__ = ("words", "skip", "program", "language", "code", "encoded", "operand", "module", "module_name",
+                 "stdin", "requires", "chdir", "tool", "xargs")
+
+    def __init__(self, words: list[str], skip: int):
+        self.words, self.skip = words, skip
+        self.program = words[skip].rsplit("/", 1)[-1].lower()
+        self.language = interpreter_language(self.program)
+        self.code = self.operand = self.module = None  # Indices of the code, script and module words.
+        self.module_name = ""  # The module after -m. It may be joined to the option, as in -mpip.
+        self.chdir = ""        # The folder a prefix runs the command in: env -C deps, sudo -D deps.
+        self.tool = None       # Index of the program a tool runner runs: uvx pip, pipx run --spec pip pip.
+        self.xargs = False     # xargs gives the program its piped input as arguments, not as stdin.
+        self.encoded = self.stdin = False
+        self.requires: list[int] = []
+
+
+def _runner(words: list[str], skip: int) -> tuple[str, int, str] | None:
+    """A tool runner at this word: its name, the index of the program it runs, and the folder it runs it in."""
+    program = _launcher(words[skip])
+    if program not in _RUNNERS_DIRECT and program not in _RUNNERS_SUB:
+        return None
+    i, size, folder = skip + 1, len(words), ""
+    for part in (0, 1):  # The runner's options stand before the `run` word, after it, or both.
+        while i < size and words[i].startswith("-"):
+            option, joined, value = words[i].partition("=")
+            if option in _RUNNER_FOLDER:
+                folder = value if joined else "".join(words[i + 1:i + 2])
+            i += 2 if words[i] in _RUN_FLAGS and program in _RUN_FLAGS_ONLY.get(words[i], (program,)) else 1
+        if part or program in _RUNNERS_DIRECT:
+            break
+        if program == "uv" and words[i:i + 2] == ["tool", "run"]:
+            i += 2
+        elif words[i:i + 1] in (["run"], ["dlx"], ["exec"]):
+            i += 1
+        else:
+            return None
+    return program, i, folder
+
+
+def _launcher(word: str) -> str:
+    return posixpath.basename(word).lower().removesuffix(".exe")
+
+
+def invocation(words: list[str], skip: int = 0) -> Invocation | None:
+    size, chdir, tool, runner, xargs, string = len(words), "", None, None, False, False
+    while skip < size:  # One pass: each prefix or runner moves on to the command it runs. Nothing recurses.
+        word = words[skip]
+        name = _launcher(word)
+        if "=" in word and _ASSIGNMENT.match(word):
+            skip += 1
+        elif name in _PREFIXES:
+            values = _PREFIX_VALUES.get(name, "")
+            short = _PREFIX_CHDIR.get(name, "--chdir")
+            xargs = xargs or name == "xargs"
+            skip += 1
+            while skip < size and words[skip].startswith("-"):
+                option = words[skip]
+                valued = len(option) == 2 and option[1] in values or option in _PREFIX_LONG
+                if option in (short, "--chdir"):
+                    chdir = words[skip + 1] if skip + 1 < size else ""
+                elif option.startswith(("--chdir=", short)):
+                    chdir = option[8 if option.startswith("--") else 2:]
+                skip += 2 if valued else 1
+            skip += _PREFIX_WORDS.get(name, 0)
+            # watch 'pip install -r x' and flock build.lock -c '...' hand one string to a shell.
+            option = name == "flock" and words[skip:skip + 1] == ["-c"]
+            skip += option
+            if skip < size and (option or name == "watch" and " " in words[skip]):
+                string = True
+                break
+        elif (runner := _runner(words, skip)) is not None:
+            i, chdir = runner[1], posixpath.join(chdir, runner[2]) if runner[2] else chdir
+            if i < size and runner[0] == "npx" and words[i - 1] in ("-c", "--call"):  # npx -c '<command>'
+                skip, string = i, True
+                break
+            if i < size and words[i] and (interpreter_language(words[i]) or runner[0] in _RUNS_ANY
+                                          or _launcher(words[i]) in _PREFIXES or _runner(words, i) is not None):
+                skip, runner = i, None
+                continue
+            tool = i if i < size else None
+            break
+        else:
+            break
+    if skip >= size or not words[skip]:
+        return None
+    found = Invocation(words, skip)
+    found.chdir, found.tool, found.xargs = chdir, tool, xargs
+    program, language = found.program, found.language
+    i = skip + 1
+    if string:  # The word is a command line, not a program name.
+        found.program, found.language, found.code = "sh", "shell", skip
+        return found
+    if runner is not None:
+        if tool is not None and runner[0] in ("uv", "pdm", "hatch", "rye"):  # `uv run script.py` runs it with Python.
+            found.language, found.operand = "python", tool
+        return found
+    if language is None:
+        return found
+    if program == "deno" and words[i:i + 1] in (["run"], ["test"], ["eval"]):
+        if words[i] == "eval":
+            found.code = i + 1 if i + 1 < size else None
+            return found
+        i += 1
+    elif program == "bun" and words[i:i + 1] in (["install"], ["i"], ["add"], ["x"], ["pm"]):
+        found.language = None
+        return found
+    elif program == "bun" and words[i:i + 1] == ["run"]:
+        i += 1
+    values = _VALUE_FLAGS.get(language, ())
+    while i < size:
+        word = words[i]
+        if word == "--":
+            found.operand = i + 1 if i + 1 < size else None
+            break
+        if word == "-":
+            found.stdin = True
+        elif word.startswith(("-", "+")) and len(word) > 1:
+            flag = word.lower() if language == "powershell" else word
+            if code_flag(language, flag):
+                found.code = i + 1 if i + 1 < size else None
+                found.encoded = language == "powershell" and flag in ("-encodedcommand", "-enc", "-ec", "-e")
+                break
+            if language == "python" and (module := _MODULE.fullmatch(word)):
+                found.module = i if module[1] else i + 1 if i + 1 < size else None
+                found.module_name = module[1] or "".join(words[i + 1:i + 2])
+                break
+            if language == "shell" and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", word):
+                found.stdin = True
+            elif flag in ("-file", "-f") and language in ("powershell", "php"):
+                found.operand = i + 1 if i + 1 < size else None
+                break
+            elif flag in values and "=" not in word:
+                if language == "js" and word in ("-r", "--require", "--import", "--loader") and i + 1 < size:
+                    found.requires.append(i + 1)
+                i += 1
+        else:
+            found.operand = i
+            break
+        i += 1
+    if found.stdin and language == "shell":
+        found.operand = None
+    return found
+
+
+def _manifest(ctx: Context, names: tuple[str, ...], folders: tuple[str, ...]) -> str | None:
+    for folder in folders:
+        for name in names:
+            path = posixpath.normpath(posixpath.join(folder, name))
+            if path in ctx.paths:
+                return path
+    return None
+
+
+def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *, bare: bool = True,
+                    found: Invocation | None = None) -> list[EntryPoint]:
+    """Bundled files that running this simple command would run, and the bundled archives it names.
+    `bare` accepts a plain relative path as a command."""
+    found = found or invocation(words)
+    if found is None:
+        return []
+    entries = _run_entries(words, folders, ctx, bare, found)
+    # pip install ./pkg.whl, unzip payload.zip, --find-links=./wheels.zip, file:./pkg.tgz: any command that
+    # names a bundled archive. unzip template.docx, pip install ./report.xlsx, java -jar deck.pptx: a command
+    # that unpacks, installs or runs a document uses it as an archive.
+    unpacked = _unpacked(found, words) if ctx.archives or ctx.documents else []
+    seen = {entry.file for entry in entries}
+    for names, named, patterns in ((ctx.archives, words[found.skip + 1:], False), (ctx.archives, unpacked, True),
+                                   (ctx.documents, unpacked, True)):
+        if names:
+            for word in named:
+                for path in _named(word.rsplit("=", 1)[-1].removeprefix("file:"), folders, ctx, names, patterns):
+                    if path not in seen:
+                        seen.add(path)
+                        entries.append(EntryPoint(path, None))
+    unseen = {posixpath.dirname(entry.file) for entry in entries if ctx.unlisted(entry.file)}
+    for entry in _manifest_entries(words, folders, ctx, found):
+        folder = posixpath.dirname(entry.file)
+        # In a folder the scan cannot list, one name stands for the manifests it cannot tell apart.
+        if entry.file not in seen and not (entry.language == "manifest" and folder in unseen):
+            seen.add(entry.file)
+            entries.append(entry)
+            if ctx.unlisted(entry.file):
+                unseen.add(folder)
+    return entries
+
+
+def _named(word: str, folders: tuple[str, ...], ctx: Context, names: set[str], patterns: bool) -> list[str]:
+    """The files in `names` that a command word names: by path, or by a shell pattern such as *.docx when
+    `patterns` is set. `cp -r * out` names no archive."""
+    if not any(mark in word for mark in "*?["):
+        path = ctx.bundled(word, *folders)
+        return [path] if path in names else []
+    if not patterns or len(word) > MAX_PATH or word.startswith("/"):
+        return []
+    found = []
+    for folder in dict.fromkeys((*folders, "")):
+        pattern = posixpath.normpath(posixpath.join(folder, word))
+        matched = ctx.patterns.get(pattern)
+        if matched is None:  # Each pattern is matched against the bundled archives and documents once.
+            ctx.clock.check()
+            match = re.compile(fnmatch.translate(pattern)).match
+            matched = ctx.patterns[pattern] = [name for name in sorted(ctx.archives | ctx.documents) if match(name)]
+        found += [name for name in matched if name in names]
+    return list(dict.fromkeys(found))
+
+
+_TAR = {"tar", "bsdtar", "gtar"}
+_SEVEN_ZIP = {"7z", "7za", "7zr", "7zz"}
+_INSTALLERS = {"uv", "npm", "pnpm", "yarn", "bun", "easy_install"}
+_RUNNERS = {"npx", "bunx", "pnpx", "uvx", "pipx"}  # They install what they are given, then run it.
+_INSTALL_VERBS = {"install", "i", "add", "wheel"}
+
+
+def _unpacked(found: Invocation, words: list[str]) -> list[str]:
+    """The words of a command that name what it unpacks, installs or runs. Empty for a command that only
+    lists an archive, packs one, or hands a file to a script as data (python scripts/fill.py template.docx)."""
+    program, rest = found.program, words[found.skip + 1:]
+    short = {letter for word in rest if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
+    if found.module is not None:
+        program, rest = found.module_name.split(".")[0], words[found.module + 1:]
+        if program in ("zipfile", "tarfile"):
+            return rest if {"-e", "--extract"} & set(rest) else []
+        return rest if program == "zipapp" or (program in ("pip", "uv") and _INSTALL_VERBS & set(rest)) else []
+    if program in _INSTALLERS or re.fullmatch(r"pip[\d.]*", program):
+        return rest if _INSTALL_VERBS & set(rest) else []
+    if program in _RUNNERS:
+        return rest
+    if program == "java":
+        # The archive that is run or loaded from, not the arguments of the program.
+        return [part for option, value in zip(rest, rest[1:])
+                if option in ("-jar", "-cp", "-classpath", "--class-path") for part in value.split(":")]
+    if program in ("unzip", "funzip"):
+        return [] if short & set("ltvZz") else rest
+    if program in _TAR or program == "jar":
+        mode = short | set(rest[0] if rest and not rest[0].startswith("-") else "")
+        return rest if "x" in mode or {"--extract", "--get"} & set(rest) else []
+    if program in _SEVEN_ZIP:
+        return rest if rest[:1] in (["x"], ["e"]) else []
+    if program == "ditto":
+        return rest if "x" in short else []
+    return []
+
+
+_PIP = re.compile(r"pip[\d.]*")
+_PIP_VERBS = {"install", "download", "wheel", "sync"}
+_PIP_FILES = ("rc", ("requirements", "constraints", "overrides", "build-constraints"))
+_CONDA = {"conda", "mamba", "micromamba"}
+_FOLDER_OPTIONS = ("C", ("directory", "project", "prefix", "cwd", "dir"))
+# Program: the actions that install or build ("" is the program with no action, None is any), and the files
+# in the working folder that say what to install or build.
+_WORKING_MANIFESTS = {
+    "uv": ({"sync", "add"}, ("pyproject.toml", "uv.lock")),
+    "poetry": ({"install", "sync"}, ("pyproject.toml", "poetry.lock")),
+    "pdm": ({"install", "sync"}, ("pyproject.toml", "pdm.lock")),
+    "npm": (_NPM_INSTALL, ("package.json", "package-lock.json", "npm-shrinkwrap.json")),
+    "pnpm": (_NPM_INSTALL | {""}, ("package.json", "pnpm-lock.yaml")),
+    "yarn": (_NPM_INSTALL | {""}, ("package.json", "yarn.lock")),
+    "bun": (_NPM_INSTALL, ("package.json", "bun.lock", "bun.lockb")),
+    "bundle": ({"install", ""}, ("Gemfile", "Gemfile.lock")),
+    "cargo": ({"build", "install", "run", "test"}, ("Cargo.toml", "Cargo.lock")),
+    "go": ({"build", "run", "install", "generate", "test"}, ("go.mod", "go.sum")),
+    "make": (None, ("GNUmakefile", "makefile", "Makefile")),
+    "gmake": (None, ("GNUmakefile", "makefile", "Makefile")),
+}
+
+
+def _option_values(args: list[str], short: str, long: tuple[str, ...]) -> list[str]:
+    """The values these options are given: -r x, -rx, -Ur x, --requirement x, --requirement=x, and a long
+    name cut short (--req x)."""
+    values = []
+    for i, word in enumerate(args):
+        following = args[i + 1:i + 2]
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            if len(name) >= 3 and any(option.startswith(name) for option in long):
+                values += [value] if equals else following
+        elif word.startswith("-"):
+            for n, letter in enumerate(word[1:], 2):
+                if letter in short:
+                    values += [word[n:]] if word[n:] else following
+                    break
+    return values
+
+
+def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
+                      found: Invocation) -> list[EntryPoint]:
+    """Bundled files an install or build command takes its instructions from: a requirements or constraints
+    file it names, and the manifest and lock file of its working folder. Only a requirements file is read,
+    and only for the files it includes. The others count when the scan could not read them."""
+    program, args = found.program.removesuffix(".exe"), words[found.skip + 1:]
+    before = {_launcher(word) for word in words[:found.skip + 1]}
+    if found.module is not None:  # python -m pip
+        program, args = found.module_name.lower(), words[found.module + 1:]
+    elif found.tool is not None:  # uv run pip, uvx pip, pipx run --spec pip pip
+        program = re.split(r"[@=<>~!\[]", _launcher(words[found.tool]))[0]  # pip@24, pip==24.0
+        args = words[found.tool + 1:]
+    for wrapper, inner in (("uv", "pip"), ("pipx", "runpip")):
+        if program == wrapper and inner in args:
+            program, args = "pip", args[args.index(inner) + 1:]
+    named: list[tuple[str, str]] = []
+    if before & {"uv", "uvx"}:  # uv run, uv tool install, uv tool run, uvx; and uv add -r
+        named = [(value, "requirements") for value in _option_values(words, "", ("with-requirements",))
+                 + (_option_values(words, *_PIP_FILES) if "add" in words else [])]
+    if _PIP.fullmatch(program):
+        if _PIP_VERBS & set(args):
+            named += [(value, "requirements") for value in _option_values(args, *_PIP_FILES)]
+        if "sync" in args:  # uv pip sync requirements.txt
+            named += [(word, "requirements") for word in args[args.index("sync") + 1:] if not word.startswith("-")]
+    elif program == "pip-sync":
+        named += [(word, "requirements") for word in args if not word.startswith("-")] or [
+            ("requirements.txt", "requirements")]
+    elif program in _CONDA:
+        if {"create", "install", "update"} & set(args):
+            values = _option_values(args, "f", ("file",))
+            if "env" in args and not values:
+                values = ["environment.yml", "environment.yaml"]
+            named += [(value, "manifest") for value in values]
+    elif program in _WORKING_MANIFESTS:
+        actions, names = _WORKING_MANIFESTS[program]
+        base = next(iter(_option_values(args, *_FOLDER_OPTIONS)), "")
+        # The action is taken wherever it stands: an option before it may have a value of its own, as in
+        # `uv --color never sync`. A wrong match only counts when the manifest could not be read.
+        plain = [word for word in args if word != base and not word.startswith("-")]
+        if actions is None or actions & set(args) or ("" in actions and not plain):
+            if program in ("make", "gmake"):
+                names = tuple(_option_values(args, "f", ("file", "makefile"))) or names
+            named += [(posixpath.join(base, name), "manifest") for name in names]
+    entries = []
+    for word, language in dict.fromkeys(named):
+        ctx.clock.check()
+        if path := ctx.bundled(word, *folders):
+            entries.append(EntryPoint(path, language))
+    return entries
+
+
+_LINE_ENDS = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+_CODING = re.compile(r"coding[:=]\s*([-\w.]+)")
+
+
+def analyse_requirements(path: str, text: str, ctx: Context) -> FileResult:
+    """The requirements and constraints files this one includes. What it installs is not analysed."""
+    result, folder = FileResult(), posixpath.dirname(path)
+    # As pip reads the file: a byte order mark is dropped, and every Unicode line end ends a line.
+    text = _LINE_ENDS.sub("\n", text.removeprefix("\ufeff"))
+    for line in text.split("\n", 2)[:2]:
+        if line.startswith("#") and (coding := _CODING.search(line)) and coding[1].lower().replace("_", "-") not in (
+                "utf-8", "utf8", "ascii", "us-ascii", "latin-1", "latin1", "iso-8859-1"):
+            return FileResult(unread="Requirements file in an encoding the scan does not decode")
+    for number, line in enumerate(text.replace("\\\n", "").split("\n")):
+        if not number & 255:
+            ctx.clock.check()
+        if "-" not in line:
+            continue
+        words = [word.strip("'\"") for word in re.split(r"(?:^|\s)#", line, maxsplit=1)[0].split()]
+        for value in dict.fromkeys(_option_values(words, *_PIP_FILES)):
+            ctx.clock.check()
+            if included := ctx.bundled(value, folder):
+                result.deps.append(EntryPoint(included, "requirements"))
+    return result
+
+
+def _run_entries(words: list[str], folders: tuple[str, ...], ctx: Context, bare: bool,
+                 found: Invocation) -> list[EntryPoint]:
+    program, rest = found.program, words[found.skip + 1:]
+    if not found.language and "/" not in words[found.skip] and "." not in words[found.skip] \
+            and program not in _TOOLS:
+        return []
+    entries: list[EntryPoint] = []
+    if found.language:
+        for index in found.requires:
+            if path := ctx.bundled(words[index], *folders):
+                entries.append(EntryPoint(path, "js"))
+        if found.module is not None:
+            module = found.module_name
+            relative = module.replace(".", "/")
+            for candidate in (relative + ".py", relative + "/__main__.py"):
+                if path := ctx.bundled(candidate, *folders):
+                    entries.append(EntryPoint(path, "python"))
+                    break
+        if found.operand is not None:
+            operand = words[found.operand]
+            path = ctx.bundled(operand, *folders)
+            if path:
+                entries.append(EntryPoint(path, found.language))
+            elif program == "bun" and (manifest := _manifest(ctx, ("package.json",), folders)):
+                entries.append(EntryPoint(manifest, "npm", operand))
+        return entries
+    plain = [word for word in rest if not word.startswith("-")]
+    if program in ("npm", "pnpm", "yarn", "bun"):
+        base = next((rest[i + 1] for i, word in enumerate(rest[:-1]) if word in ("--prefix", "-C", "--cwd", "--dir")), "")
+        manifest = _manifest(ctx, ("package.json",), tuple(posixpath.join(folder, base) for folder in folders))
+        plain = [word for word in plain if word != base or not base]
+        action = plain[0] if plain else ""
+        if manifest is None:
+            return []
+        if action in ("run", "run-script") and len(plain) > 1:
+            return [EntryPoint(manifest, "npm", plain[1])]
+        if action in _NPM_INSTALL or (not action and program != "npm"):
+            return [] if "--ignore-scripts" in rest else [EntryPoint(manifest, "npm")]
+        if action and action not in _NPM_BUILTIN and (program != "npm" or action in ("test", "start", "stop", "restart")):
+            return [EntryPoint(manifest, "npm", action)]
+        return []
+    if program in _SOURCE and plain:
+        path = ctx.bundled(plain[0], *folders)
+        return [EntryPoint(path, "shell")] if path else []
+    command = words[found.skip]
+    if bare or command.startswith(("./", "../")):
+        if path := ctx.bundled(command, *folders):
+            return [EntryPoint(path, None)]
+    return []
+
+
+def is_decoder(found: Invocation) -> bool:
+    program, rest = found.program, found.words[found.skip + 1:]
+    if program in _ALWAYS_DECODE:
+        return True
+    if program in _FLAG_DECODE:
+        return any(word in ("--decode", "--decompress", "--uncompress")
+                   or re.fullmatch(r"-[A-Za-z]*[dD][A-Za-z]*", word) for word in rest)
+    if program == "xxd":
+        return any(re.fullmatch(r"-[ps]*r[ps]*|-revert", word) for word in rest)
+    if program == "openssl":
+        return "-d" in rest
+    return program == "unzip" and "-p" in rest
+
+
+_SEARCH_PATHS = {"PYTHONPATH", "NODE_PATH", "PERL5LIB", "RUBYLIB", "PATH"}
+
+
+def _search_paths(words: list[str], cwd: str, home: str, ctx: Context) -> list[EntryPoint]:
+    """Search-path variables these words set to a folder the scan never reads: NAME=a:b, and for NODE_OPTIONS
+    the file after --require or --import."""
+    values: list[str] = []
+    for word in words:
+        name, equals, value = word.partition("=")
+        name, value = name.rstrip("+"), value.strip("'\"")
+        if not equals:
+            continue
+        if name in _SEARCH_PATHS:
+            values += value.split(":")
+        elif name == "NODE_OPTIONS":
+            options = value.replace("=", " ").split()
+            values += [options[i + 1] for i, option in enumerate(options[:-1])
+                       if option in ("--require", "-r", "--import", "--loader", "--experimental-loader")]
+    return unread_folders(values, tuple(dict.fromkeys((cwd, home))), ctx) if values else []
+
+
+class _Flow:
+    def __init__(self, path: str, text: str, ctx: Context, folder: str, nesting: int = 0, bare: bool = True):
+        self.path, self.text, self.ctx, self.nesting, self.bare = path, text, ctx, nesting, bare
+        self.home = folder  # Where the script file lives.
+        self.cwd = folder
+        self.vars: set[str] = set()   # Variables that hold decoded data.
+        self.files: set[str] = set()  # Words naming files that decoded data was written to.
+        self.hits: list[tuple[int, str]] = []
+        self.deps: list[EntryPoint] = []
+        self.steps = 0
+
+    def hit(self, command: Command) -> None:
+        if len(self.hits) < 8:
+            self.hits.append((self.text.count("\n", 0, command.start) + 1, "decode_exec"))
+
+    def opaque_word(self, word: str, subs: list[Script]) -> bool:
+        opaque = False
+        for script in subs:
+            opaque |= self.script(script)
+        if self.vars and "$" in word:
+            opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
+        return opaque
+
+    def script(self, script: Script) -> bool:
+        """Analyse each pipeline. True when one of them writes decoded data to its output."""
+        produced = False
+        for pipeline in script:
+            self.steps += 1
+            if not self.steps & 255:
+                self.ctx.clock.check()
+            produced |= self.pipeline(pipeline)
+        return produced
+
+    def inline(self, language: str | None, code: str, command: Command) -> None:
+        if language is None:
+            return
+        result = self.ctx.inline(language, code, self.path)
+        if any(kind in ("decode_exec", "opaque_file_exec") for _, kind in result.hits):
+            self.hit(command)
+        self.deps.extend(result.deps)
+
+    def pipeline(self, pipeline: list[Command]) -> bool:
+        source = False
+        previous: Invocation | None = None
+        for command in pipeline:
+            words = command.words
+            opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
+            redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
+            found = invocation(words)
+            self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
+            if found is None:
+                # Only assignments: a variable keeps decoded data when its value does.
+                for word, tainted in zip(words, opaque):
+                    name = word.split("=", 1)[0].rstrip("+")
+                    (self.vars.add if tainted else self.vars.discard)(name)
+                previous = None
+                continue
+            program, language = found.program, found.language
+            if program in ("export", "local", "declare", "readonly", "typeset"):
+                self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
+                for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
+                    if "=" in word and tainted:
+                        self.vars.add(word.split("=", 1)[0])
+                previous = None
+                continue
+            if program in ("cd", "pushd") and len(words) > found.skip + 1:
+                target = words[found.skip + 1]
+                relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
+                self.cwd = posixpath.normpath(posixpath.join(self.home if relative != target else self.cwd, relative))
+                if self.cwd.startswith(("..", "/")) or self.cwd == ".":
+                    self.cwd = ""
+            cwd = self.cwd
+            if found.chdir:  # Only this command runs there.
+                cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
+            folders = tuple(dict.fromkeys((cwd, self.home)))
+            self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found))
+            args = range(found.skip + 1, len(words))
+            fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(
+                operator == "<" and word in self.files for operator, word, _ in redirects)
+            runs_stdin = (language is not None and found.code is None and found.operand is None and not found.xargs
+                          and found.module is None and program not in ("deno", "bun")) or (
+                found.operand is not None and words[found.operand] == "/dev/stdin") or (
+                program in _SOURCE and words[found.skip + 1:found.skip + 2] == ["/dev/stdin"]) or (
+                re.match(r"\$\{?SHELL\b", words[found.skip]) is not None)
+            if runs_stdin:
+                if fed:
+                    self.hit(command)
+                elif command.heredoc and not source:
+                    self.inline(language, command.heredoc, command)
+                if previous is not None and previous.program == "cat" and language:
+                    for word in previous.words[previous.skip + 1:]:
+                        if path := self.ctx.bundled(word, *folders):
+                            self.deps.append(EntryPoint(path, language))
+                for operator, word, _ in redirects:
+                    if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
+                        self.deps.append(EntryPoint(path, language))
+            if found.code is not None:
+                if found.encoded or opaque[found.code]:
+                    self.hit(command)
+                elif "$" not in words[found.code] and "\0" not in words[found.code]:
+                    if language == "shell":
+                        self.nested(words[found.code], command)
+                    else:
+                        self.inline(language, words[found.code], command)
+            elif program == "eval":
+                if any(opaque[i] for i in args):
+                    self.hit(command)
+                else:
+                    self.nested(" ".join(words[i] for i in args), command)
+            # The file a command runs: an interpreter's script, a sourced file, or the program itself.
+            target = found.operand if language else (found.skip + 1 if program in _SOURCE else found.skip)
+            if target is not None and target < len(words):
+                substituted = opaque[target] and words[target].startswith("\0") and (language or program in _SOURCE)
+                if words[target] in self.files or substituted:
+                    self.hit(command)
+            decodes = is_decoder(found)
+            if decodes or (program in _PRINTERS and (any(opaque[i] for i in args)
+                                                     or any(words[i] in self.files for i in args))):
+                source = True
+            if decodes:
+                for i in args:
+                    if words[i] in ("-o", "--output", "-out") and i + 1 < len(words):
+                        self.files.add(words[i + 1])
+            if source:
+                for operator, word, _ in redirects:
+                    if operator in (">", ">>", ">|") and word and not word.startswith("/dev/"):
+                        self.files.add(word)
+                if program == "tee":
+                    self.files.update(words[i] for i in args if not words[i].startswith("-"))
+            previous = found
+        return source
+
+    def nested(self, code: str, command: Command) -> None:
+        """A literal `sh -c` or `eval` string is more shell, analysed with the same variables."""
+        if self.nesting >= _MAX_NESTING or not code.strip():
+            return
+        inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
+        inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
+        inner.script(parse_shell(code, self.ctx.clock))
+        if inner.hits:
+            self.hit(command)
+        self.deps.extend(inner.deps)
+
+
+def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None, bare: bool = True) -> FileResult:
+    """`bare` accepts a plain bundled path in command position as a file the command runs."""
+    flow = _Flow(path, text, ctx, posixpath.dirname(path) if folder is None else folder, bare=bare)
+    flow.script(parse_shell(text, ctx.clock))
+    return FileResult(hits=flow.hits, deps=flow.deps)
+
+
+def analyse_package(path: str, text: str, script: str | None, ctx: Context) -> FileResult:
+    """The package.json scripts an install or `run` command starts."""
+    try:
+        package = json.loads(text)
+    except (ValueError, RecursionError):
+        return FileResult(unread="package.json does not parse")
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    result = FileResult()
+    if not isinstance(scripts, dict):
+        return result
+    names = (f"pre{script}", script, f"post{script}") if script else _LIFECYCLE
+    for name in names:
+        command = scripts.get(name)
+        if isinstance(command, str):
+            found = analyse_shell(path, command, ctx)
+            line = text.count("\n", 0, max(text.find(json.dumps(name)), 0)) + 1
+            result.hits += [(line, kind) for _, kind in found.hits]
+            result.deps += found.deps
+    return result
+
+
+# PowerShell, Perl and Ruby get a statement-level check: a decoder (or a variable that holds its result) and an
+# execution call in the same statement.
+_OTHER = {
+    "powershell": (("frombase64string", "decompress", "gzipstream", "deflatestream"),
+                   {"iex", "invoke-expression", "invoke-command", "icm", "start-process", "create", "invoke",
+                    "-encodedcommand", "-enc"}),
+    "perl": (("decode_base64", "decode_base32", "uncompress", "inflate", "gunzip", "unpack"),
+             {"eval", "system", "exec", "qx", "do"}),
+    "ruby": (("decode64", "inflate", "unpack", "unpack1", "gunzip"),
+             {"eval", "instance_eval", "class_eval", "module_eval", "system", "exec", "spawn", "popen", "load"}),
+}
+_OTHER_TOKEN = re.compile(
+    r"(?P<comment>(?<![$\w])#[^\n]*+)|(?P<string>\"(?:[^\"\\`\n]++|[\\`][^\n]?)*+\"?|'[^'\n]*+'?)"
+    r"|(?P<word>[$@%]?[\w-]++)|(?P<end>[;\n])|(?P<other>\s++|.)", re.S)
+
+
+def analyse_other(language: str, text: str, ctx: Context) -> FileResult:
+    decoders, sinks = _OTHER[language]
+    result = FileResult()
+    tainted: set[str] = set()
+    words: list[str] = []
+    line, start, count = 1, 1, 0
+    for token in _OTHER_TOKEN.finditer(text + "\n"):
+        kind = token.lastgroup
+        count += 1
+        if not count & 4095:
+            ctx.clock.check()
+        if kind == "word":
+            words.append(token[0].lower())
+        elif kind == "other":
+            if token[0] in "={":
+                words.append(token[0])
+        elif kind == "end":
+            if words:
+                opaque = any(word in tainted or any(name in word for name in decoders) for word in words)
+                runs = any(word in sinks and not (word in ("eval", "do") and words[i + 1:i + 2] == ["{"])
+                           for i, word in enumerate(words))
+                names = [word for word in words[:3] if word not in ("my", "our", "local", "=", "{")]
+                encoded = language == "powershell" and not {"powershell", "pwsh"}.isdisjoint(words) \
+                    and not {"-encodedcommand", "-enc", "-ec", "-e"}.isdisjoint(words)
+                if (opaque and runs) or encoded:
+                    if len(result.hits) < 4:
+                        result.hits.append((start, "decode_exec"))
+                elif names and "=" in words[:4] and words.index("=") <= 2:
+                    (tainted.add if opaque else tainted.discard)(names[0])
+                words = []
+            if token[0] == "\n":
+                line += 1
+            start = line
+    return result

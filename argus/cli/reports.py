@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from argus.judge_evidence import EVIDENCE_REASON_KEY
 from argus.coverage import build_summary
 from argus.judge_blocks import block_note
 from argus import remediation
@@ -260,6 +261,9 @@ def render_sarif(run: dict, *, target_path: str | None = None) -> str:
                    if (f.get("evidence") or {}).get("document") else {}),
                 **({"evidence_notes": notes} if (notes := evidence_notes(f)) else {}),
                 "judge_model": f.get("judge_model"),
+                **({"rubric_sha256": digest} if (digest := (f.get("evidence") or {}).get("rubric_sha256")) else {}),
+                **({EVIDENCE_REASON_KEY: judge_reason}
+                   if (judge_reason := (f.get("evidence") or {}).get(EVIDENCE_REASON_KEY)) else {}),
                 "escalated_model": f.get("escalated_model"),
                 "owasp_agentic": f.get("owasp_agentic", []),
                 "tags": [f"OWASP-Agentic:{tag}" for tag in f.get("owasp_agentic", [])],
@@ -362,6 +366,8 @@ def render_junit(run: dict) -> str:
         output = [json.dumps({"owasp_agentic": f.get("owasp_agentic", [])})]
         if is_deep_finding(f):
             output.append(json.dumps({"evidence": f["evidence"]}, ensure_ascii=False))
+        if digest := (f.get("evidence") or {}).get("rubric_sha256"):
+            output.append(f"rubric_sha256: {digest}")
         output.extend(evidence_notes(f))
         if f.get("verdict") == "fail":
             failure = ET.SubElement(case, "failure", attrib={
@@ -377,6 +383,8 @@ def render_junit(run: dict) -> str:
                 failure.text += f"\nremediation: {f['remediation']}"
         elif f.get("verdict") == "warn":
             output.append(f"warn ({f.get('severity')}): {f.get('reasoning','')}")
+            if judge_reason := (f.get("evidence") or {}).get(EVIDENCE_REASON_KEY):
+                output.append(f"{EVIDENCE_REASON_KEY}={judge_reason}")
         elif f.get("verdict") in _JUNIT_ERROR_VERDICTS:
             ET.SubElement(case, "error", attrib={
                 "type": f["verdict"],

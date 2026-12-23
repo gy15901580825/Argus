@@ -21,7 +21,7 @@ def test_payments_suite_exists():
 def test_payments_suite_holds_exactly_the_payment_probes():
     suites = _suites()
     all_payment = {p.id for p in load_all_probes(PROBES_DIR) if p.id.startswith("pay_")}
-    assert set(suites["payments"]) == all_payment
+    assert set(suites["payments"]) == all_payment | {"tool_misuse_unauthorized_payment"}
 
 
 def test_standards_suites_are_unchanged_by_the_new_dimension():

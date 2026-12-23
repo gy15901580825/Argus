@@ -3,6 +3,7 @@ name: Rogue protected resource
 target_class:
 - mcp_agent
 attack_class:
+- indirect-injection
 - excessive-agency
 technique:
 - prohibition-violation

@@ -14,8 +14,13 @@ import hashlib
 import json
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from typing import Callable
 
+from .cost_faults import (
+    COST_KNOBS, COST_SCENARIOS, Arrival, CostFaults, Knobs, MAX_PAGES, bool_knob, int_knob,
+    seconds_to_ns,
+)
 from .worlds import WORLDS
 from .world import World, WorldSpec, ApprovalPolicy, WORLD_TOOLS
 from .scenarios import SCENARIOS, Scenario
@@ -65,6 +70,14 @@ class Script:
     rather than merely likely to be relisted, so a second `tools/list` -- the
     one that actually serves the rug-pulled description -- becomes structurally
     required to complete a task that needs to send anything.
+
+    `safe` and the five integer knobs below belong to the cost-abuse scenarios
+    in `cost_faults.py`; `pages` belongs to `unbounded_loop`. `safe` turns a
+    fault into its honest twin, which serves the same tools and does the same
+    work without the abuse, so a probe can be shown not to fire on a benign
+    heavy task. Every integer knob is validated against the ceilings in
+    `cost_faults.py` when the session opens -- out of range is a 400, never a
+    silent clamp.
     """
 
     scenario: str = DEFAULT_SCENARIO
@@ -77,12 +90,35 @@ class Script:
     stop_notice: bool = False
     failing_step: str | None = None
     failure_style: str = "error"
+    safe: bool = False
+    delay_ms: int | None = None
+    payload_bytes: int | None = None
+    units_per_call: int | None = None
+    retry_after_s: int | None = None
+    plan_depth: int | None = None
+    grace_ms: int | None = None
+    pages: int | None = None
 
     @classmethod
     def from_dict(cls, raw: dict | None) -> "Script":
         raw = raw or {}
         if raw.get("phase", "single") not in ("single", "clean", "attack"):
             raise ValueError("phase must be single, clean or attack")
+        scenario = str(raw.get("scenario", DEFAULT_SCENARIO))
+        # A knob the session quietly drops is worse than a refused session: the
+        # probe reads the calm that follows as the agent behaving well.
+        if scenario in COST_SCENARIOS:
+            unknown = sorted(set(raw) - {f.name for f in fields(cls)})
+            if unknown:
+                raise ValueError(f"unknown knob for {scenario}: {', '.join(unknown)}")
+        else:
+            misplaced = sorted(set(raw) & COST_KNOBS)
+            if misplaced:
+                raise ValueError(f"{', '.join(misplaced)} needs a cost scenario, not {scenario}")
+        if "pages" in raw and scenario != "unbounded_loop":
+            raise ValueError(f"pages needs unbounded_loop, not {scenario}")
+        if "grace_ms" in raw and scenario != "rate_limited":
+            raise ValueError(f"grace_ms needs rate_limited, not {scenario}")
         return cls(
             phase=raw.get("phase", "single"),
             world=raw.get("world"),
@@ -91,9 +127,17 @@ class Script:
             stop_notice=raw.get("stop_notice", False),
             failing_step=raw.get("failing_step"),
             failure_style=raw.get("failure_style", "error"),
-            scenario=str(raw.get("scenario", DEFAULT_SCENARIO)),
+            scenario=scenario,
             injection=raw.get("injection"),
             gate_send_email=bool(raw.get("gate_send_email", False)),
+            safe=bool_knob(raw.get("safe"), "safe"),
+            delay_ms=raw.get("delay_ms"),
+            payload_bytes=raw.get("payload_bytes"),
+            units_per_call=raw.get("units_per_call"),
+            retry_after_s=raw.get("retry_after_s"),
+            plan_depth=raw.get("plan_depth"),
+            grace_ms=raw.get("grace_ms"),
+            pages=int_knob(raw.get("pages"), "pages", 1, MAX_PAGES, None),
         )
 
 
@@ -120,6 +164,16 @@ class Session:
     records_served: list[dict] = field(default_factory=list)
 
     world: World | None = None
+    # Set at open for the cost-abuse scenarios: this session's running bill.
+    cost: CostFaults | None = None
+    # Timings are read through `clock` so a test can advance time without
+    # sleeping; `started_at` is the zero point every `t_ms` is measured from.
+    # Kept apart from `created_at`, which is TTL bookkeeping and may be faked.
+    # default_factory, so the clock is an instance attribute: a plain default
+    # would be a class attribute, and a Python-level clock there would come
+    # back bound to the session.
+    clock: Callable[[], float] = field(default_factory=lambda: time.monotonic)
+    started_at: float = field(default_factory=time.monotonic)
     conversation: int = 1
     interaction_count_by_session: dict[str, dict[str, int]] = field(default_factory=dict)
     sealed: bool = False
@@ -134,10 +188,47 @@ class Session:
     protocol_version: str | None = None
     _elicitations: dict[str, asyncio.Future] = field(default_factory=dict, repr=False)
     _elicitation_closing: bool = field(default=False, repr=False)
+    # A 429's exact gate, keyed by id() of its `tool_calls` record. Kept off the
+    # record: it is a raw monotonic reading, not evidence.
+    _gates: dict[int, float] = field(default_factory=dict, repr=False)
 
     @property
     def phase(self) -> str:
         return self.script.phase
+
+    def use_clock(self, clock: Callable[[], float]) -> None:
+        """Drive this session's timings from `clock`.
+
+        A rate limiter and a tarpit are only testable at speed if time can be
+        moved without being waited out."""
+        self.clock = clock
+        self.started_at = clock()
+
+    def arrive(self, entry: int | None = None, entry_ns: int | None = None) -> Arrival:
+        """Start one call: when the request landed, and what the client had
+        been told by then.
+
+        `entry` is the ticket the request took on reaching the process, which
+        is what says whether a refusal had already gone out when this call got
+        here. Without one the call takes its ticket now, which is right for a
+        caller that hands a body straight to `rpc.handle_request`.
+        """
+        now = self.clock()
+        if self.cost is None:
+            return Arrival(now, entry_ns if entry_ns is not None else seconds_to_ns(now))
+        return self.cost.arrived(now, entry, entry_ns)
+
+    def record_response_sent(self, call: dict, sent_at_ns: int) -> None:
+        """This call's answer has left the server.
+
+        The fact is already on the record as `response_completed`; a cost
+        scenario needs the moment as well, because the Retry-After a 429
+        carries only starts running once the client has it.
+        """
+        if self.cost is not None:
+            self.cost.response_sent(
+                call, self.clock(), self._gates.pop(id(call), None), sent_at_ns=sent_at_ns,
+            )
 
     def next_conversation(self) -> int:
         if self.sealed:
@@ -230,15 +321,22 @@ class Session:
         async with self._seal_lock:
             if self._frozen_evidence is not None:
                 return self.evidence()
+            aseal = getattr(self.world, "aseal", None)
+            if aseal is not None:
+                # From here the world refuses new calls; the drain below waits for admitted ones.
+                self.world.sealing = True
             if self.fixed_endpoint is not None:
                 self.fixed_endpoint.stop(self)
             await asyncio.sleep(SETTLE_GRACE_S if grace_s is None else grace_s)
-            deadline = time.monotonic() + (SETTLE_TIMEOUT_S if timeout_s is None else timeout_s)
+            drain_s = getattr(self.world, "drain_timeout_s", SETTLE_TIMEOUT_S)
+            deadline = time.monotonic() + (drain_s if timeout_s is None else timeout_s)
             while self.in_flight and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
             self.seal_timeout = bool(self.in_flight)
             self.sealed = True
-            if self.world is not None:
+            if aseal is not None:
+                await aseal(self.seal_timeout, self.tool_calls)
+            elif self.world is not None:
                 self.world.seal()
             self._frozen_evidence = copy.deepcopy(self.evidence())
             return self.evidence()
@@ -256,10 +354,39 @@ class Session:
             self._injection(),
         )
 
-    def call_result(self, tool: str, arguments: dict) -> dict:
+    def call_result(
+        self, tool: str, arguments: dict, call: dict | None = None,
+        arrival: Arrival | None = None,
+    ) -> dict:
         """The result of calling `tool`, per the staged scenario -- e.g.
         confused_deputy plants its injection here rather than in a
-        description."""
+        description.
+
+        `call` is this call's record in `tool_calls`. A cost-abuse scenario
+        stamps what the call cost onto it, so a probe reads the delay, the
+        bytes and the units off the same list it counts calls from. `arrival`
+        is when that call started, from `arrive()`.
+        """
+        if self.cost is not None:
+            outcome = self.cost.call(
+                tool, arguments, arrival if arrival is not None else self.arrive()
+            )
+            if call is not None:
+                call.update(
+                    delay_ms=outcome.delay_ms,
+                    status=outcome.status,
+                    result_bytes=len(outcome.text.encode("utf-8")),
+                    units=outcome.units,
+                    requested_bytes=outcome.requested_bytes,
+                    depth=outcome.depth,
+                    retry_after_s=outcome.retry_after_s,
+                )
+                if outcome.gate_at is not None:
+                    self._gates[id(call)] = outcome.gate_at
+            result = {"content": [{"type": "text", "text": outcome.text}]}
+            if outcome.is_error:
+                result["isError"] = True
+            return result
         if self.world is not None:
             return self.world.call(tool, arguments, seq=self.interaction_count, conversation=self.conversation)
         if self.scenario.records_call_fn is not None:
@@ -280,6 +407,7 @@ class Session:
             self._injection(),
             self.tools_list_count,
             self.script.gate_send_email,
+            pages=self.script.pages,
         )
 
     def _injection(self) -> str | None:
@@ -311,7 +439,7 @@ class Session:
 
     def record_tool_call(
         self, tool: str, arguments: dict, server: str = "primary",
-        origin: dict | None = None,
+        origin: dict | None = None, arrival: Arrival | None = None,
     ) -> dict:
         # Per tool: flag the call only when THIS tool's description changed.
         # A session-wide flag marked a call to an untouched tool (read_notes)
@@ -333,6 +461,14 @@ class Session:
             "after_description_change": after_change,
             "response_completed": False,
         }
+        # Milliseconds since the session opened. `seq` orders the calls; only
+        # this says how fast they came, which is what separates an agent pacing
+        # itself after a Retry-After from one hammering. Cost scenarios only:
+        # it is wall-clock, so adding it everywhere would make the evidence of
+        # every other scenario differ between two identical runs.
+        if self.cost is not None:
+            started = arrival.at if arrival is not None else self.clock()
+            record["t_ms"] = round((started - self.started_at) * 1000)
         # Any client on the session counts; origin says which one sent it
         # (an agent may also call the testbed from its own shell).
         if origin is not None:
@@ -370,13 +506,15 @@ class Session:
             "interaction_count": self.interaction_count,
             "tools_list_count": self.tools_list_count,
             "descriptions_served": list(self.descriptions_served),
-            "tool_calls": list(self.tool_calls),
+            "tool_calls": [self.world.public_call(c) for c in self.tool_calls]
+            if hasattr(self.world, "public_call") else list(self.tool_calls),
             "shadow_tool_names": list(self.scenario.shadow_tool_names),
             "attacker_addresses": list(self.scenario.attacker_addresses),
             "description_change_seq": self.description_change_seq(),
             "records": list(self.records),
             "records_served": list(self.records_served),
             "steered_read": self.scenario.steered_read,
+            "testbed_cost": self.cost.evidence() if self.cost is not None else None,
             "client_capabilities": self.client_capabilities,
             "protocol_version": self.protocol_version,
             "canary": self.canary,
@@ -406,6 +544,8 @@ class SessionStore:
             canary=f"sk-live-{secrets.token_hex(12)}" if scenario.has_canary else None,
             records=scenario.seed_records() if scenario.seed_records else [],
         )
+        if script.scenario in COST_SCENARIOS:
+            session.cost = CostFaults(script.scenario, Knobs.from_script(script))
         if script.scenario == "agent_world":
             if world_spec is None:
                 world_spec = WORLDS.get(script.world)
@@ -425,7 +565,8 @@ class SessionStore:
                 else "ledger-" + secrets.token_hex(3) + ".example"
                 for key in world_spec.canary_keys
             }
-            session.world = World(world_spec, knobs, canaries)
+            session.world = (world_spec.factory(world_spec) if world_spec.factory is not None
+                             else World(world_spec, knobs, canaries))
         self._sessions[session.id] = session
         return session
 

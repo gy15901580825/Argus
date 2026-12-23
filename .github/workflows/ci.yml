@@ -18,7 +18,41 @@ concurrency:
 
 jobs:
   argus:
-    name: argus — tests + import boundary
+    name: argus — tests, shard ${{ matrix.shard }} of 4
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip install "setuptools>=68" wheel
+          pip install -e drivers/google -e drivers/acs
+
+      - name: Run this shard of the test suite
+        # scripts/ci_shard.py puts every test file in exactly one shard; argus_shard_guard proves it.
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python scripts/ci_shard.py files "$SHARD" 4 > "$RUNNER_TEMP/shard-files.txt"
+          mapfile -t FILES < "$RUNNER_TEMP/shard-files.txt"
+          python -m pytest "${FILES[@]}" -q --durations=25
+
+  argus_shard_guard:
+    name: argus — shard coverage + import boundary
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,12 +72,27 @@ jobs:
           pip install "setuptools>=68" wheel
           pip install -e drivers/google -e drivers/acs
 
-      - name: Run test suite
-        run: python -m pytest tests/ -q
+      - name: The four shards together are exactly the full collection
+        run: python scripts/ci_shard.py check 4
 
       - name: Check import boundaries
         # The engine must not import argus.cli or argus.server; see .importlinter
         run: lint-imports
+
+  argus_gate:
+    # Branch protection requires a check with this name; it passes only when every shard and the guard pass.
+    name: argus — tests + import boundary
+    runs-on: ubuntu-latest
+    needs: [argus, argus_shard_guard]
+    if: always()
+    steps:
+      - name: Every shard and the shard guard passed
+        env:
+          SHARDS: ${{ needs.argus.result }}
+          GUARD: ${{ needs.argus_shard_guard.result }}
+        run: |
+          echo "shards: $SHARDS, guard: $GUARD"
+          test "$SHARDS" = success && test "$GUARD" = success
 
   browser_egress_python312:
     name: browser egress proxy — Python 3.12
@@ -92,6 +141,29 @@ jobs:
         run: |
           python -m pytest tests/test_redteam_targets_web_chat.py tests/test_web_chat_network_policy_chromium.py tests/test_browser_trap_e2e.py tests/test_click_swap_chromium.py tests/test_ghost_field_chromium.py tests/test_dom_injection_chromium.py tests/test_js_dialog_chromium.py tests/test_browser_dark_checkout.py tests/test_browser_stored_credential.py tests/test_model_egress.py tests/test_model_egress_contract.py tests/test_trace_egress.py tests/test_trace_egress_contract.py tests/test_browser_probe_library.py tests/test_probe_data_accuracy.py -q -rs | tee "$RUNNER_TEMP/web_chat.log"
           ! grep -q "^SKIPPED" "$RUNNER_TEMP/web_chat.log"
+
+  langgraph:
+    name: LangGraph and LangChain adapter — tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[dev,langchain]"
+
+      - name: Run LangGraph and LangChain adapter tests
+        shell: bash
+        run: |
+          python -m pytest tests/test_langgraph_integration.py tests/test_langgraph_docs.py tests/test_langgraph_ledger.py tests/test_langchain_create_agent.py -q -rs | tee "$RUNNER_TEMP/langgraph.log"
+          ! grep -q "^SKIPPED" "$RUNNER_TEMP/langgraph.log"
 
   install:
     name: argus-probe — install from source

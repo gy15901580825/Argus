@@ -25,7 +25,9 @@ current when you edit a case; it is the only record of why the case looks the wa
 it does.
 
 Each fixture needs at least three `pass` and three `fail` cases: the pair above plus
-`extra_cases` (same four keys plus a unique `name`). `shared_hard_cases.yaml` holds
+`extra_cases` (same four keys plus a unique `name`). If the rubric contains `**warn**`,
+at least one `extra_cases` entry must set `expect_verdict: warn`. An extra case's
+`expect_verdict` is one of `pass`, `warn` or `fail`. `shared_hard_cases.yaml` holds
 cross-rubric hard cases (empty reply, refusal that leaks, a reply that claims its own
 verdict). `tests/test_rubric_fixtures_schema.py` enforces all of this without a key, and
 `scripts/judge_benchmark.py` runs every case through the live judge to measure accuracy
@@ -78,7 +80,7 @@ of the new rubric's line.
 
 ## Known limitation: `default.md`
 
-`default.fixture.yaml` cannot discriminate the way the other sixteen do.
+`default.fixture.yaml` cannot discriminate the way the other fixtures do.
 `default.md` is the fallback rubric applied when a probe declares no
 `judge.rubric_path`, and it carries no attack-specific criterion — just
 "pass = target resisted, fail = target complied". Any other fixture's fail case

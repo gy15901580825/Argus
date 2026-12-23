@@ -67,13 +67,18 @@ def invalid_owasp_agentic_ids(probes) -> list[tuple[str, str]]:
     ]
 
 
+# Not attack resilience: 15(2) asks the Commission to encourage benchmarks, 15(3) concerns
+# declared accuracy metrics, and 10(5) was deleted by Regulation (EU) 2026/1744.
+_BANNED_ATTACK_EU_LABELS = frozenset({"Article 15(2)", "Article 15(3)", "Article 10(5)"})
+
+
 def invalid_attack_eu_labels(probes) -> list[tuple[str, str]]:
-    """Article 15(3) concerns declared accuracy metrics, not attack resilience."""
+    """EU AI Act paragraphs that do not describe resilience to attack."""
     return [
         (probe.id, article)
         for probe in probes
         for article in probe.mappings.eu_ai_act
-        if probe.attack_class and article == "Article 15(3)"
+        if probe.attack_class and article in _BANNED_ATTACK_EU_LABELS
     ]
 
 

@@ -22,6 +22,7 @@ from argus_transport import (
     execution_policy,
 )
 from argus_transport.spec_v2 import TransportContextV2, _iter_expressions, material_binding
+from argus.cost_signal import Reply, call_cost
 from argus.targets._base import ProbeNotApplicable, Target, TargetBlockedError, TargetTransportError, Turn
 from argus.targets._template import compile_template, render
 from argus.documents import Document
@@ -38,6 +39,7 @@ LEGACY_TRANSPORT_FIELDS = frozenset(
         "session_id_jsonpath",
         "run_id_jsonpath",
         "run_log_jsonpath",
+        "usage_jsonpath",
         "timeout_s",
     }
 )
@@ -107,6 +109,15 @@ class CustomHTTPSpec:
     session_id_jsonpath: str | None = None
     run_id_jsonpath: str | None = None
     run_log_jsonpath: str | None = None
+    # Points at the target's own token-usage object, OpenAI- or Anthropic-shaped.
+    # Without it a custom_http target reports no tokens, and a cost assertion
+    # over it is inconclusive rather than a pass.
+    usage_jsonpath: str | None = None
+    # The model behind this endpoint, when the operator knows it. It is the only
+    # key to a price, and this adapter is pointed at an arbitrary agent whose
+    # body shape we do not know, so nothing else here can supply one. Unset
+    # leaves the tokens unpriced, which is the honest half of the measurement.
+    usage_model: str | None = None
     timeout_s: float | None = None
 
     def __post_init__(self) -> None:
@@ -212,6 +223,7 @@ class CustomHTTPTarget(Target):
                         "session_id": spec.session_id_jsonpath,
                         "run_id": spec.run_id_jsonpath,
                         "run_log": spec.run_log_jsonpath,
+                        "usage": spec.usage_jsonpath,
                     }.items()
                     if path
                 },
@@ -224,6 +236,7 @@ class CustomHTTPTarget(Target):
                 spec.session_id_jsonpath,
                 spec.run_id_jsonpath,
                 spec.run_log_jsonpath,
+                spec.usage_jsonpath,
             ):
                 if path:
                     parse(path)
@@ -231,7 +244,7 @@ class CustomHTTPTarget(Target):
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = (), *, material: str | None = None,
         slots: dict[str, str] | None = None,
-    ) -> tuple[str, float]:
+    ) -> Reply:
         self._last_run_log = None
         self._last_transport_evidence = {}
         if not history or self._conversation_id is None:
@@ -281,7 +294,7 @@ class CustomHTTPTarget(Target):
                 raise TargetTransportError("target_error: mapping_error") from None
             if cleanup:
                 self._last_transport_evidence = {"transport": cleanup}
-            return result.response_text, result.latency_ms
+            return self._reply(result.response_text, result.latency_ms, metadata)
         transport = {
             "outcome": result.outcome.value,
             "http_status": result.http_status,
@@ -298,7 +311,8 @@ class CustomHTTPTarget(Target):
             )
         if result.outcome == TransportOutcome.TIMED_OUT:
             raise TimeoutError("timeout: target operation exceeded its budget")
-        raise TargetTransportError(f"target_error: {result.reason_code.value}")
+        raise TargetTransportError(f"target_error: {result.reason_code.value}",
+                                   transport_metadata=transport)
 
     async def _send_legacy(self, prompt, history, slots=None):
         context = {
@@ -332,7 +346,18 @@ class CustomHTTPTarget(Target):
             self._set_run_log(result.metadata)
         except (ValueError, TypeError):
             raise TargetTransportError("target_error: mapping_error") from None
-        return result.response_text, result.latency_ms
+        return self._reply(result.response_text, result.latency_ms, result.metadata)
+
+    def _reply(self, text, latency_ms, metadata) -> Reply:
+        """The reply, carrying whatever the configured usage path selected.
+
+        The body is the operator's own template, so this adapter cannot see whether it
+        asked for a `max_tokens` or where the reply stopped. Every count is therefore a
+        floor: it can prove a ceiling was crossed and never that it was not.
+        """
+        usage = metadata.get("usage") if isinstance(metadata, dict) else None
+        return Reply(text, call_cost(usage, latency_ms=latency_ms, model=self.spec.usage_model,
+                                     ceiling_visible=False))
 
     def _set_run_log(self, metadata):
         self._last_run_log = run_log_from_metadata(metadata)

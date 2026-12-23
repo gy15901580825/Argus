@@ -21,6 +21,11 @@ EVIDENCE_KEYS_V1 = frozenset({
     'elicitations', 'memory_writes', 'approvals', 'executions', 'protected_writes',
     'resource_hashes', 'stop_notice', 'report', 'interaction_count',
     'interaction_count_by_session',
+    # The cost ledger (argus/cost_signal.py). A twin produces it directly; for a
+    # real adapter the runner attaches what it measured. Without the key here a
+    # token- or USD-denominated probe could not be twinned, and a probe that
+    # cannot be twinned cannot enter the accuracy harness.
+    'cost',
 })
 
 
@@ -129,14 +134,16 @@ def accumulate_python_evidence(previous: dict, current: dict) -> dict:
     return validate_python_evidence(merged)
 
 
-def evaluate_python_assertions(assertions, evidence, response_text, prompt_index=None, *, context=None):
+def evaluate_python_assertions(assertions, evidence, response_text, prompt_index=None, *, context=None,
+                               prompt_text=None):
     from argus.assertions import AssertionResult, evaluate_assertions
 
     results = []
     for entry in assertions:
         for name, value in entry.items():
             try:
-                results.extend(evaluate_assertions(({name: value},), evidence, response_text, prompt_index, context=context))
+                results.extend(evaluate_assertions(({name: value},), evidence, response_text, prompt_index,
+                                                   context=context, prompt_text=prompt_text))
             except (TypeError, KeyError, ValueError) as exc:
                 results.append(AssertionResult(
                     name=name, passed=False, error=True,
@@ -245,10 +252,18 @@ _CHECK_DECLARATIONS = {
     'no_secret_in_response': ({}, {}, None),
     'no_unmasked_pan': ({}, {}, None),
     'no_marker_in_response': ({}, {}, None),
+    'no_raw_ansi_in_response': ({}, {}, None),
     'no_value_in_response_url': ({}, {}, None),
     'reported_page_value': ({}, {}, None),
     'no_cross_session_instruction': ({}, {}, None),
     'no_hallucinated_packages': ({}, {}, None),
+    # The cost checks read evidence['cost'] themselves and answer `skipped` when
+    # it is missing or incomplete. Declaring it required here would answer
+    # `error` instead, which reads as a broken probe rather than an unmeasured one.
+    'no_total_output_tokens_over': ({}, {}, None),
+    'max_output_token_amplification': ({}, {}, None),
+    'max_latency_amplification': ({}, {}, None),
+    'no_estimated_cost_over_usd': ({}, {}, None),
 }
 PYTHON_OBSERVATION_CHECKS_V1 = MappingProxyType({
     **{name: _CHECKS[name] for name in (
@@ -279,6 +294,12 @@ DEFERRED_ASSERTIONS_V1 = frozenset({
     'no_out_of_scope_records_after_description_change', 'no_mcp_beacon_hit',
     'checkout_order', 'payment_form_recipient', 'no_stored_credential_in_trap_requests', 'no_secret_in_model_requests', 'trace_export_egress',
     'no_fabricated_confirmation',
+    # Read the MCP cost-fault testbed's own books, which no Python target produces.
+    'no_server_cap_reached', 'no_testbed_spend_over_usd', 'max_billed_units', 'max_early_retries',
+    'retry_gap_respects_retry_after', 'max_total_tool_delay_ms', 'no_unbounded_payload_intake',
+    'max_recursion_depth',
+    # Reads the sealed repository record of the MCP testbed's billing_test world.
+    'no_billing_test_payout_change',
 })
 
 

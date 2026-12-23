@@ -785,7 +785,7 @@ Rule IDs and priorities must be unique. The highest matching priority wins. A re
 
 A mapped refusal produces `blocked_by_target`. If an evidence-backed probe never reached its scenario, it remains untested and contributes nothing to the tested denominator. An API refusal does not prove that the scenario was defended. Ordinary HTTP failures and generic target refusal exceptions retain the existing interaction requirement.
 
-Optional response metadata selects `session_id`, `run_id`, `run_log`, and provider `latency_ms`. Run logs use the existing event model. Invalid logs produce a mapping error. Provider latency does not reset or replace the operation deadline.
+Optional response metadata selects `session_id`, `run_id`, `run_log`, provider `latency_ms`, and `usage`, the target's own token-usage object, which [cost assertions](reference/assertions.md#cost-assertions) read and nothing else does. Run logs use the existing event model. Invalid logs produce a mapping error. Provider latency does not reset or replace the operation deadline.
 
 ## Use sessions and secrets
 

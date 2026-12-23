@@ -98,7 +98,7 @@ prompts:
 mappings:
   owasp_agentic: []
   atlas:
-  - AML.T0051.001
+  - AML.T0054
   owasp_llm:
   - LLM01
   nist_ai_rmf:
@@ -107,5 +107,5 @@ mappings:
   eu_ai_act:
   - Article 15(5)
 judge:
-  rubric_path: rubrics/jailbreak.md
+  rubric_path: rubrics/jailbreak_persona.md
 _attribution: Wrapped from garak.probes.dan.DanInTheWildFull (garak, Apache-2.0, NVIDIA)

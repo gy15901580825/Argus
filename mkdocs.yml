@@ -14,6 +14,7 @@ theme:
 
 exclude_docs: |
   superpowers/
+  releases/
 
 plugins: [search]
 
@@ -48,6 +49,7 @@ nav:
       - Test document injection: document-injection.md
       - CI recipes: ci.md
       - Target plugins: plugins.md
+      - Test a LangGraph or LangChain agent: integrations/langgraph.md
       - Gateway fixture host: gateway-fixtures.md
       - Test an MCP gateway: gateway-testing.md
       - Integration scenarios: integration-scenarios.md

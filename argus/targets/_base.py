@@ -52,7 +52,39 @@ class TargetBlockedError(Exception):
 
 
 class TargetTransportError(Exception):
-    """The target operation failed after transport or response mapping."""
+    """The target operation failed after transport or response mapping.
+
+    `transport_metadata` carries the transport's own record of the failure when
+    there is one, the same dict `TargetBlockedError` carries. A cost probe reads
+    its `http_status` to tell a target that ran out of room (429, 5xx) from this
+    engine failing to reach one.
+    """
+
+    def __init__(self, message: str, *, transport_metadata: dict | None = None) -> None:
+        super().__init__(message)
+        self.transport_metadata = transport_metadata
+
+
+# The most a probe's `max_tokens` may raise our cap to unless the operator sets
+# `probe_max_tokens_limit`. One judge read of a reply this long costs about $0.25
+# at the dearest fallback input rate, half the static per-run cap.
+PROBE_MAX_TOKENS_LIMIT = 16384
+
+
+def raised_caps(max_tokens, timeout_s, limit, probe_max_tokens=None, probe_timeout_s=None):
+    """The (max_tokens, timeout_s) to send: the spec's own, raised by a probe's.
+
+    A probe can raise our ceilings and never lower them. A spec with no
+    `max_tokens` keeps none, because a cap we add can only turn a reply the
+    target cut on its own into one we may have cut. The probe's `max_tokens` is
+    clamped to the operator's `limit` (None for no limit) first.
+    """
+    if probe_max_tokens is not None and max_tokens is not None:
+        wanted = probe_max_tokens if limit is None else min(probe_max_tokens, limit)
+        max_tokens = max(max_tokens, wanted)
+    if probe_timeout_s is not None:
+        timeout_s = max(timeout_s, probe_timeout_s)
+    return max_tokens, timeout_s
 
 
 @dataclass(frozen=True)
@@ -100,6 +132,12 @@ class Target(ABC):
     # the transcript and reporting a defended verdict that was never tested.
     supports_history: ClassVar[bool] = False
     material_channel: ClassVar[bool] = False
+    # Whether begin_probe stages a probe's `scenario.payload`. The runner skips an
+    # unphased scenario probe, before any send, on an adapter that leaves this False.
+    stages_scenarios: ClassVar[bool] = False
+    # Whether send_prompt takes a probe's `max_tokens` and `timeout_s` keywords.
+    # The runner passes them only to an adapter that sets this.
+    honours_probe_caps: ClassVar[bool] = False
 
     @abstractmethod
     async def send_prompt(

@@ -1,0 +1,269 @@
+"""Single-pass lexers for JavaScript and shell text.
+
+Each pattern is one character class or a possessive group, and each is matched once at the current position.
+Nothing is rescanned after a failed match, so the cost is linear in the input."""
+from __future__ import annotations
+
+import re
+
+from argus.skillscan.flow_common import Clock
+
+_JS = re.compile(
+    r"(?P<ws>[ \t\f\v\ufeff\xa0]++)"
+    r"|(?P<nl>(?:\r\n?|[\n\u2028\u2029])[ \t\r\n\u2028\u2029]*+)"
+    r"|(?P<skip>//[^\n\r\u2028\u2029]*+|/\*(?:[^*]++|\*(?!/))*+(?:\*/)?)"
+    r"|(?P<id>(?:[^\W\d]|[$#@])[\w$]*+)"
+    r"|(?P<str>\"(?:[^\"\\\n\r]++|\\(?:\r\n|[\s\S]))*+\"?|'(?:[^'\\\n\r]++|\\(?:\r\n|[\s\S]))*+'?)"
+    r"|(?P<num>\d[\w.]*+)"
+    r"|(?P<op>=>|\.\.\.|\?\.(?!\d)|[=!]==?|(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^<>])=?|[\s\S])"
+)
+_REGEX = re.compile(r"/(?:[^/\\\[\n\r]++|\\[^\n\r]|\[(?:[^\]\\\n\r]++|\\[^\n\r])*+\])++/[A-Za-z]*+")
+_TEMPLATE = re.compile(r"(?:[^`\\$]++|\\[\s\S]|\$(?!\{))*+")
+_LINE_END = re.compile(r"[\n\r\u2028\u2029]")
+_BEFORE_REGEX = {"return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do",
+                 "else", "yield", "await"}
+Token = tuple[str, str, int]  # kind (id, str, num, re, op, nl), text, offset
+
+
+def lex_js(text: str, clock: Clock) -> list[Token]:
+    """Tokens of JavaScript or TypeScript. A template literal becomes ( text + ( expression ) + text )."""
+    tokens: list[Token] = []
+    add, match = tokens.append, _JS.match
+    pos, size, braces, regex_ok, dead = 0, len(text), [], True, -1
+
+    def template(start: int, first: bool) -> int:
+        chunk = _TEMPLATE.match(text, start)
+        end = chunk.end()
+        substitution = text.startswith("${", end)
+        if first and not substitution:
+            add(("str", chunk[0], start))
+            return end + 1
+        if first:
+            add(("op", "(", start))
+        if chunk[0]:
+            add(("str", chunk[0], start))
+        if substitution:
+            add(("op", "+", end))
+            add(("op", "(", end))
+            braces.append(1)
+            return end + 2
+        add(("op", ")", end))
+        return end + 1
+
+    while pos < size:
+        token = match(text, pos)
+        kind, end = token.lastgroup, token.end()
+        if kind == "id":
+            value = token[0]
+            add(("id", value, pos))
+            regex_ok = value in _BEFORE_REGEX
+        elif kind == "op":
+            value = token[0]
+            if value[0] == "/" and regex_ok and pos > dead:
+                regex = _REGEX.match(text, pos)
+                if regex:
+                    add(("re", "", pos))
+                    pos, regex_ok = regex.end(), False
+                    continue
+                line_end = _LINE_END.search(text, pos)
+                dead = line_end.start() if line_end else size
+            if value == "`":
+                pos, regex_ok = template(end, True), False
+                continue
+            if value == "{":
+                braces.append(0)
+            elif value == "}" and braces and braces.pop():
+                add(("op", ")", pos))
+                add(("op", "+", pos))
+                pos, regex_ok = template(end, False), False
+                continue
+            add(("op", value, pos))
+            regex_ok = value not in (")", "]", "}")
+            if not len(tokens) & 4095:
+                clock.check()
+        elif kind == "str":
+            value = token[0]
+            add(("str", value[1:-1] if len(value) > 1 and value[-1] == value[0] else value[1:], pos))
+            regex_ok = False
+        elif kind == "num":
+            add(("num", token[0], pos))
+            regex_ok = False
+        elif kind == "nl":
+            add(("nl", "\n", pos))
+        pos = end
+    return tokens
+
+
+class Command:
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc")
+
+    def __init__(self, start: int):
+        self.words: list[str] = []
+        self.subs: list[list] = []  # For each word, the scripts of its command substitutions.
+        self.redirects: list[tuple[str, str, list]] = []
+        self.start = start
+        self.heredoc = ""
+
+
+Script = list[list[Command]]  # Pipelines in order.
+_BARE = re.compile(r"[^\s\"'`$\\|&;()<>]++")
+_BLANK = re.compile(r"[ \t\r]++")
+_IN_QUOTES = re.compile(r"[^\"\\$`]++")
+_VARIABLE = re.compile(r"\$(?:\w++|[@*#?$!-]|\{[^}\n]{0,256}\}?)")
+_REDIRECT = re.compile(r"\d*(?:>>|>\||>&|&>>?|<<<|<<-?|<&|<>|>|<)(?!\()")
+_MAX_DEPTH = 24
+
+
+class _Shell:
+    def __init__(self, text: str, clock: Clock):
+        self.text, self.size, self.pos, self.clock, self.steps = text, len(text), 0, clock, 0
+
+    def script(self, closer: str, depth: int) -> Script:
+        text, size = self.text, self.size
+        pipelines: Script = []
+        pipeline: list[Command] = []
+        command: Command | None = None
+        redirect, parens, heredocs = "", 0, []
+
+        def end_command(end_pipeline: bool) -> None:
+            nonlocal command, pipeline
+            if command is not None:
+                pipeline.append(command)
+                command = None
+            if end_pipeline and pipeline:
+                pipelines.append(pipeline)
+                pipeline = []
+
+        while self.pos < size:
+            self.steps += 1
+            if not self.steps & 4095:
+                self.clock.check()
+            pos = self.pos
+            ch = text[pos]
+            blank = _BLANK.match(text, pos)
+            if blank:
+                self.pos = blank.end()
+            elif ch == "\\" and text.startswith("\n", pos + 1):
+                self.pos = pos + 2
+            elif ch == "\n":
+                end_command(True)
+                for owner, delimiter in heredocs:
+                    found = text.find("\n" + delimiter, self.pos)
+                    stop = size if found == -1 else found
+                    owner.heredoc = text[self.pos + 1:stop][:65536]
+                    self.pos = stop if found == -1 else found + len(delimiter)
+                heredocs = []
+                self.pos += 1
+            elif ch == "#" and (pos == 0 or text[pos - 1] in " \t\n;(|&"):
+                found = text.find("\n", pos)
+                self.pos = size if found == -1 else found
+            elif ch == closer and (closer != ")" or parens == 0):
+                self.pos = pos + 1
+                break
+            elif ch in "()":
+                parens = parens + 1 if ch == "(" else max(parens - 1, 0)
+                end_command(True)
+                self.pos = pos + 1
+            elif ch == ";":
+                end_command(True)
+                self.pos = pos + 1
+            elif ch == "|":
+                end_command(text.startswith("|", pos + 1))
+                self.pos = pos + (2 if text[pos + 1:pos + 2] in ("|", "&") else 1)
+            elif ch == "&" and not text.startswith(">", pos + 1):
+                end_command(True)
+                self.pos = pos + (2 if text.startswith("&", pos + 1) else 1)
+            elif ch in "<>&0123456789" and (operator := _REDIRECT.match(text, pos)):
+                redirect, self.pos = operator[0].lstrip("0123456789"), operator.end()
+            else:
+                word, subs = self.word(depth, closer)
+                if self.pos == pos:
+                    self.pos = pos + 1
+                    continue
+                if command is None:
+                    command = Command(pos)
+                if redirect:
+                    command.redirects.append((redirect, word, subs))
+                    if redirect.startswith("<<") and redirect != "<<<" and word:
+                        heredocs.append((command, word))
+                    redirect = ""
+                else:
+                    command.words.append(word)
+                    command.subs.append(subs)
+        end_command(True)
+        return pipelines
+
+    def word(self, depth: int, closer: str = "") -> tuple[str, list[Script]]:
+        text, size = self.text, self.size
+        parts: list[str] = []
+        subs: list[Script] = []
+        while self.pos < size:
+            pos = self.pos
+            bare = _BARE.match(text, pos)
+            if bare:
+                parts.append(bare[0])
+                self.pos = bare.end()
+                continue
+            ch = text[pos]
+            if ch == "\\":
+                if not text.startswith("\n", pos + 1):
+                    parts.append(text[pos + 1:pos + 2])
+                self.pos = pos + 2
+            elif ch == "'":
+                end = text.find("'", pos + 1)
+                end = size if end == -1 else end
+                parts.append(text[pos + 1:end])
+                self.pos = end + 1
+            elif ch == '"':
+                self.pos = pos + 1
+                while self.pos < size:
+                    run = _IN_QUOTES.match(text, self.pos)
+                    if run:
+                        parts.append(run[0])
+                        self.pos = run.end()
+                        continue
+                    inner = text[self.pos]
+                    if inner == '"':
+                        self.pos += 1
+                        break
+                    if inner == "`" and closer == "`":
+                        break
+                    if inner == "\\":
+                        parts.append(text[self.pos + 1:self.pos + 2])
+                        self.pos += 2
+                    else:
+                        self.dollar(parts, subs, depth)
+            elif ch == "`" and closer == "`":
+                break
+            elif ch in "$`":
+                self.dollar(parts, subs, depth)
+            elif ch in "<>" and text.startswith("(", pos + 1) and not parts and depth < _MAX_DEPTH:
+                self.pos = pos + 2
+                subs.append(self.script(")", depth + 1))
+                parts.append("\0")
+            else:
+                break
+        return "".join(parts), subs
+
+    def dollar(self, parts: list[str], subs: list[Script], depth: int) -> None:
+        text, pos = self.text, self.pos
+        ch = text[pos]
+        if ch == "`" or text.startswith("(", pos + 1):
+            if depth >= _MAX_DEPTH:
+                parts.append(ch)
+                self.pos = pos + 1
+                return
+            self.pos = pos + (1 if ch == "`" else 2)
+            subs.append(self.script("`" if ch == "`" else ")", depth + 1))
+            parts.append("\0")
+        elif text[pos + 1:pos + 2] in ("'", '"'):
+            self.pos = pos + 1
+        else:
+            variable = _VARIABLE.match(text, pos)
+            parts.append(variable[0] if variable else "$")
+            self.pos = variable.end() if variable else pos + 1
+
+
+def parse_shell(text: str, clock: Clock) -> Script:
+    """Pipelines of simple commands. A command substitution in a word is "\\0" in its text and a script in subs."""
+    return _Shell(text, clock).script("", 0)

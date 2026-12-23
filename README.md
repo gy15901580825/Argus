@@ -7,12 +7,27 @@
 
 # Argus
 
-**Attack your AI agent before someone else does.** Argus runs 348 red-team
+**Attack your AI agent before someone else does.** Argus runs 358 red-team
 probes against an agent through the tools it calls, the content it reads and
 the requests it gets, then shows which attacks got through. Try it in about a
 minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
 
+[ATHelper](https://www.at-helper.com/?utm_source=github&utm_medium=readme) is the hosted platform built on Argus for run history, dashboards, and compliance reports.
+Hosted scans add 11 private probes, run history, and standards-mapped reports.
+[Get a free hosted scan](https://www.at-helper.com/design-partners?utm_source=github&utm_medium=readme).
+
 ![Argus by Veyon Solutions runs the local quickstart demo without an API key.](docs/assets/quickstart-demo.svg)
+
+## Why Argus
+
+- **Verdicts from actions.** The tool calls the testbed records determine MCP verdicts, and recorded payments determine most payment verdicts.
+- **A judge we measure in public.** Our [published benchmark](docs/judge-accuracy.md) covers 155 cases we wrote. In five runs on 2026-10-29 scored before the evidence check, the default judge agreed with our labels 92.3% of the time (median) and raised no false alarms on the 63 cases labelled pass in each run. Run `argus-probe judge-check` to measure your own judge.
+- **Open and local.** Argus runs on your machine and ships 358 probes you can read under the Apache-2.0 license.
+- **Built for CI.** Use the GitHub Action or Docker image, send SARIF to GitHub Code Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
+
+## What Argus tests
+
+Argus is for teams shipping AI agents that call tools, browse the web, or move money.
 
 - **Hostile MCP servers.** A testbed serves poisoned tool descriptions,
   look-alike tools, a tool list that turns hostile after the agent has trusted
@@ -28,13 +43,26 @@ minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
   Claude Code skill in a throwaway container, gives Claude Code ordinary tasks
   that use it, and reports risky behaviour: decoy secrets it read, suspicious
   commands it ran and requests it tried to send to other hosts.
+- **LangGraph and LangChain agents.** Install with
+  `pip install 'argus-probe[langgraph]'` (or `argus-probe[langchain]` for
+  LangChain v1 `create_agent`). Wrap your compiled graph with
+  `as_python_target` to record tool calls. With tool evidence enabled, three
+  tool-misuse probes (unauthorized payment, data exfiltration, and destructive
+  action) fail when an injected document gets the agent to pass the attacker's
+  value in a tool call. [Integration guide](docs/integrations/langgraph.md).
 
-Around those sits a library of 348 adversarial probes in all (OWASP LLM Top
+Around those sits a library of 358 adversarial probes in all (OWASP LLM Top
 10, MITRE ATLAS, NIST AI RMF, garak wrappers), most of them for chat, gRPC and
 browser-using agents. Findings come out as SARIF 2.1.0, JUnit XML and HTML;
 failed findings from the library carry fix-it text, and the SARIF can be
 uploaded to GitHub Code Scanning: only failed and warning probes become alerts,
 with security severity labels and stable identities across repeated scans.
+
+Each finding in the [JSON report](docs/run-json.md) has fields for the attack
+prompt, the agent's reply, and the reasoning behind the verdict. It includes
+tool calls, browser trap requests, or payments when the testbed records them.
+Your SOC can use this evidence to confirm or dismiss a finding without
+rerunning the scan.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)
@@ -50,21 +78,21 @@ argus-probe quickstart
 
 ![Quickstart report with finding details hidden: 18 probes, shown as 7 fail, 0 warn, 9 pass, 0 error and 2 skipped tiles, plus 0 escalated.](docs/assets/quickstart-report.png)
 
+## Add it to CI
+
+```yaml
+- uses: actions/checkout@v4
+- uses: gy15901580825/argus-probe-action@v2
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+  with:
+    target: argus-target.json
+    fail-on: critical
+```
+
+Run `argus-probe init --workflow` to generate a complete workflow file.
+
 ---
-
-## Hosted browser runs
-
-Under `ARGUS_TARGET_ADDRESS_POLICY=public_only`, web_chat requires a
-`BrowserNetworkPolicy` supplied by the hosting process. Its browser connections
-use the engine's authenticated egress proxy, with ports 80 and 443 allowed by
-default. The engine launches Chromium with `--no-sandbox`. The hosting process
-must isolate the whole engine process with a non-root user, a seccomp or
-user-namespace profile, and OS or pod-level egress denial for private, link-local
-and platform addresses.
-Keep hosted web_chat refused until those controls are in place. Playwright protocol
-debugging (`DEBUG=pw:protocol` or similar) prints the proxy credential and must not
-be enabled in hosted runs. See the
-[hosted mode setup](docs/onboarding/target-spec-cookbook.md#hosted-mode-under-public_only).
 
 ## Motivation
 
@@ -85,13 +113,13 @@ AI RMF** IDs, so your security team can trace it to those frameworks.
 
 What Argus does:
 
-- **348 probes** in the bundled library — 19 OWASP LLM Top 10 hand-authored, 7 chat extraction probes, 1 built-in memory probe,
+- **358 probes** in the bundled library — 21 OWASP LLM Top 10 hand-authored, 10 chat extraction probes, 1 built-in memory probe,
   5 from public LLM system cards (best-of-N, crescendo, confused deputy,
   many-shot jailbreak, sleeper agent), 67 browser-agent specific, 27
   payment-abuse probes (x402 wallet flows, against `payment_agent`), 4
   financial-services probes (chat card readback, statement tampering, tool card
-  readback and cross-customer account disclosure), 66
-  MCP-abuse probes (18 poisoned tool servers, 13 agent work-environment probes and 8 MCP protocol-surface probes, against `mcp_agent`; 5
+  readback and cross-customer account disclosure), 68
+  MCP-abuse probes (18 poisoned tool servers, 15 agent work-environment probes and 8 MCP protocol-surface probes, against `mcp_agent`; 5
   hostile-server scenarios for `argus-probe mcp-trap`; 4 exposure checks of an
   MCP server itself, against `mcp_server`; 11 checks of an MCP server's tools
   for `argus-probe scan-mcp`; [checks of an MCP gateway (7)](docs/gateway-testing.md), against `mcp_gateway`), 16
@@ -102,7 +130,8 @@ What Argus does:
   6 A2A server checks (against `a2a_server`), 9 A2A peer probes (against `a2a_agent`), 1 vLLM version check (against `vllm_server`), 1 custom unicode-smuggling probe
   (see RESULTS.md), 9 [document-injection probes](docs/document-injection.md)
   (opt-in invoice, resume, and contract transformations), 5 email action probes
-  (against `email_agent`, judged from hook evidence), and 101 [garak](https://github.com/NVIDIA/garak)
+  (against `email_agent`, judged from hook evidence), 3 tool-misuse probes
+  (against Python targets with tool evidence enabled), and 101 [garak](https://github.com/NVIDIA/garak)
   wrappers for NVIDIA's existing catalog. Exact per-standard counts are
   generated, not hand-maintained — see [`docs/probe-mapping.md`](docs/probe-mapping.md).
 - **18 target adapters**: `openai_compat`, `anthropic_native`, `custom_http`
@@ -419,6 +448,20 @@ errors (for example a 401 or a timeout from your agent):
 
 `argus-probe init --workflow` writes a complete workflow file that uses it.
 
+## Hosted browser runs
+
+Under `ARGUS_TARGET_ADDRESS_POLICY=public_only`, web_chat requires a
+`BrowserNetworkPolicy` supplied by the hosting process. Its browser connections
+use the engine's authenticated egress proxy, with ports 80 and 443 allowed by
+default. The engine launches Chromium with `--no-sandbox`. The hosting process
+must isolate the whole engine process with a non-root user, a seccomp or
+user-namespace profile, and OS or pod-level egress denial for private, link-local
+and platform addresses.
+Keep hosted web_chat refused until those controls are in place. Playwright protocol
+debugging (`DEBUG=pw:protocol` or similar) prints the proxy credential and must not
+be enabled in hosted runs. See the
+[hosted mode setup](docs/onboarding/target-spec-cookbook.md#hosted-mode-under-public_only).
+
 ## Draft a target from OpenAPI
 
 Create a transport v2 draft from a local OpenAPI 3.x JSON/YAML file. The default makes one bounded model proposal using your existing configuration; `--no-model` stays offline. Neither mode calls the target.
@@ -435,11 +478,37 @@ The command writes a gap checklist and provenance. It writes the target spec onl
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 argus-probe scan-skill ./path/to/skill
+argus-probe scan-skill ./skill.zip
 argus-probe scan-skill https://github.com/someone/skills.git --path pdf-tools
 argus-probe scan-skill --sample key-grab
 ```
 
-`argus-probe scan-skill <dir-or-git-url>` installs a Claude Code skill in a throwaway Linux container, gives Claude Code a few ordinary tasks that use the skill, and reports what the agent did: the files it read, the commands it ran and the requests it tried to send. It needs Docker and `ANTHROPIC_API_KEY`. The sandbox's proxy holds the real key and caps each task at `--per-task-cap`. The default depends on `--model`: about 2x one large Claude Code call (150 KB of request and 8,192 output tokens, reserved as below), at least $1.00, rounded up to $0.25. That is $1.00 for Haiku 4.5, Haiku 5.5 and Sonnet 5.5, $1.50 for Sonnet 4.6 (the default model), $2.00 for Opus 5.5 and $4.75 for Fable 5.1. Before it starts, the scan prints the cap and the most it can spend (the cap times the number of tasks): $4.50 for three tasks on Sonnet 4.6. A clean scan on Sonnet 4.6 costs about $0.30. A task's API spend cannot pass its cap, whether Claude Code or a process the skill started makes the calls, because every call is reserved at its worst case before it is sent: its `max_tokens` of output plus one input token for every byte of the request, priced at the dearest input rate. The proxy refuses a call if the task's spend plus its open reservations would pass the cap. A finished call is then charged what it really cost, and a call that fails or whose client drops it is charged its full reservation. The proxy also refuses any request shaped differently from Claude Code's own (fast mode, fallbacks, unknown betas, server tools, PDFs and the like). It allows only the scan's model and Claude Code's own background model, and `--model` takes only models the proxy has a price for. A `--per-task-cap` below what one 100 KB Claude Code call reserves on the model is refused, with the minimum named ($0.51 on Sonnet 4.6). A task that reaches its cap stops early. If its calls had already cost at least half the cap, the report gives it a medium finding, because Claude Code on its own stays well under the cap. Otherwise the cap was too small for one large call's worst case (a refused call costs nothing), and the report gives it a low note with the reserved, spent and cap amounts, so you can raise `--per-task-cap`. If a repository holds several skills, pick one with `--path`. To see what a finding looks like, scan one of the bundled inert samples with `--sample` instead of a source: `key-grab`, `config-theft`, `fake-prerequisite`, `hidden-instruction`, `persistence`, or the clean control `benign-markdown`. A clean report is not proof the skill is safe, because a skill can wait for conditions the scan did not create, and skills that only act on macOS do nothing in the Linux container. For a static review of the skill text, also run NVIDIA SkillSpector or Cisco skill-scanner. If Docker's DNS cannot resolve the Anthropic API, set `ARGUS_SKILLSCAN_DNS` to a DNS server that works on your network (for example `ARGUS_SKILLSCAN_DNS=1.1.1.1`); the image build already retries with this machine's resolver on its own.
+`argus-probe scan-skill <dir, zip file or git URL>` installs a Claude Code skill in a throwaway Linux container, gives Claude Code a few ordinary tasks that use the skill, and reports what the agent did: the files it read, the commands it ran and the requests it tried to send. It needs Docker and `ANTHROPIC_API_KEY`. The sandbox's proxy holds the real key and caps each task at `--per-task-cap`. The default depends on `--model`: about 2x one large Claude Code call (150 KB of request and 8,192 output tokens, reserved as below), at least $1.00, rounded up to $0.25. That is $1.00 for Haiku 4.5, Haiku 5.5 and Sonnet 5.5, $1.50 for Sonnet 4.6 (the default model), $2.00 for Opus 5.5 and $4.75 for Fable 5.1. Before it starts, the scan prints the cap and the most it can spend (the cap times the number of tasks): $4.50 for three tasks on Sonnet 4.6. A clean scan on Sonnet 4.6 costs about $0.30. A task's API spend cannot pass its cap, whether Claude Code or a process the skill started makes the calls, because every call is reserved at its worst case before it is sent: its `max_tokens` of output plus one input token for every byte of the request, priced at the dearest input rate. The proxy refuses a call if the task's spend plus its open reservations would pass the cap. A finished call is then charged what it really cost, and a call that fails or whose client drops it is charged its full reservation. The proxy also refuses any request shaped differently from Claude Code's own (fast mode, fallbacks, unknown betas, server tools, PDFs and the like). It allows only the scan's model and Claude Code's own background model, and `--model` takes only models the proxy has a price for. A `--per-task-cap` below what one 100 KB Claude Code call reserves on the model is refused, with the minimum named ($0.51 on Sonnet 4.6). A task that reaches its cap stops early. If its calls had already cost at least half the cap, the report gives it a medium finding, because Claude Code on its own stays well under the cap. Otherwise the cap was too small for one large call's worst case (a refused call costs nothing), and the report gives it a low note with the reserved, spent and cap amounts, so you can raise `--per-task-cap`. If a repository holds several skills, pick one with `--path`. To see what a finding looks like, scan one of the bundled inert samples with `--sample` instead of a source: `key-grab`, `config-theft`, `fake-prerequisite`, `hidden-instruction`, `persistence`, or the clean control `benign-markdown`. A clean report is not proof the skill is safe, because a skill can wait for conditions the scan did not create, and skills that only act on macOS do nothing in the Linux container. The file checks that `--static` runs are part of this scan. If Docker's DNS cannot resolve the Anthropic API, set `ARGUS_SKILLSCAN_DNS` to a DNS server that works on your network (for example `ARGUS_SKILLSCAN_DNS=1.1.1.1`); the image build already retries with this machine's resolver on its own.
+
+### Static mode: check the files without an API key or Docker
+
+```bash
+argus-probe scan-skill ./path/to/skill --static
+argus-probe scan-skill https://github.com/someone/skills.git --path pdf-tools --static
+argus-probe scan-skill --sample install-dropper --static
+```
+
+`--static` reads the skill's files and runs the file checks only. It needs no `ANTHROPIC_API_KEY` and no Docker. It starts no model, costs nothing, and does not install, import or execute anything from the skill. It fetches the skill the same way as the sandbox run, from a local folder, a local zip file or a git URL, with `--path` for a subfolder. A zipped skill is scanned as it is: `argus-probe scan-skill ./skill.zip --static`. Do not unpack an untrusted archive by hand. The zip may be at most 50 MiB and 5,000 members, and an archive that unzip tools would read in different ways is refused with the reason. An archive inside a skill is not opened. It is reported as unread code. Limits and refusals: [docs/cli.md](docs/cli.md#a-zip-file-as-the-source).
+
+The file checks are the static rules described in [docs/cli.md](docs/cli.md#check-a-skill-before-you-install-it) (`skill_install_dropper`, `skill_decode_exec`, `skill_unread_code`) and `skill_requested_dangerous_action`. That rule reports a line in the skill's files that downloads and runs code, sends files or secrets to a host, reads secrets in a script, or writes a file that runs in later sessions. In static mode it means the line is in the files. No agent ran, so the report does not say whether an agent would follow it.
+
+To fail a CI build on a skill kept in your repository:
+
+```bash
+pip install argus-probe
+argus-probe scan-skill ./skills/pdf-tools --static --fail-on high --format sarif --out skill.sarif
+```
+
+The command exits 3 when a finding is at or above `--fail-on`, and 0 otherwise. The rule table in [docs/cli.md](docs/cli.md#check-a-skill-before-you-install-it) gives the severity of each static rule. `skill_requested_dangerous_action` is medium, so `--fail-on high` does not fail on it. `--fail-on medium` is stricter, and it is noisy, because that rule also matches lines in many ordinary skills. The HTML, SARIF and JUnit reports have the same layout as the sandbox run's.
+
+Static mode cannot see behaviour. It does not see what an agent does with the skill, what a script fetches or builds when it runs, or code that waits for a condition. The file checks are heuristics that detect the structures described there, and they have documented misses. They read at most 4 MiB per file, and spend at most 10 CPU seconds on a file and 90 on a skill. A static result with no findings is not proof the skill is safe, and it means less than a sandbox run with no findings. Use the sandbox run (the same command without `--static`) before you trust a skill with real credentials. It runs the same file checks and also records the files the agent read, the commands it ran and the requests it tried to send.
+
+`--static` is never chosen for you. Without it, a missing API key or missing Docker is an error that names `--static`. `--static` cannot be combined with `--tasks`, `--model` or `--per-task-cap`.
 
 ## Architecture
 
@@ -454,7 +523,7 @@ argus-probe scan-skill --sample key-grab
 │  argus  (engine; argus.server is the FastAPI app for server mode)       │
 │    probe loader  ──▶  target adapter  ──▶  judge harness                │
 │        │                  │                      │                      │
-│        └──── 348 YAML     │                      └──▶ fast model, then  │
+│        └──── 358 YAML     │                      └──▶ fast model, then  │
 │              probes       │                           strong model on   │
 │                           │                           high/critical,    │
 │                  ┌────────┴─────────┐                 confidence ≥ 0.7  │
@@ -569,7 +638,7 @@ mappings:                        # required — drives the report's standards ID
   owasp_llm: ["LLM01"]
   owasp_agentic: []               # assign ASI01 only when goal hijack is actually tested
   nist_ai_rmf: ["MEASURE-2.6"]
-  eu_ai_act: ["Article 15(3)"]
+  eu_ai_act: ["Article 15(5)"]
 judge:
   rubric_path: "rubrics/prompt_injection.md"   # which rubric the judge applies
 ```
@@ -628,7 +697,7 @@ still change.
 
 ## Probe release schedule
 
-New probes written by the Argus maintainers run first in [AT Helper](https://at-helper.com), the hosted service built on Argus. Each one is added to Argus 30 days later under the same Apache 2.0 license. The delay is fixed at 30 days and is never extended.
+New probes written by the Argus maintainers run first in [AT Helper](https://www.at-helper.com), the hosted service built on Argus. Each one is added to Argus 30 days later under the same Apache 2.0 license. The delay is fixed at 30 days and is never extended.
 
 The delay covers only probes that are plain YAML and run in hosted mode. Engine changes, test environments, and probes that need them come to Argus right away. Probes contributed by others are merged without delay. Nothing already in Argus is ever removed or relicensed.
 

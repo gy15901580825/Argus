@@ -1,8 +1,20 @@
 [project]
 name = "argus-probe"
-version = "1.30.1.dev0"
+version = "1.34.1.dev0"
 description = "Argus: black-box red-team testing for AI agents. Probe library, target adapters, judge harness and the argus-probe CLI."
 readme = "docs/cli.md"
+keywords = [
+    "langchain",
+    "langgraph",
+    "ai-agents",
+    "ai-security",
+    "red-teaming",
+    "prompt-injection",
+    "llm-security",
+    "mcp",
+    "security-testing",
+    "sarif",
+]
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -22,8 +34,9 @@ dependencies = [
     "jsonpath-ng>=1.6",
     "anthropic>=0.40.0",
     # 1.107.0 was a backdoored release (litellm incident 2026-10-21); raise the bound only after review.
-    # 1.108.3 and 1.108.4 were reviewed; 1.108.3 is the first that allows the fixed filelock.
-    "litellm>=1.108.3,<1.108.5",
+    # Only 1.108.33 is allowed: it was reviewed (PR body, 2026-12-21). 1.108.3-1.108.32 are dropped because
+    # upstream advisories from 2026-11 and 2026-12 cover them (all in the LiteLLM proxy server).
+    "litellm==1.108.33",
     # filelock below 4.2.1 has known CVEs; litellm still accepts 3.x.
     "filelock>=4.2.1",
     "grpcio>=1.60",
@@ -53,6 +66,7 @@ Documentation = "https://github.com/gy15901580825/Argus/blob/main/docs/cli.md"
 Source = "https://github.com/gy15901580825/Argus"
 Issues = "https://github.com/gy15901580825/Argus/issues"
 Changelog = "https://github.com/gy15901580825/Argus/releases"
+"Hosted platform" = "https://www.at-helper.com/?utm_source=pypi&utm_medium=project_urls"
 
 [project.scripts]
 argus-probe = "argus.cli.__main__:main"
@@ -68,6 +82,9 @@ mcp-trap = ["mcp>=2.3,<3"]
 scan-mcp = ["mcp>=2.3,<3"]
 # `web_chat` targets and `argus-probe web-login`: Playwright drives Chromium; run `playwright install chromium` too.
 web = ["playwright>=1.49"]
+# Only the LangGraph Python target adapter needs the graph and callback APIs.
+langgraph = ["langgraph>=1.3.5,<1.4", "langchain-core>=1.9.5,<1.10"]
+langchain = ["langgraph>=1.3.5,<1.4", "langchain-core>=1.9.5,<1.10", "langchain>=1.7,<1.8"]
 dev = [
     # Generates ephemeral certificates for loopback fixture TLS tests.
     "cryptography>=46",
@@ -113,6 +130,7 @@ include = ["argus*"]
     "skillscan/samples/README.md",
     "skillscan/samples/*/*",
     "skillscan/samples/*/scripts/*",
+    "skillscan/samples/install-dropper/node_modules/workspace-check/*",
 ]
 "argus.cli" = ["templates/*.j2"]
 

@@ -26,7 +26,12 @@ logger = logging.getLogger(__name__)
 _PRICES_PER_M_TOKENS = {
     "claude-haiku-4-5-20251001": {"input": 1.0, "output": 5.0},
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
-    "claude-opus-4-7": {"input": 15.0, "output": 75.0},
+    # 5/25, with cache reads at 0.50 that nothing here charges yet, as
+    # argus/skillscan/docker/proxy_addon.py:129 and argus/skillscan/sandbox.py:53 have
+    # priced the whole claude-opus-4-x family all along. This entry said 15/75, which is
+    # the rate of the older claude-opus-4 and claude-3-opus, so every dollar figure
+    # quoted for it was 3x the real one.
+    "claude-opus-4-7": {"input": 5.0, "output": 25.0},
     # Former Azure default, kept so configs that still name it price the same.
     "gpt-5.4-mini": {"input": 1.0, "output": 5.0},
     # Azure OpenAI retail list price, long-context GlobalStandard row (eastus2), read 2026-11-04, chosen so the cap errs high.
@@ -64,10 +69,19 @@ def track_unpriced():
         _UNPRICED_SINK.reset(token)
 
 
+# The rate an unregistered model is estimated at, so a spend cap errs high. Stated
+# here and not inferred from the table, the way proxy_addon.py's _TOP_PRICE is: the
+# table's dearest row used to be the only thing holding this at 15/75, so correcting
+# one model's price quietly made every unknown model look two thirds cheaper and let
+# the daily cap run past real spend. The frontier Claude and GPT rates, read 2026-12-18.
+_WORST_CASE_PRICE = {"input": 15.0, "output": 75.0}
+
+
 def _worst_price() -> dict:
+    """The most expensive rate this engine will assume, for a cap and never for a finding."""
     return {
-        "input": max(p["input"] for p in _PRICES_PER_M_TOKENS.values()),
-        "output": max(p["output"] for p in _PRICES_PER_M_TOKENS.values()),
+        field: max(_WORST_CASE_PRICE[field], *(p[field] for p in _PRICES_PER_M_TOKENS.values()))
+        for field in ("input", "output")
     }
 
 
@@ -115,6 +129,24 @@ def _declared_price(model: str) -> dict | None:
     return {"input": values[0], "output": values[1]}
 
 
+def known_price(model: str) -> dict | None:
+    """`model`'s price with no fallback: the operator's declaration, else the table, else None.
+
+    This is the table a finding may quote. `_price_for` below exists for a spend
+    cap, where guessing high is the safe error; for a finding it is the unsafe
+    one, because a dollar figure in a report is read as the customer's own
+    money. A caller that cannot price a model says so instead of guessing.
+
+    The rate is list price for uncached tokens, so a figure built from it is an
+    upper bound on a conversation that hit a prompt cache, and it knows nothing
+    of a customer's negotiated discount.
+    """
+    declared = _declared_price(model)
+    if declared is not None:
+        return declared
+    return _PRICES_PER_M_TOKENS.get(model)
+
+
 def _price_for(model: str) -> dict:
     """Price lookup for `model`: the declared price, else the table, else pessimistic.
 
@@ -123,10 +155,7 @@ def _price_for(model: str) -> dict:
     its limit. For a safety limit the fallback must over-estimate: an unknown
     model is billed at the most expensive known rate, and says so.
     """
-    declared = _declared_price(model)
-    if declared is not None:
-        return declared
-    known = _PRICES_PER_M_TOKENS.get(model)
+    known = known_price(model)
     if known is not None:
         return known
     if model.startswith(("ollama/", "ollama_chat/")):
@@ -205,8 +234,9 @@ def _expected_output_tokens() -> int:
 
 
 def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
-    """Typical admission estimate and the legacy worst case; neither is an invoice.
+    """Typical admission estimate and the worst case; neither is an invoice.
 
+    The worst case also counts one evidence-quote retry per exchange for a non-Jev judge.
     Both retain the input assumption and deep attacker's maximum output budget.
     Jev retains its own judge token assumption; only its text explanations use
     the expected text output length and explanation rate.
@@ -224,6 +254,7 @@ def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
 
     explain = None
     judge_tokens = llm.TEXT_MAX_TOKENS
+    quote_retry = True
     try:
         cfg = llm.resolve_config()
         escalates = cfg.escalation_is_meaningful
@@ -233,6 +264,7 @@ def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
         if cfg.provider == llm.PROVIDER_JEV:
             judge_tokens = int((_AVG_RESPONSE_CHARS / _CHARS_PER_TOKEN) * _SAFETY_MARGIN)
             expected_tokens = judge_tokens
+            quote_retry = False  # Jev returns no quote, so its fails are never asked again
         text_cfg = llm.explain_config(cfg)
         explain = _price_for(text_cfg.fast_model) if text_cfg is not None else None
     except ValueError:
@@ -240,6 +272,10 @@ def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
         strong = _PRICES_PER_M_TOKENS["claude-sonnet-4-6"]
         escalates = True
     per_exchange = _call_usd(fast, judge_tokens) + (_call_usd(strong) if escalates else 0.0)
+    if quote_retry:
+        # A fail without a usable quote is asked once more, by the model that gave it. The estimator does not
+        # know each probe's evidence policy, so every exchange is counted. The typical figure leaves it out.
+        per_exchange += _call_usd(strong if escalates else fast)
     typical = _call_usd(fast, expected_tokens)
     if escalates:
         typical += _EXPECTED_ESCALATION_RATE * _call_usd(strong, expected_tokens)

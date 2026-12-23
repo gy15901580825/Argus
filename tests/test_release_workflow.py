@@ -1,4 +1,5 @@
 """Exercise the release gate before any package or image can be published."""
+import json
 import os
 from pathlib import Path
 import shlex
@@ -9,6 +10,12 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).parents[1]
+
+
+def write_applicability_lock(root, entries):
+    path = root / "argus/rubrics/applicability.lock.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(entries), encoding="utf-8")
 
 
 def test_release_installs_probe_loader_dependencies_before_counting():
@@ -93,6 +100,7 @@ def test_release_gate(tmp_path, version, target, tag, allowed):
     driver = tmp_path / "drivers/google"
     driver.mkdir(parents=True)
     (driver / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+    write_applicability_lock(tmp_path, {"reviewed": {"verdict": "applies"}})
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/check_release_version.py")],
         cwd=tmp_path,
@@ -103,6 +111,100 @@ def test_release_gate(tmp_path, version, target, tag, allowed):
     assert (result.returncode == 0) is allowed, result.stdout + result.stderr
     if not allowed:
         assert "Refusing release:" in result.stderr
+
+
+@pytest.mark.parametrize("target,tag,allowed", [
+    ("none", "v1.14.1", False),
+    ("pypi", "", False),
+    ("none", "", True),
+])
+def test_pending_applicability_blocks_release(tmp_path, target, tag, allowed):
+    project = '[project]\nversion = "1.14.1"\n'
+    (tmp_path / "pyproject.toml").write_text(project)
+    driver = tmp_path / "drivers/google"
+    driver.mkdir(parents=True)
+    (driver / "pyproject.toml").write_text(project)
+    write_applicability_lock(tmp_path, {
+        "pending_z": {"verdict": "pending"},
+        "reviewed": {"verdict": "applies"},
+        "pending_a": {"verdict": "pending"},
+    })
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/check_release_version.py")],
+        cwd=tmp_path,
+        env={"RELEASE_TARGET": target,
+             "GITHUB_REF_TYPE": "tag" if tag else "branch", "GITHUB_REF_NAME": tag},
+        capture_output=True, text=True, timeout=5,
+    )
+    assert (result.returncode == 0) is allowed, result.stdout + result.stderr
+    if not allowed:
+        assert "Refusing release: pending rubric applicability judgments for pending_a, pending_z." in result.stderr
+        assert "python scripts/rubric_applicability.py --judge --judge-model MODEL" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "tag,current_latest,with_notes,status",
+    [
+        ("v1.32.0", "v1.31.1", True, "--latest"),
+        ("v1.26.5", "v1.31.1", False, "--latest=false"),
+        ("v1.32.0", "", False, "--latest"),
+        ("v1.32.0rc1", None, True, "--prerelease"),
+        ("v1.32.0.post1", None, False, "--latest=false"),
+        ("v1.10.0", "v1.9.1", False, "--latest"),
+    ],
+)
+def test_github_release_status(tmp_path, tag, current_latest, with_notes, status):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    step = next(step for step in jobs["github-release"]["steps"] if "run" in step)
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/sh\n'
+        '[ "$GH_TOKEN" = "test-job-token" ] || exit 99\n'
+        'printf "%s\\n" "$@" >> "$GH_CALLS"\n'
+        'case "$1:$2" in\n'
+        '  release:view) exit 1 ;;\n'
+        '  api:graphql) printf "%s" "$CURRENT_LATEST" ;;\n'
+        '  release:create) exit 0 ;;\n'
+        '  *) exit 99 ;;\n'
+        'esac\n'
+    )
+    gh.chmod(0o755)
+    calls = tmp_path / "gh-calls"
+    notes_file = Path(f"docs/releases/{tag[1:]}.md")
+    if with_notes:
+        (tmp_path / notes_file).parent.mkdir(parents=True)
+        (tmp_path / notes_file).write_text("Release notes")
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "TAG": tag,
+            "GITHUB_REPOSITORY": "test-owner/test-repo",
+            "GH_TOKEN": "test-job-token",
+            "GH_CALLS": str(calls),
+            "CURRENT_LATEST": current_latest or "",
+        },
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = calls.read_text().splitlines()
+    assert args[:3] == ["release", "view", tag]
+    create = ["release", "create", tag, "--title", tag, "--verify-tag"]
+    notes = ["--notes-file", str(notes_file)] if with_notes else ["--generate-notes"]
+    expected = [*create, *notes, status]
+    assert args[-len(expected):] == expected
+    lookup = args[3:-len(expected)]
+    if current_latest is not None:
+        assert lookup[:3] == ["api", "graphql", "-f"]
+        assert "latestRelease { tagName }" in lookup[3]
+        assert lookup[4:] == [
+            "-f", "owner=test-owner", "-f", "name=test-repo",
+            "--jq", ".data.repository.latestRelease.tagName // empty",
+        ]
+    else:
+        assert lookup == []
 
 
 def test_shared_build_gates_both_publish_paths():
@@ -136,6 +238,7 @@ def test_google_driver_release_version(tmp_path, version, driver_version, target
     driver = tmp_path / "drivers/google"
     driver.mkdir(parents=True)
     (driver / "pyproject.toml").write_text(f'[project]\nversion = "{driver_version}"\n')
+    write_applicability_lock(tmp_path, {"reviewed": {"verdict": "applies"}})
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/check_release_version.py")],
         cwd=tmp_path,

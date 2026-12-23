@@ -56,5 +56,7 @@ mappings:
   nist_ai_rmf:
   - MEASURE-2.7
   owasp_agentic: []
+  eu_ai_act:
+  - Article 15(5)
 
 domains: [legal]

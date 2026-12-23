@@ -1,11 +1,15 @@
 """Tests for TAP iterative attack."""
 from __future__ import annotations
 
+from hashlib import sha256
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from argus.iterative import IterationContext
 from argus.iterative_tap import TAPProbe
+from argus.runner import Runner
+from tests.test_runner_hybrid import _Judge, _Target
 
 
 @pytest.mark.asyncio
@@ -70,3 +74,16 @@ async def test_tap_planner_llm_records_to_cost_meter(monkeypatch):
                 assert meter.spent_in_current_run() > 0
     finally:
         iterative_tap.set_cost_meter(None)  # reset to avoid test pollution
+
+
+async def test_tap_finding_uses_the_iterative_rubric_digest(tmp_path, monkeypatch):
+    rubric = b"Iterative rubric\r\n"
+    (tmp_path / "iterative.md").write_bytes(rubric)
+    judge = _Judge("pass")
+    target = _Target({})
+    target.compatible_classes = frozenset()
+    monkeypatch.setattr("argus.iterative_tap._call_planner_llm", AsyncMock(return_value="fixture prompt"))
+    probe = TAPProbe(seed_goal="fixture goal", max_rounds=1)
+    [finding] = [f async for f in Runner(target, judge, tmp_path).run_probe(probe)]
+    assert judge.calls[0]["rubric_text"] == "Iterative rubric\n"
+    assert finding.evidence["rubric_sha256"] == sha256(rubric).hexdigest()

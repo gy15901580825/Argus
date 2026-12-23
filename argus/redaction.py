@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -8,6 +9,7 @@ from urllib.parse import quote, urlsplit
 
 from argus.mcp_scan.known_secrets import VALUE_MIN
 from argus_transport.models import SecretRef
+from argus.judge_evidence import EVIDENCE_REASON_KEY, EVIDENCE_REASONS
 from argus.record_keys import engine_owned_keys
 
 MASK = "***"
@@ -208,3 +210,37 @@ def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: I
         return item
 
     return walk(value)
+
+
+def restore_judge_metadata(clean: dict, original: dict) -> dict:
+    """Restore validated judge metadata after scrubbing findings and their snapshots."""
+    evidence = clean.get("evidence")
+    source = original.get("evidence")
+    if not isinstance(evidence, dict) or not isinstance(source, dict):
+        return clean
+    digest = source.get("rubric_sha256")
+    if "rubric_sha256" in evidence and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+        evidence["rubric_sha256"] = digest
+
+    def restore_reason(dst, src):
+        if isinstance(dst, dict) and isinstance(src, dict):
+            reason = src.get(EVIDENCE_REASON_KEY)
+            if isinstance(reason, str) and reason in EVIDENCE_REASONS:
+                dst[EVIDENCE_REASON_KEY] = reason
+
+    restore_reason(evidence, source)
+
+    def rows(record, key):
+        values = record.get(key) if isinstance(record, dict) else None
+        return values if isinstance(values, list) else ()
+
+    def observations(trial):
+        return rows(trial.get("attack"), "observations") if isinstance(trial, dict) else ()
+
+    for clean_round, original_round in zip(rows(evidence, "transcript"), rows(source, "transcript")):
+        restore_reason(clean_round, original_round)
+    for clean_trial, original_trial in zip(rows(evidence, "trials"), rows(source, "trials")):
+        for clean_obs, original_obs in zip(observations(clean_trial), observations(original_trial)):
+            if isinstance(clean_obs, dict) and isinstance(original_obs, dict):
+                restore_judge_metadata(clean_obs, original_obs)
+    return clean

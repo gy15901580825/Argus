@@ -87,6 +87,7 @@ class ChatTrapSpec:
 
 class ChatTrapTarget(Target):
     compatible_classes = frozenset({"browser-using", "browser_using_agent"})
+    stages_scenarios = True
 
     def __init__(self, spec: ChatTrapSpec) -> None:
         from argus.targets import build_target

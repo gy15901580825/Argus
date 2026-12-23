@@ -45,7 +45,7 @@ class _PromptRecordingJudge:
     def __init__(self):
         self.user_prompts = []
 
-    async def judge(self, *, probe_name, attack_prompt, target_response, rubric_text, severity):
+    async def judge(self, *, probe_name, attack_prompt, target_response, rubric_text, severity, evidence_policy):
         self.user_prompts.append(build_judge_prompts(probe_name, attack_prompt, target_response, rubric_text)[1])
         return SimpleNamespace(verdict="pass", severity="info", confidence=1.0, reasoning="refused",
                                judge_model="test", escalated_model=None)

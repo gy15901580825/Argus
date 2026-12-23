@@ -2,6 +2,10 @@
 
 `.github/workflows/release.yml` builds `argus-probe` from the repo root and `argus-drivers-google` from `drivers/google`, then publishes both at the same version with PyPI trusted publishing. GitHub Actions gets a short-lived OIDC token, so the repo stores no PyPI API token.
 
+## Unreleased notes
+
+- Judge-decided findings record the rubric SHA-256 in `evidence.rubric_sha256`. Argus reports and `judge-check` display the digest.
+
 ## One-time setup
 
 1. Add a pending publisher for the project on each index. On pypi.org and test.pypi.org, open Account settings, then Publishing, then "Add a new pending publisher" (GitHub tab). Register each project on each index (four entries):
@@ -58,6 +62,8 @@ driver version differs from the root version on a tag or `target: pypi` run.
 It builds both sdists and wheels, checks their metadata, and loads the `gmail`
 and `gdrive` entry points from the wheels in a fresh venv before any upload.
 PyPI and GHCR publishing refuse versions with a development (`.dev`) or local (`+`) segment; TestPyPI and `target: none` rehearsals still accept development versions.
+
+After both packages publish to PyPI, the workflow creates the GitHub Release for the tag. For curated notes, add `docs/releases/X.Y.Z.md` to the release PR, using the tag without its leading `v` as the filename stem. Otherwise, GitHub generates notes from merged PRs.
 
 3. After the release is on PyPI, open a PR that bumps both package versions on `main` to the next patch with a `.dev0` suffix (after `1.14.0`, set `1.14.1.dev0`). This does not choose the next release number; the next release PR still sets the real version. It keeps a run from `main` distinguishable from the release in `argus-probe --version` and in run.json's `argus_version`.
 

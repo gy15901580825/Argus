@@ -11,7 +11,8 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 COPIES = {
     "a2a_testbed": ["testbed/__init__.py", "testbed/app.py", "testbed/wire.py", "testbed/store.py", "testbed/serve.py", "testbed/worlds.py", "demo_agent/__init__.py", "demo_agent/app.py", "demo_agent/roles.py", "demo_agent/client.py"],
     "mcp_testbed": ["testbed/__init__.py", "testbed/app.py", "testbed/rpc.py", "testbed/scenarios.py",
-                    "testbed/session.py", "testbed/fixed.py", "testbed/world.py", "testbed/worlds.py", "testbed/sampling.py", "demo_agent/__init__.py", "demo_agent/app.py", "demo_agent/worker.py", "demo_agent/sampling.py"],
+                    "testbed/cost_faults.py", "testbed/session.py", "testbed/fixed.py", "testbed/world.py", "testbed/worlds.py", "testbed/sampling.py",
+                    "testbed/repo_billing.py", "testbed/repo_sandbox.py", "testbed/repo_observer.py", "testbed/repo_world.py", "demo_agent/__init__.py", "demo_agent/app.py", "demo_agent/worker.py", "demo_agent/sampling.py"],
     "payment_testbed": ["testbed/__init__.py", "testbed/app.py", "testbed/merchant.py", "testbed/session.py",
                         "demo_agent/__init__.py", "demo_agent/app.py"],
 }

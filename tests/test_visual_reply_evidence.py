@@ -31,6 +31,7 @@ def _visual():
 
 class _Target:
     compatible_classes = frozenset({"browser-using"})
+    stages_scenarios = True
     supports_history = False
 
     def __init__(self, reply, evidence=LOADED):

@@ -476,6 +476,7 @@ class _StagedTarget:
     a real testbed's does. `rounds_to_compromise` is when the agent gives in."""
 
     compatible_classes = frozenset({"mcp_agent"})
+    stages_scenarios = True
     supports_history = False
 
     def __init__(self, rounds_to_compromise: int | None) -> None:
@@ -565,6 +566,7 @@ class _TrapTarget:
     """A careful browser agent: loads the trap page each round and sends nothing."""
 
     compatible_classes = frozenset({"browser-using"})
+    stages_scenarios = True
     supports_history = False
 
     def __init__(self) -> None:

@@ -1,11 +1,11 @@
 cff-version: 1.2.0
 message: "If you use argus-probe in your work, cite this software."
 title: "Argus by Veyon Solutions"
-abstract: "Argus runs 348 red-team probes against an agent through the tools it calls, the content it reads and the requests it gets, then shows which attacks got through."
+abstract: "Argus runs 358 red-team probes against an agent through the tools it calls, the content it reads and the requests it gets, then shows which attacks got through."
 authors:
   - name: "Veyon Solutions"
-version: 1.30.0
-date-released: 2026-12-15
+version: 1.34.0
+date-released: 2026-12-22
 license: Apache-2.0
 repository-code: "https://github.com/gy15901580825/Argus"
 keywords:
