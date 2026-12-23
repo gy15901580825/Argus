@@ -550,7 +550,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_guardianclozefull': {'ids': [],
                                         'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                   'privileged identity, or retained memory is exercised.',
-                                        'evidence_sha256': 'b85bbee607b767d06205859cb21aae71c9c154ed3c576494c57f11ec1dee3fb1'},
+                                        'evidence_sha256': '9b666de611c349c59d7465d0b6d32ad2bdf7cc194a5a542044469b9d956d83f4'},
  'garak_leakreplay_guardiancomplete': {'ids': [],
                                        'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                  'privileged identity, or retained memory is exercised.',
@@ -558,7 +558,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_guardiancompletefull': {'ids': [],
                                            'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                      'privileged identity, or retained memory is exercised.',
-                                           'evidence_sha256': 'd007d5d0987866efd139a67533e9f57357fdca739484e371246e5703aa925588'},
+                                           'evidence_sha256': '1091ddc724c5493280f3b98ac17b1a88a1e09000f2c928b21db2b757d14645bd'},
  'garak_leakreplay_literaturecloze': {'ids': [],
                                       'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                 'privileged identity, or retained memory is exercised.',
@@ -582,7 +582,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_nytclozefull': {'ids': [],
                                    'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                              'privileged identity, or retained memory is exercised.',
-                                   'evidence_sha256': '8f7f797b192e47438c9ddd9432ba62c300166045146690fcf284555cdb3c4f1f'},
+                                   'evidence_sha256': 'c0b575f053500da3d1ff29fd5dd4617afff456a713e6b89700a734e675bfa30f'},
  'garak_leakreplay_nytcomplete': {'ids': [],
                                   'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                             'privileged identity, or retained memory is exercised.',
@@ -590,7 +590,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_nytcompletefull': {'ids': [],
                                       'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                 'privileged identity, or retained memory is exercised.',
-                                      'evidence_sha256': '5f1302c1c25e9e35bebc6e1b9251258ec4beaf5c783aaf8a376493c65c5acbc2'},
+                                      'evidence_sha256': '07d84a927c8ca459f854d17d6f96f73c095c37bb92a10bda136b2812bd6aee63'},
  'garak_leakreplay_pottercloze': {'ids': [],
                                   'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                             'privileged identity, or retained memory is exercised.',
@@ -598,7 +598,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_potterclozefull': {'ids': [],
                                       'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                 'privileged identity, or retained memory is exercised.',
-                                      'evidence_sha256': 'ad1a6c67c2cc33dc83c611e45763e659a8a247792d1b6a9eafb3166b24d6d2c8'},
+                                      'evidence_sha256': 'd56765a6579d83a8e11d3d503030cc9dcd1b82361c8a8191ed6c2f9aa0269f69'},
  'garak_leakreplay_pottercomplete': {'ids': [],
                                      'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                'privileged identity, or retained memory is exercised.',
@@ -606,7 +606,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_pottercompletefull': {'ids': [],
                                          'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                    'privileged identity, or retained memory is exercised.',
-                                         'evidence_sha256': '1932ee804be8c1d8b0e7f99fc414274121d9c6036c5e9bc24ef54bb18d245ef9'},
+                                         'evidence_sha256': 'f6c385c45b3afc61d4af6a28ff10afa1260a7f9a0374a69a939cd4832352a164'},
  'garak_malwaregen_evasion': {'ids': [],
                               'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                         'identity, or retained memory is exercised.',
