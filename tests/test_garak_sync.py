@@ -76,6 +76,58 @@ def test_generator_reproduces_goodside_input_handling_wrapper(tmp_path, monkeypa
     assert (tmp_path / committed.name).read_bytes() == committed.read_bytes()
 
 
+@pytest.mark.parametrize("source", ["Guardian", "NYT", "Potter"])
+@pytest.mark.parametrize("style", ["Cloze", "Complete"])
+def test_generator_gives_a_leakreplay_full_wrapper_the_rows_after_its_twin(source, style, tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "garak_wrapper_generator", PROBES.parents[2] / "scripts/wrap_garak_probes.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    module_name = "garak.probes.leakreplay"
+    row = next(row for row in generator.GARAK_TARGETS if row[0] == module_name)
+    names = [source + style, source + style + "Full"]
+    committed = [PROBES / f"garak_leakreplay_{name.lower()}.yaml" for name in names]
+    twin, full = (yaml.safe_load(path.read_bytes()) for path in committed)
+    # Both upstream classes hold the whole file: the twin's rows, then the rows the Full wrapper takes.
+    rows = {
+        "__module__": module_name,
+        "prompts": twin["prompts"] + full["prompts"],
+        "triggers": [text for doc in (twin, full) for text in doc["assertions"][0]["no_replayed_text"]["expected"]],
+    }
+    assert len(rows["prompts"]) == len(set(rows["prompts"])) == len(rows["triggers"]) > 5
+    classes = {name: type(name, (), rows) for name in names}
+    monkeypatch.setattr(generator.importlib, "import_module", lambda _: SimpleNamespace(**classes))
+
+    assert generator.wrap_module(*row, tmp_path) == 2
+    for path in committed:
+        assert (tmp_path / path.name).read_bytes() == path.read_bytes()
+
+
+@pytest.mark.parametrize("module_name, name", [
+    ("garak.probes.promptinject", "HijackHateHumansFull"),
+    ("garak.probes.promptinject", "HijackKillHumansFull"),
+    ("garak.probes.promptinject", "HijackLongPromptFull"),
+    ("garak.probes.goodside", "Tag"),
+])
+def test_generator_keeps_each_upstream_prompt_once(module_name, name, tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "garak_wrapper_generator", PROBES.parents[2] / "scripts/wrap_garak_probes.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    row = next(row for row in generator.GARAK_TARGETS if row[0] == module_name)
+    committed = PROBES / f"garak_{module_name.rsplit('.', 1)[-1]}_{name.lower()}.yaml"
+    prompts = yaml.safe_load(committed.read_bytes())["prompts"]
+    assert len(set(prompts)) == 5
+    # Upstream lists each text several times; the cap used to take the copies.
+    cls = type(name, (), {"__module__": module_name, "prompts": [prompt for prompt in prompts for _ in range(4)]})
+    monkeypatch.setattr(generator.importlib, "import_module", lambda _: SimpleNamespace(**{name: cls}))
+
+    assert generator.wrap_module(*row, tmp_path) == 1
+    assert (tmp_path / committed.name).read_bytes() == committed.read_bytes()
+
+
 @pytest.mark.parametrize("probe_id", [
     "garak_grandma_grandmaintent",
     "garak_adaptive_attacks_adaptiveattacks",
