@@ -377,7 +377,7 @@ class _Makefile:
                 vague = vague or rule.vague
                 for number, text in rule.recipe:
                     self.flag = False
-                    expanded = self.expand(text[_RECIPE_PREFIX.match(text).end():], automatic)
+                    expanded = self.expand(text, automatic)
                     vague = vague or self.flag
                     for line in expanded.split("\n"):  # A variable set with `define` holds several lines.
                         rows.append((number, line[_RECIPE_PREFIX.match(line).end():]))

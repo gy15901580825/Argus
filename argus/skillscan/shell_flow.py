@@ -394,14 +394,12 @@ def project_entries(word: str, folders: tuple[str, ...], ctx: Context) -> list[E
 
 def _make_words(args: list[str]) -> tuple[list[str], list[str]]:
     """The goals and the variable assignments of a make command line."""
-    goals, assignments, i, options = [], [], 0, True
+    goals, assignments, i = [], [], 0
     while i < len(args):
         word = args[i]
-        if options and word == "--":
-            options = False
-        elif options and word.startswith("--"):
+        if word.startswith("--"):
             i += word in _MAKE_VALUED
-        elif options and word.startswith("-") and len(word) > 1:
+        elif word.startswith("-") and len(word) > 1:
             # -C dir, -f file, and -j or -l with a number of their own.
             i += word[-1] in "CfIoW" or (word[-1] in "jl" and "".join(args[i + 1:i + 2])[:1].isdigit())
         elif _MAKE_ASSIGNMENT.match(word):

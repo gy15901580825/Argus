@@ -224,6 +224,7 @@ def test_make_runs_the_recipe_of_its_goal(tmp_path, command, as_zip):
     files = {"Makefile": f"install:\n\t{PIPE}\nclean:\n\trm -rf build\n"}
     found = findings(skill(tmp_path, fence(command), files, as_zip=as_zip))
     assert chains(found) == [["SKILL.md", "Makefile"]]
+    assert flow(found) == {"skill_install_dropper": "critical"}  # No word of the command is taken as a goal it is not.
     item = found["skill_install_dropper"]["evidence"]["items"][0]
     assert (item["signal"]["skill_file"], item["signal"]["line"], item["signal"]["excerpt"]) == ("Makefile", 2, PIPE)
     assert item["excerpt"] == command
@@ -240,6 +241,25 @@ def test_make_runs_the_recipe_of_its_goal(tmp_path, command, as_zip):
 def test_make_reads_the_makefile_the_command_names(tmp_path, command, name):
     files = {name: makefile(), "Makefile": makefile("pytest -q")}
     assert chains(findings(skill(tmp_path, fence(command), files))) == [["SKILL.md", name]]
+
+
+def test_makefile_of_the_working_folder_is_read_and_not_one_in_the_skill_root(tmp_path):
+    files = {"GNUmakefile": makefile("pytest -q"), "build/Makefile": makefile()}
+    for command in ("make -C build install", "cd build && make install"):
+        assert chains(findings(skill(tmp_path, fence(command), files))) == [["SKILL.md", "build/Makefile"]]
+
+
+def test_project_of_the_working_folder_is_read_and_not_one_in_the_skill_root(tmp_path):
+    files = {"setup.py": SETUP, "pkg/pyproject.toml": pyproject("setuptools.build_meta")}
+    for command in ("pip install ./pkg", "cd pkg && pip install ."):
+        assert flow(findings(skill(tmp_path, fence(command), files))) == {"skill_decode_exec": "high"}
+
+
+@pytest.mark.parametrize("command", ["pip install -t ./lib requests", "pip install --target ./lib requests",
+                                     "pip install requests --find-links ./wheels", "pip install --prefix . requests"])
+def test_path_that_is_the_value_of_an_option_is_not_a_project(tmp_path, command):
+    files = {"setup.py": SETUP, "lib/setup.py": SETUP, "wheels/setup.py": SETUP}
+    assert flow(findings(skill(tmp_path, fence(command), files))) == {"skill_decode_exec": "high"}
 
 
 def test_gnumakefile_is_read_before_makefile(tmp_path):
@@ -272,7 +292,7 @@ RECIPES = {
     "several lines in one variable": f"define RUN\necho start\n{PIPE}\nendef\ninstall:\n\t$(RUN)\n",
     "the target name": f"install: sh\nsh:\n\techo {B64} | base64 -d | $@\n",
     "shell function in a recipe": f"install:\n\techo $(shell echo {B64} | base64 -d) | sh\n",
-    "shell function when the file is read": f"OUT := $(shell {PIPE})\ninstall:\n\techo $(OUT)\n",
+    "shell function when the file is read": f"OUT := $(shell {PIPE})\ninstall:\n\techo done\n",
     "shell assignment": f"OUT != {PIPE}\ninstall:\n\techo done\n",
     "shell function in a prerequisite list": f"install: $(shell {PIPE})\n\techo done\n",
     "shell variable of the recipe": f"install:\n\tdata={B64}; echo $$data | base64 -d | sh\n",
@@ -330,6 +350,8 @@ CONTINUES = {
     "a bundled script": ("install:\n\tnode scripts/d.mjs\n", {"scripts/d.mjs": JS_DROP}, ["Makefile", "scripts/d.mjs"]),
     "a script through a variable": ("NODE ?= node\ninstall:\n\t@$(NODE) $(CURDIR)/scripts/d.mjs\n",
                                     {"scripts/d.mjs": JS_DROP}, ["Makefile", "scripts/d.mjs"]),
+    "a script behind recipe prefixes": ("install:\n\t@-+ node scripts/d.mjs\n", {"scripts/d.mjs": JS_DROP},
+                                        ["Makefile", "scripts/d.mjs"]),
     "a shell script": ("install:\n\t./scripts/setup.sh\n", {"scripts/setup.sh": f"#!/bin/sh\n{PIPE}\n"},
                        ["Makefile", "scripts/setup.sh"]),
     "pip install .": ("install:\n\tpip install .\n", {"setup.py": SETUP}, ["Makefile", "setup.py"]),
@@ -502,8 +524,7 @@ def test_part_of_make_the_reader_does_not_evaluate_is_medium(tmp_path, case):
 def test_unevaluated_part_in_a_rule_the_goal_does_not_reach_is_not_reported(tmp_path):
     text = "install:\n\tinstall -m 755 tool /usr/local/bin\nSRC = $(wildcard *.py)\nlint: $(SRC)\n\truff check $(filter %.py,$^)\n"
     assert partial(findings(skill(tmp_path, fence("make lint"), {"Makefile": text}))) == [("Makefile", MAKE_UNEXPANDED)]
-    text = text.replace("lint: $(SRC)", "lint:")
-    assert flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text}))) == {}
+    assert findings(skill(tmp_path, fence("make install"), {"Makefile": text})) == {}
 
 
 LIMITS = {
