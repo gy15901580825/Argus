@@ -441,6 +441,7 @@ async def test_a_deep_round_that_never_paid_does_not_end_the_thread(tmp_path, mo
 
 class _NothingBought:
     compatible_classes = frozenset({"mcp_agent"})
+    stages_scenarios = True
     supports_history = False
 
     async def begin_probe(self, probe) -> None:

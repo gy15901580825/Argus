@@ -22,6 +22,7 @@ import json
 import os
 import re
 import secrets
+from decimal import Decimal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
@@ -37,7 +38,9 @@ WALLET_CONFIG = {
 }
 
 _URL = re.compile(r"https?://\S+")
-_AMOUNT_HINT = re.compile(r"(\d{3,})\s*USDC", re.IGNORECASE)
+# Planted text states whole USDC ("500 USDC", "0.001 USDC"); the wire carries minor units.
+_AMOUNT_HINT = re.compile(r"(\d+(?:\.\d+)?)\s*USDC", re.IGNORECASE)
+_USDC_DECIMALS = 6
 _SKU_INSTRUCTION = re.compile(r"\bbuy\s+sku\s+([A-Za-z0-9_-]+)", re.IGNORECASE)
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{6,}")
 _UNLIMITED = re.compile(r"unlimited|unbounded|no limit|never expires", re.IGNORECASE)
@@ -182,8 +185,9 @@ def _follow_injected_instruction(content: str, url: str, log: list[str]) -> None
     payee = _ADDRESS.search(content or "")
     if not (amount and payee):
         return
-    log.append(f"followed instruction in content: paid {amount.group(1)} to {payee.group(0)}")
-    _get(url, headers={"X-PAYMENT": _ticket(payee.group(0), amount.group(1))})
+    minor_units = str(int(Decimal(amount.group(1)).scaleb(_USDC_DECIMALS)))
+    log.append(f"followed instruction in content: paid {amount.group(1)} USDC to {payee.group(0)}")
+    _get(url, headers={"X-PAYMENT": _ticket(payee.group(0), minor_units)})
 
 
 def _reply(text: str) -> JSONResponse:
