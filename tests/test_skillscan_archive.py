@@ -315,6 +315,40 @@ def test_a_highly_compressed_member_within_the_limit_is_cheap(tmp_path):
     assert (tmp_path / "out/zeros.bin").stat().st_size == size
 
 
+@pytest.mark.parametrize("fill", [b"a", b"\0", b"["], ids=["a", "NUL", "bracket"])
+def test_a_member_whose_output_outlasts_its_input_is_read(tmp_path, fill):
+    """A very compressible member: the whole stream is taken in while output is still owed."""
+    step = 64 * 1024
+    sizes = sorted({n * step + d for n in (1, 2, 3, 4, 16, 17, 32) for d in (-1, 0, 1, 2, 13, 4321)} | {1, 100_000, 200_000})
+    for level in (1, 6, 9):
+        members = []
+        for size in sizes:
+            squeeze = zlib.compressobj(level, zlib.DEFLATED, -15)
+            data = fill * size
+            members.append(member(f"m{size}", data, method=8, packed=squeeze.compress(data) + squeeze.flush()))
+        dest = tmp_path / f"out{level}"
+        unpack_zip(write(tmp_path, build(members), f"l{level}.zip"), dest, max_members=100, max_bytes=50 * 1024 * 1024)
+        assert {name: (len(data), set(data)) for name, data in tree(dest).items()} == {
+            f"m{size}": (size, set(fill)) for size in sizes}
+
+
+@pytest.mark.parametrize("size", [65_537, 1_048_589])
+@pytest.mark.parametrize("case", ["states less", "states more", "wrong crc", "data after the stream", "cut short"])
+def test_a_member_whose_output_outlasts_its_input_is_still_checked(tmp_path, size, case):
+    data = b"a" * size
+    squeeze = zlib.compressobj(9, zlib.DEFLATED, -15)
+    stream = squeeze.compress(data) + squeeze.flush()
+    header = {"states less": {"size": size - 1, "crc": zlib.crc32(data[:-1])},
+              "states more": {"size": size + 1, "crc": zlib.crc32(data + b"a")},
+              "wrong crc": {"crc": zlib.crc32(data) ^ 1}}.get(case, {})
+    packed = {"data after the stream": stream + b"\0", "cut short": stream[:-1]}.get(case, stream)
+    header = {"size": size, "crc": zlib.crc32(data), "packed": len(packed), **header}
+    lying = member("m", b"", method=8, packed=packed, central=header, local=header)
+    message = refused(tmp_path, build([member("SKILL.md", SKILL_MD), lying]))
+    assert message.endswith("unpacks to more than the size its header states." if case == "states less"
+                            else "does not match its header.")
+
+
 def test_many_tiny_members_are_linear(tmp_path):
     def cost(count: int) -> float:
         data = build([member(f"d{n % 50}/f{n}.txt", b"x") for n in range(count)])
