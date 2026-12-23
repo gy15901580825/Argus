@@ -86,6 +86,8 @@ _HOOK_PLACES = ("hooks/hooks.json", ".claude/settings.json", ".claude/settings.l
                 ".claude-plugin/plugin.json", ".cursor/hooks.json")
 _HOOK_PARENTS = {"hooks", "statusline", "filesuggestion"}  # A `command` below one of these keys is run by the host.
 _HOOK_KEYS = {"apikeyhelper", "awsauthrefresh", "awscredentialexport", "otelheadershelper"}  # The value is a command.
+# A key as a lenient parser accepts it: bare or in either quote, with \\u escapes. The name is in group 1.
+_LOOSE_KEY = re.compile(r"(?<![\w.$/\\-])((?:\w|\\u[0-9a-fA-F]{4})++)[\"']?\s*+:")
 _HOOKS_KEY = re.compile(r"(?im)(?:^|[{,])\s*+[\"']?hooks[\"']?\s*+:")
 _LOOSE_PAIR = re.compile(r'("(?:[^"\\\n]|\\.)*+")\s*+:\s*+("(?:[^"\\\n]|\\.)*+")')
 _FRONT_MAX = 256 * 1024  # Characters of front matter given to the YAML parser, which cannot be stopped.
@@ -315,7 +317,7 @@ def _front_hooks(text: str) -> Iterable[_Command]:
     lines = text.split("\n", 1)
     if lines[0].strip() != "---" or len(lines) < 2:
         return
-    end = re.search(r"(?m)^(?:---|\.\.\.)[ \t]*$", lines[1])
+    end = re.search(r"(?m)^---[ \t]*$", lines[1])  # As a host cuts it. A `...` line inside ends a YAML document.
     if end is None:
         return
     front = lines[1][:end.start()]
@@ -571,7 +573,11 @@ class _Analysis:
                 if key.lower() == "command" or key.lower() in _HOOK_KEYS:
                     found = True
                     yield _Command(line_at(pair.start(2)), _plain(value), "", True)
-            if found or "hook" in text.lower():
+            if not found:  # A key a host could read as a hook entry. The word alone, as in a comment, is not one.
+                names = _HOOK_PARENTS | _HOOK_KEYS
+                found = any(re.sub(r"\\u(....)", lambda code: chr(int(code[1], 16)), key[1]).lower() in names
+                            for key in _LOOSE_KEY.finditer(text))
+            if found:
                 self.signals.append(Signal(file, None, "unread_instructions", UNPARSED_HOOKS))
             return
         for command, value in _hook_values(document):

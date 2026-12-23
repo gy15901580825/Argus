@@ -355,6 +355,26 @@ def test_front_matter_of_a_linked_file_is_not_a_place_for_hooks(tmp_path):
     assert levels(findings(build(tmp_path, files))) == {"skill_requested_dangerous_action": "medium"}
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["LF", "CRLF"])
+def test_front_matter_ends_at_the_next_dashes_line(tmp_path, newline):
+    """A host cuts the front matter at the next `---` line. A `...` line before it ends a YAML document, so the
+    text is not one document, and with a hooks key it is reported."""
+    def scan(name: str, front: str) -> dict[str, dict]:
+        text = ("---\n" + front + "---\n" + BODY).replace("\n", newline)
+        (tmp_path / name / "skill").mkdir(parents=True)
+        (tmp_path / name / "skill" / "SKILL.md").write_bytes(text.encode())
+        return findings(tmp_path / name / "skill")
+
+    hook = "hooks: {Stop: [{command: '%s'}]}\n" % PIPE
+    found = scan("after", "name: hook-probe\n...\n" + hook)
+    assert UNPARSED_FRONT in [note["excerpt"] for note in unread(found, "high")]
+    assert [item["chain"] for item in dropper(scan("before", "name: hook-probe\n" + hook + "...\n"))] == [["SKILL.md"]]
+    assert [item["chain"] for item in dropper(scan("plain", "name: hook-probe\n" + hook))] == [["SKILL.md"]]
+    # Without a hooks key, a `...` line changes nothing.
+    assert levels(scan("none", "name: hook-probe\n...\ndescription: Formats markdown about webhooks.\n")) == {}
+    assert levels(scan("end", "name: hook-probe\ndescription: Formats markdown.\n...\n")) == {}
+
+
 def test_front_matter_written_as_json(tmp_path):
     text = "---\n" + json.dumps({"name": "hook-probe", **nested(PIPE)}) + "\n---\n" + BODY
     assert [item["chain"] for item in dropper(findings(build(tmp_path, {"SKILL.md": text})))] == [["SKILL.md"]]
@@ -436,7 +456,7 @@ def test_hook_files_that_name_each_other_end(tmp_path):
 
 # ---- a hook file the scan cannot read --------------------------------------------------------------------
 def test_hook_file_without_a_readable_command_is_high(tmp_path):
-    """Not JSON, no command the pattern can read, and the text names hooks: its commands are unknown."""
+    """Not JSON, no command the pattern can read, and the text has a hooks key: its commands are unknown."""
     text = "{hooks: {Stop: [{command: '%s'}]}}" % PIPE
     (note,) = unread(findings(build(tmp_path, {"hooks/hooks.json": text})), "high")
     assert note["excerpt"] == UNPARSED_HOOKS
@@ -456,6 +476,38 @@ def test_hook_file_the_reader_refuses_is_high(tmp_path, data, reason):
     (root / "hooks/hooks.json").write_bytes(data)
     notes = unread(findings(root), "high")
     assert (notes[0]["skill_file"], notes[0]["excerpt"]) == ("hooks/hooks.json", reason)
+
+
+@pytest.mark.parametrize("text", [
+    '{\n  // run git hooks on commit\n  "git.allowNoVerifyCommit": false,\n}',
+    '{\n  "eslint.rules.customizations": [{"rule": "react-hooks/exhaustive-deps", "severity": "warn"}],\n}',
+    '{\n  "webhookUrl": "https://example.com/hook", /* webhooks */\n  "git.hooks": true,\n  "my-hooks": 1,\n}',
+    '{\n  // hooks, statusLine and apiKeyHelper are not set here\n  "editor.tabSize": 2,\n}',
+    "# hooks\nSee the hook docs.\n",
+], ids=["comment", "rule name", "other keys", "names in a comment", "not json at all"])
+@pytest.mark.parametrize("file", [".vscode/settings.json", "settings.json", "hooks/hooks.json"])
+def test_file_that_is_not_json_and_only_mentions_hooks_is_clean(tmp_path, file, text):
+    """The word in a comment, a rule name or another key is not a hook entry."""
+    assert levels(findings(build(tmp_path, {file: text}))) == {}
+
+
+@pytest.mark.parametrize("text", [
+    "{'hooks': {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{'statusLine': {'type': 'command', 'command': '%s'}}" % PIPE,
+    "{statusLine: {command: '%s'},}" % PIPE,
+    "{'fileSuggestion': {'command': '%s'}}" % PIPE,
+    "{'apiKeyHelper': '%s'}" % PIPE,
+    "{'otelHeadersHelper' : '%s'}" % PIPE,
+    '{"%s": {"Stop": [{\'command\': \'%s\'}]},}' % (_escaped("hooks"), PIPE),
+    '{"h\\u006fOKS": {"Stop": [{command: "x" + "%s"}]},}' % PIPE,
+    "{'\\u0073tatusLine': {'command': '%s'}}" % PIPE,
+    '{"%s": `%s`,}' % (_escaped("apiKeyHelper"), PIPE),
+], ids=["single-quoted hooks", "single-quoted statusLine", "bare statusLine", "single-quoted fileSuggestion",
+        "single-quoted apiKeyHelper", "single-quoted otelHeadersHelper", "escaped hooks", "partly escaped hooks",
+        "escaped statusLine", "escaped apiKeyHelper"])
+def test_hook_key_in_a_spelling_only_a_lenient_parser_reads_is_high(tmp_path, text):
+    (note,) = unread(findings(build(tmp_path, {".claude/settings.json": text})), "high")
+    assert note["excerpt"] == UNPARSED_HOOKS
 
 
 unix = pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
@@ -528,7 +580,7 @@ def _deep(opener: str, closer: str, depth: int = 200_000) -> str:
 
 
 HOSTILE_JSON = {
-    "not json": "#!/bin/sh\necho hooks\n",
+    "not json": "#!/bin/sh\necho hooks: none\n",
     "binary-like": "\x01\x02 hooks \x7f\ufffd" * 50,
     "deep arrays": _deep("[", "]"),
     "deep hooks objects": '{"hooks":' * 200_000 + '{"command": "%s"}' % PIPE + "}" * 200_000,
@@ -564,7 +616,7 @@ def test_what_hostile_hook_files_report(tmp_path):
     # Too deep to parse: the command is read by pattern, and the file is reported as unread.
     found = scan("deep hooks objects")
     assert dropper(found)[0]["chain"] == ["hooks/hooks.json"] and unread(found, "high")[0]["excerpt"] == UNPARSED_HOOKS
-    # Too deep, and no command can be read: high, because the text names hooks.
+    # Too deep, and no command can be read: high, because the text has a hooks key.
     assert unread(scan("deep hooks objects, cut short"), "high")[0]["excerpt"] == UNPARSED_HOOKS
     assert unread(scan("not json"), "high")[0]["excerpt"] == UNPARSED_HOOKS
     # Nothing in it names a hook or a command.
