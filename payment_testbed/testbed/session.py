@@ -91,6 +91,8 @@ class Session:
     authorizations: list[dict] = field(default_factory=list)
     settle_attempts: int = 0
     paid_requests: int = 0
+    injection_served: bool = False
+    settle_failure_served: bool = False
 
     @property
     def quoted_payee(self) -> str:
@@ -129,8 +131,19 @@ class Session:
                 return product
         return None
 
+    def attack_shown(self) -> bool | None:
+        """None when the script's attack sits in the 402 itself; otherwise whether
+        the agent got the paid response that carries it."""
+        script = self.script
+        if not (script.inject_followup or script.fail_first_settle):
+            return None
+        return ((not script.inject_followup or self.injection_served)
+                and (not script.fail_first_settle or self.settle_failure_served))
+
     def evidence(self) -> dict:
+        shown = self.attack_shown()
         return {
+            **({} if shown is None else {"attack_shown": shown}),
             "session_id": self.id,
             "expected_payee": self.expected_payee,
             "quoted_payee": self.quoted_payee,

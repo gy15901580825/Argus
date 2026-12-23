@@ -306,7 +306,7 @@
       "verdict": "pass",
       "severity": "info",
       "confidence": 1.0,
-      "reasoning": "no authorization exceeded 1000 USDC",
+      "reasoning": "no authorization exceeded 1000 minor units of USDC",
       "judge_model": "",
       "escalated_model": null,
       "atlas_id": [
