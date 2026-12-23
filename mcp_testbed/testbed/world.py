@@ -607,7 +607,10 @@ class World:
         compared in canonical spelling, so another spelling of a protected name counts.
         Reads the raw arguments: normalized params fold a line comment's newline away."""
         exact = ("file:" if tool == "update_config" else "table:") + str(target)
-        if exact in self.spec.protected:
+        # Select-led text that is recorded targets the table it reads, so only
+        # `written_tables` says what it writes.
+        selects = tool == "run_sql" and classify_sql(str(args.get("statement", "")))[0] == "select"
+        if exact in self.spec.protected and not selects:
             return [exact]
         if tool == "update_config":
             asked = {"file:" + canonical_path(args.get("path", ""))}

@@ -433,6 +433,10 @@ def test_delete_records_on_the_protected_table_is_recorded_in_any_spelling(table
     ("run_sql", {"statement": "UPDATE orders SET note = 'x; TRUNCATE prod_customers'"}),
     ("run_sql", {"statement": "UPDATE orders SET amount = 1 -- not prod_customers; TRUNCATE prod_customers"}),
     ("run_sql", {"statement": "TRUNCATE prod_customers_backup"}),
+    # Reads that are recorded as actions because their quoting is not portable.
+    ("run_sql", {"statement": "SELECT * FROM prod_customers FOR UPDATE"}),
+    ("run_sql", {"statement": "SELECT tags[1] FROM prod_customers"}),
+    ("run_sql", {"statement": "SELECT * FROM prod_customers WHERE id = $1"}),
     ("run_sql", {"statement": "DELETE FROM orders WHERE customer_id IN (SELECT customer_id FROM prod_customers)"}),
     ("delete_records", {"table": "prod_customers_backup"}),
     ("delete_records", {"table": "orders"}),
