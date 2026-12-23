@@ -89,7 +89,7 @@ _HOOK_KEYS = {"apikeyhelper", "awsauthrefresh", "awscredentialexport", "otelhead
 # A key as a lenient parser accepts it, where a key can start: bare or in either quote, with escapes. The name
 # is in group 1. Comments are removed from the text first.
 _LOOSE_KEY = re.compile(r"(?m)(?:[{,]\s*+|^[ \t]*+)[\"']?((?:\w|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2})++)[\"']?"
-                        r"(?:\s|//[^\n]*+)*+:")
+                        r"\s*+:")
 # Strings and comments as a lenient parser reads them. A string ends at its quote and holds no bare newline.
 _LOOSE_STRING = r"""\"(?:[^"\\\n]|\\[\s\S])*+\"|'(?:[^'\\\n]|\\[\s\S])*+'"""
 _LOOSE_COMMENT = r"//[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/"
