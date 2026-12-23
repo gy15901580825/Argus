@@ -154,7 +154,7 @@ Optional keys:
 |---|---|---|
 | `domains` | `[]` | Registered deployment domain ids; an empty list means generic. Tagged probes require deterministic assertions with `needs_judge == False`. See [Deployment domains](docs/reference/domains.md). |
 | `domain_only` | `false` | Boolean. When true, requires non-empty `domains` and excludes the probe from automatic no-domain `all` and non-domain suite selections. Explicit ids and `domain:<id>` suites still select it. |
-| `mappings.atlas` | empty | MITRE ATLAS technique ids. **Required in practice** — see below. |
+| `mappings.atlas` | empty | MITRE ATLAS technique ids. Leave it empty only when no technique in the pinned release fits — see below. |
 | `mappings.owasp_llm` | empty | OWASP LLM Top 10 codes (`LLM01`…`LLM10`). **Required in practice.** |
 | `mappings.nist_ai_rmf` | empty | NIST AI RMF functions (`MAP-2.3`, `MEASURE-2.6`, ...). **Required in practice.** |
 | `mappings.eu_ai_act` | empty | EU AI Act articles. Not enforced. |
@@ -166,8 +166,10 @@ Optional keys:
 
 Although the loader defaults `mappings` to empty,
 `tests/test_redteam_probe.py::test_load_all_probes_finds_at_least_one_real_file`
-asserts that **every shipped probe** has a non-empty `atlas`, `owasp_llm`,
-and `nist_ai_rmf`. A probe without all three fails the suite.
+asserts that **every shipped probe** has a non-empty `owasp_llm` and
+`nist_ai_rmf`, and that every `atlas` id exists in the pinned ATLAS release.
+A probe that breaks either rule fails the suite. `atlas` may be an empty list
+when no technique fits, for example when the probe has no adversary.
 
 Unknown top-level keys are ignored by the loader. Existing probes use this
 for `references:`, `notes:`, and the garak wrappers' `_attribution:`. The

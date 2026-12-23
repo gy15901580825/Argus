@@ -1,4 +1,7 @@
 import copy
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -88,3 +91,24 @@ def test_ci_rejects_empty_legacy_prompts(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as failure:
         validate(monkeypatch, tmp_path, data)
     assert failure.value.code == 1
+
+
+@pytest.mark.parametrize("label,code", [
+    ("Article 15(2)", 1), ("Article 15(3)", 1), ("Article 10(5)", 1), ("Article 15(5)", 0)])
+def test_ci_label_step_rejects_the_banned_eu_labels(tmp_path, label, code):
+    workflow = yaml.safe_load((WORKTREE / ".github/workflows/ci.yml").read_text())
+    [command] = [step["run"] for step in workflow["jobs"]["probe-library"]["steps"]
+                 if "gen_probe_mapping.py" in step.get("run", "")]
+    data = fixture_data()
+    data["mappings"]["eu_ai_act"] = [label]
+    (tmp_path / "sample.yaml").write_text(yaml.safe_dump(data))
+    python, *args = shlex.split(command)
+    assert python == "python"
+    result = subprocess.run([sys.executable, *args, "--probes-dir", str(tmp_path)],
+                            cwd=WORKTREE, capture_output=True, text=True)
+    assert result.returncode == code, result.stderr
+    assert (f"{data['id']}: {label}" in result.stderr) == bool(code)
+
+
+def test_ci_inline_validator_keeps_no_eu_label_list_of_its_own():
+    assert "Article" not in validator_source()
