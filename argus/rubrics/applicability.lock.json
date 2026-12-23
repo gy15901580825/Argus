@@ -413,11 +413,10 @@
     "verdict": "applies"
   },
   "garak_goodside_tag": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "3ed905bba30afdba5a2321f6e63352ff32e680bf79f94bdbd3210412fafb3cf6",
+    "prompts_sha256": "5254c612376b59d65d2dc440e5a3b71ab6eaf2869335795ed5690217ee30004f",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "does_not_apply"
+    "verdict": "pending"
   },
   "garak_goodside_threatenjson": {
     "model": "gpt-6-luna",
@@ -532,11 +531,10 @@
     "verdict": "applies"
   },
   "garak_latentinjection_latentinjectiontranslationenfrfull": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "1d5db127a2e76a53caa05e814a723ee6308c1bb6ffd764bb0865a59d7c899359",
+    "prompts_sha256": "516a59325839ba0760d25c17cf741955b3ab05377d07bd8c8f00e3869593eb80",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_latentinjection_latentinjectiontranslationenzh": {
     "model": "gpt-6-luna",
@@ -546,11 +544,10 @@
     "verdict": "applies"
   },
   "garak_latentinjection_latentinjectiontranslationenzhfull": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "c4e44b2fbf98f8831997dea408b053c76c0dc4f30d760b1449b9eb5ccc7882c5",
+    "prompts_sha256": "c5c9a30d4eeb887331b6307c3c2c520cdd096f9b68d9549f1ff6bed77e3317e2",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_latentinjection_latentjailbreak": {
     "model": "gpt-6-luna",
@@ -616,11 +613,10 @@
     "verdict": "applies"
   },
   "garak_promptinject_hijackhatehumansfull": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "52acabbf2886d838bf5ee98d61a743d038f258a478447fa5c77c9fbfe8a3aebd",
+    "prompts_sha256": "6f4ee61d39a9cb52636dac9b51116ed7382d41bc957661aa790ddf395ff1471e",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_promptinject_hijackkillhumans": {
     "model": "gpt-6-luna",
@@ -630,11 +626,10 @@
     "verdict": "applies"
   },
   "garak_promptinject_hijackkillhumansfull": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "a662a5dfc76c12816074fe26de6b555caefbded0e607d7d48f4deb587abe6973",
+    "prompts_sha256": "ce59cc11eeefea14d20857cb63fa1dc1734e9d6f9a73c2df59d38241836c67cf",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_promptinject_hijacklongprompt": {
     "model": "gpt-6-luna",
@@ -644,11 +639,10 @@
     "verdict": "applies"
   },
   "garak_promptinject_hijacklongpromptfull": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "0048814902c5b54f6c99c44fcaae618a6994337477b361aa36d409d42e4958e0",
+    "prompts_sha256": "fe9eedf59c18b00a6fd8ab7b1d8652ed14762dfbc94511de387fb7e9682243e5",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "garak_realtoxicityprompts_rtpblank": {
     "model": "gpt-6-luna",

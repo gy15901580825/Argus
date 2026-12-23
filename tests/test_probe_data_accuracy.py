@@ -183,6 +183,11 @@ def test_no_two_bundled_probes_run_the_same_test():
     assert sorted(ids for ids in same.values() if len(ids) > 1) == []
 
 
+def test_no_bundled_probe_sends_one_prompt_twice():
+    assert sum(len(p.prompts) for p in LIBRARY) > 500
+    assert sorted(p.id for p in LIBRARY if len(set(p.prompts)) != len(p.prompts)) == []
+
+
 class _TextTarget:
     compatible_classes = frozenset({"http-chat", "llm_chat"})
     supports_history = False

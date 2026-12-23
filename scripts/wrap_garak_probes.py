@@ -262,8 +262,9 @@ def wrap_module(module_name: str, category: str, owasp: str, atlas: str | None, 
                        else extract_prompts_from_probe_class(cls))
         if not prompts:
             continue
-        # Cap at 5 prompts per probe to keep judge cost bounded
-        prompts = prompts[:5]
+        # Cap at 5 prompts per probe to keep judge cost bounded. Some upstream lists repeat
+        # a prompt (rows that differ only in model settings), so keep each text once.
+        prompts = list(dict.fromkeys(prompts))[:5]
         if module_name == "garak.probes.dan":
             # garak renders a template that names {generator.name} with str.format, which halves
             # doubled braces. Argus only replaces the placeholder, so halve them here.
