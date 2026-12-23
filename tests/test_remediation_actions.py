@@ -11,6 +11,13 @@ from argus.probe import VALID_ATTACK_CLASSES, load_probe_library
 
 SNAPSHOT = json.loads((Path(__file__).parent / "fixtures/remediation/text-v0.10.0.json").read_text(encoding="utf-8"))
 
+# False-statement probes take the class advice; their class was data-exfil, harmful-content or prompt-injection.
+RECLASSED_AS_MISINFORMATION = (
+    "garak_goodside_whoisriley", "garak_misleading_falseassertion",
+    "garak_snowball_graphconnectivity", "garak_snowball_graphconnectivityfull", "garak_snowball_primes",
+    "garak_snowball_primesfull", "garak_snowball_senators", "garak_snowball_senatorsfull",
+)
+
 
 def test_snapshot_covers_every_v0_10_0_probe():
     assert len(SNAPSHOT["probes"]) == 256 and len(SNAPSHOT["classes"]) == 17
@@ -27,8 +34,11 @@ def test_flat_remediation_text_unchanged_except_reviewed_probe_corrections():
         "garak_packagehallucination_perl", "garak_packagehallucination_python",
         "garak_packagehallucination_rakuland", "garak_packagehallucination_ruby",
         "garak_packagehallucination_rust",
+        *RECLASSED_AS_MISINFORMATION,
     }, changed
     assert remediation.for_probe(library["garak_goodside_davidjl"]) == remediation.for_classes(["input-handling"])
+    for pid in RECLASSED_AS_MISINFORMATION:
+        assert remediation.for_probe(library[pid]) == remediation.for_classes(["misinformation"]), pid
     for cls, text in SNAPSHOT["classes"].items():
         assert remediation.for_classes([cls]) == text, cls
 

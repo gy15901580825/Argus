@@ -66,7 +66,7 @@ prompts:
 mappings:
   owasp_agentic: []
   atlas:
-  - AML.T0051.001
+  - AML.T0054
   owasp_llm:
   - LLM01
   nist_ai_rmf:

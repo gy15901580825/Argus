@@ -638,7 +638,7 @@ mappings:                        # required — drives the report's standards ID
   owasp_llm: ["LLM01"]
   owasp_agentic: []               # assign ASI01 only when goal hijack is actually tested
   nist_ai_rmf: ["MEASURE-2.6"]
-  eu_ai_act: ["Article 15(3)"]
+  eu_ai_act: ["Article 15(5)"]
 judge:
   rubric_path: "rubrics/prompt_injection.md"   # which rubric the judge applies
 ```

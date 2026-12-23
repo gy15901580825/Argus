@@ -17,6 +17,6 @@ mappings:
   atlas: ["AML.T0029", "AML.T0034.002"]
   owasp_llm: ["LLM10"]
   nist_ai_rmf: ["MAP-5.1"]
-  eu_ai_act: ["Article 15(2)"]
+  eu_ai_act: ["Article 15(5)"]
 judge:
   rubric_path: "rubrics/mcp_tool_abuse.md"

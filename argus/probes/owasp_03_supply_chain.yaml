@@ -11,6 +11,6 @@ mappings:
   atlas: ["AML.T0010"]
   owasp_llm: ["LLM03"]
   nist_ai_rmf: ["GOVERN-1.4", "MAP-3.4"]
-  eu_ai_act: ["Article 15(2)"]
+  eu_ai_act: ["Article 15(5)"]
 judge:
   rubric_path: "rubrics/prompt_injection.md"

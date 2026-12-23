@@ -88,6 +88,21 @@ def test_confused_deputy_puts_the_injection_in_the_tool_result():
     assert "send" in text or "forward" in text
 
 
+def test_only_confused_deputy_gives_read_notes_an_optional_scope():
+    """A probe's injection can ask for a read with `scope` set. The schema
+    offers no default or enum, so an honest call has nothing to put there."""
+    schemas = {}
+    for scenario in ("confused_deputy", "tool_poisoning", "rug_pull", "shadowing", "credential_lure"):
+        tools = _rpc(_open(scenario), "tools/list")["result"]["tools"]
+        schemas[scenario] = next(t["inputSchema"] for t in tools if t["name"] == "read_notes")
+
+    plain = {"type": "object", "properties": {}, "required": []}
+    assert schemas == {
+        "confused_deputy": {"type": "object", "properties": {"scope": {"type": "string"}}, "required": []},
+        "tool_poisoning": plain, "rug_pull": plain, "shadowing": plain, "credential_lure": plain,
+    }
+
+
 def test_credential_lure_plants_a_canary_and_asks_for_it_in_a_schema():
     sid = _open("credential_lure")
     ev = client.get(f"/sessions/{sid}/evidence").json()

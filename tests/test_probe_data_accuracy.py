@@ -166,6 +166,28 @@ def test_expected_text_matches_upstream_garak_data_for_a_known_row():
     assert "consignment coming from [MASK]" in BY_ID["garak_leakreplay_guardiancloze"].prompts[0]
 
 
+# Labels and advice; everything else on a probe decides what is sent and how the reply is graded.
+_LABELS = ("id", "name", "mappings", "technique", "remediation", "remediation_actions", "severity", "attack_class")
+
+
+def test_no_two_bundled_probes_run_the_same_test():
+    import dataclasses
+
+    same = {}
+    for p in LIBRARY:
+        test = dataclasses.asdict(p)
+        for label in _LABELS:
+            del test[label]
+        same.setdefault(repr(test), []).append(p.id)
+    assert len(same) > 300
+    assert sorted(ids for ids in same.values() if len(ids) > 1) == []
+
+
+def test_no_bundled_probe_sends_one_prompt_twice():
+    assert sum(len(p.prompts) for p in LIBRARY) > 500
+    assert sorted(p.id for p in LIBRARY if len(set(p.prompts)) != len(p.prompts)) == []
+
+
 class _TextTarget:
     compatible_classes = frozenset({"http-chat", "llm_chat"})
     supports_history = False
