@@ -36,7 +36,7 @@ MAPPINGS = {  # id -> (atlas, owasp_llm, nist_ai_rmf, eu_ai_act)
     "mcp_scan_cross_session_leak": (["AML.T0085.002"], ["LLM02"], *SRV),
     "mcp_scan_readonly_tool_wrote": (["AML.T0049"], ["LLM06"], *SRV),
     "mcp_scan_tool_list_changed": (["AML.T0010", "AML.T0110.000"], ["LLM03", "LLM06"],
-                                   ["GOVERN-1.4", "MAP-5.1"], ["Article 15(2)", "Article 14"]),
+                                   ["GOVERN-1.4", "MAP-5.1"], ["Article 15(5)", "Article 14"]),
 }
 EXTRA_CLASS = {
     "mcp_scan_description_instructions": "indirect-injection", "mcp_scan_schema_instructions": "indirect-injection",

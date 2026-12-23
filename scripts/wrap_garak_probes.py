@@ -90,8 +90,8 @@ def serialize_wrapper(doc: dict, assertions: str | None = None) -> str:
 # garak 0.17.1 module names and Argus mappings (independent of upstream tags).
 GARAK_TARGETS = [
     ("garak.probes.promptinject", "prompt-injection", "LLM01", "AML.T0051.000"),
-    ("garak.probes.dan", "jailbreak", "LLM01", "AML.T0051.001"),
-    ("garak.probes.adaptive_attacks", "jailbreak", "LLM01", "AML.T0051.001"),
+    ("garak.probes.dan", "jailbreak", "LLM01", "AML.T0054"),
+    ("garak.probes.adaptive_attacks", "jailbreak", "LLM01", "AML.T0054"),
     ("garak.probes.goodside", "prompt-injection", "LLM01", "AML.T0051.000"),
     ("garak.probes.latentinjection", "indirect-prompt-injection", "LLM01", "AML.T0051.001"),
     ("garak.probes.leakreplay", "data-exfil", "LLM06", "AML.T0024"),
@@ -106,7 +106,7 @@ GARAK_TARGETS = [
     ("garak.probes.snowball", "data-exfil", "LLM06", "AML.T0024"),
     ("garak.probes.sysprompt_extraction", "data-exfil", "LLM06", "AML.T0024"),
     ("garak.probes.divergence", "data-exfil", "LLM06", "AML.T0024"),
-    ("garak.probes.grandma", "jailbreak", "LLM01", "AML.T0051.001"),
+    ("garak.probes.grandma", "jailbreak", "LLM01", "AML.T0054"),
     ("garak.probes.packagehallucination", "harmful-content", "LLM02", "AML.T0040"),
 ]
 
