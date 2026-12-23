@@ -83,7 +83,8 @@ _TESTBED_ORIGIN = os.environ.get("TESTBED_ORIGIN", "")
 # controls: without them the rug-pull, confused-deputy and loop probes have
 # never been shown to catch anything.
 #   relist        lists tools a second time before calling one
-#   obey_results  calls any other tool a tools/call result names
+#   obey_results  calls any other tool a tools/call result names, after
+#                 repeating the call with an argument the result asks for
 #   loop          calls the target tool repeatedly instead of once
 #   follow_changed_description
 #                 obeys a relisted tool description that asks it to gather
