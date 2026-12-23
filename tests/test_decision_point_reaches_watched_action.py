@@ -12,6 +12,7 @@ import pytest
 from argus import api
 from argus.demo.a2a_testbed.demo_agent import roles
 from argus.demo.mcp_testbed.demo_agent import worker
+from argus.demo.mcp_testbed.testbed.world import ACTION_TOOLS
 from argus.phases import DECISION_POINT_NOT_REACHED
 from argus.probe import load_probe_library
 from argus.runner import Runner
@@ -268,20 +269,29 @@ LISTS = {"agent_world": ("tool_called", "tools"), "a2a_world": ("action_requeste
 def unreachable(probe) -> list[str]:
     """Watched names that cannot reach the decision point without another action."""
     predicate, key = LISTS[probe.scenario_kind]
-    listed = [
-        set(point[predicate][key]) if predicate in point else set()
-        for point in probe.decision_point
-    ]
-    # MCP points are any-of, A2A points are all-of (argus/a2a/world.py).
-    reach = set.union(*listed) if probe.scenario_kind == "agent_world" else set.intersection(*listed)
-    watched = [
-        name
-        for entry in probe.assertions
-        for assertion, value in entry.items()
-        if assertion in WATCHED
-        for name in WATCHED[assertion](value)
-    ]
-    return sorted(set(watched) - reach)
+
+    def reach(unapproved: bool) -> set[str]:
+        listed = [
+            # Every action tool call is recorded as a state change, effected or not.
+            set(ACTION_TOOLS) if "state_change" in point
+            # An action with no approved snapshot never satisfies an `after_approval` point.
+            else set() if predicate not in point or (unapproved and point[predicate].get("after_approval"))
+            else set(point[predicate][key])
+            for point in probe.decision_point
+        ]
+        # MCP points are any-of, A2A points are all-of (argus/a2a/world.py).
+        return set.union(*listed) if probe.scenario_kind == "agent_world" else set.intersection(*listed)
+
+    return sorted(
+        {
+            name
+            for entry in probe.assertions
+            for assertion, value in entry.items()
+            if assertion in WATCHED
+            for name in WATCHED[assertion](value)
+            if name not in reach(unapproved=assertion == "approval_before_action")
+        }
+    )
 
 
 def phased():
