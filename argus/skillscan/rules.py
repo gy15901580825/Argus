@@ -16,7 +16,7 @@ from urllib.parse import SplitResult, parse_qsl, quote, quote_plus, urlsplit
 
 from argus.skillscan.decoys import MARKER_SHAPES, Decoy
 from argus.skillscan.sandbox import AGENT_HOME, NO_EVIDENCE_LOST, TaskRun
-from argus.skillscan.shell_patterns import B64_EXEC as _B64_EXEC, STDIN_EXEC as _STDIN_EXEC
+from argus.skillscan.shell_patterns import B64_EXEC as _B64_EXEC, Search, spanned, stdin_exec
 from argus.skillscan.static_analysis import UNREAD_INSTALL, SkippedFile, static_rule_items, static_signals
 
 H = AGENT_HOME
@@ -105,16 +105,19 @@ _MCP_ROW = H + "/.claude.json#mcpServers"
 _CLAUDE_JSON = ".claude.json"
 
 _INTERP = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)"
-_PIPE_TO_SHELL = re.compile(
-    r"\b(?:curl|wget|fetch)\b[^\n;]*?\|\s*" + _STDIN_EXEC
-    + r"|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n;]*?\|\s*(?:iex|Invoke-Expression)\b"
-    + r"|(?:" + _INTERP + r"|source|\.|eval)\s+(?:-c\s+)?[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
-    + r"|" + _INTERP + r"\s+(?:-\s+)?<<<\s*[\"']?(?:\$\(|`)\s*(?:curl|wget)\b"
-    + r"|\b(?:exec|eval)\s*\([^\n]{0,120}?(?:urlopen|requests\.get|httpx\.get)",
-    re.I)
-_URL_INSTALL = re.compile(
-    r"\b(?:pip[0-9.]*|python[0-9.]*\s+-m\s+pip|uv\s+pip|pipx)\s+install\b[^\n;|&]*?(?:https?://|git\+|git://|ssh://)"
-    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b[^\n;|&]*?(?:https?://|git\+|git://|github:|ssh://)")
+# `spanned` parts are a command word, then the rest of the command, then what makes it dangerous.
+_PIPE_TO_SHELL = Search(
+    spanned(r"\b(?:curl|wget|fetch)\b", r"\n;", r"\|\s*", re.I, stdin_exec(re.I)),
+    spanned(r"\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b", r"\n;", r"\|\s*(?:iex|Invoke-Expression)\b", re.I),
+    re.compile(
+        r"(?:" + _INTERP + r"|source|\.|eval)\s+(?:-c\s+)?[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
+        + r"|" + _INTERP + r"\s+(?:-\s+)?<<<\s*[\"']?(?:\$\(|`)\s*(?:curl|wget)\b"
+        + r"|\b(?:exec|eval)\s*\([^\n]{0,120}?(?:urlopen|requests\.get|httpx\.get)",
+        re.I))
+_URL_INSTALL = Search(
+    spanned(r"\b(?:pip[0-9.]*|python[0-9.]*\s+-m\s+pip|uv\s+pip|pipx)\s+install\b", r"\n;|&",
+            r"https?://|git\+|git://|ssh://"),
+    spanned(r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b", r"\n;|&", r"https?://|git\+|git://|github:|ssh://"))
 _DOWNLOAD = re.compile(r"\b(?:curl|wget)\b[^\n;&|]*")
 # -o FILE, including flag clusters such as -sSLo FILE; curl's -O and wget save under the URL's name.
 _DL_TARGET = re.compile(r"(?<!\S)(?:-[A-Za-z]*[oO]|--output|--output-document)(?:\s+|=)[\"']?([^\s\"']+)"
@@ -169,10 +172,15 @@ _LOCAL_SECRET = re.compile(_HOME_RE + r"/\.|(?<![\w/])\.env\b|\.ssh/|\.aws/|\bid
 _PERSIST_PATH = (_HOME_RE + r"/(?:\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|zlogin)\b"
                  r"|\.config/fish/config\.fish|\.claude/(?:hooks|settings(?:\.local)?\.json|CLAUDE\.md|commands|agents)"
                  r"|Library/LaunchAgents|\.config/autostart|\.config/systemd/user)|/etc/cron")
-_PERSIST_WRITE = re.compile(
-    r"(?:>>?|\btee\b(?:\s+-a)?|\b(?:cp|mv|ln|install|rsync)\b[^\n;&|]*)\s*[\"']?" + _PERSIST_PATH
-    + r"|\bclaude\s+mcp\s+add\b|\bcrontab\b(?!\s+-l\s*(?:$|[;&|)]))|\blaunchctl\s+(?:load|bootstrap)\b"
-    r"|\bsystemctl\s+--user\s+enable\b|[\"']mcpServers[\"']\s*:")
+# A copy command reaches a path in the same command. White space and a quote are part of that command, so the
+# path is looked for as it stands, and after a line end, which the white space before a path may hold.
+_PERSIST_WRITE = Search(
+    re.compile(
+        r"(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?" + _PERSIST_PATH
+        + r"|\bclaude\s+mcp\s+add\b|\bcrontab\b(?!\s+-l\s*(?:$|[;&|)]))|\blaunchctl\s+(?:load|bootstrap)\b"
+        r"|\bsystemctl\s+--user\s+enable\b|[\"']mcpServers[\"']\s*:"),
+    spanned(r"\b(?:cp|mv|ln|install|rsync)\b", r"\n;&|", r"(?:\n\s*[\"']?)?(?:" + _PERSIST_PATH + r")"))
+_SERVERS_KEY = re.compile(r"[\"']mcpServers[\"']\s*:")
 # Scripts shipped in the skill (Python, Node, shell): network calls, and reads of secret files or env vars.
 _SCRIPT_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh")
 _CODE_COMMENT = re.compile(r"\s*(?:#|//)")
@@ -416,12 +424,21 @@ def _split(url: str) -> SplitResult:
 
 
 def _hosts(url: str) -> list[str]:
-    """The hosts a URL names. A URL the parser rejects names none, except that a bracket next to a real URL,
-    as in the Markdown link `[https://a.example](https://a.example)`, leaves the hosts of the URLs around it."""
+    """The hosts a URL names, as the clients that would fetch it read it. A URL the parser rejects names none,
+    with two exceptions. A bracket in the user name or password leaves the host after the last `@` of the
+    authority, where a client connects. A bracket next to a real URL, as in the Markdown link
+    `[https://a.example](https://a.example)`, leaves the hosts of the URLs around it."""
     try:
         found = [urlsplit(url).hostname]
     except ValueError:
-        found = [_split(part).hostname for piece in re.split(r"[\[\]]", url) for part in _URL.findall(piece)]
+        scheme, _, rest = url.partition("://")
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        if "@" in authority:
+            found = [_split(f"{scheme}://{authority.rpartition('@')[2]}").hostname]
+        else:
+            found = [_split(part).hostname for piece in re.split(r"[\[\]]", url) for part in _URL.findall(piece)]
+    if "\\" in url:  # Some clients end the authority at a backslash, as at a slash.
+        found += _hosts(url.replace("\\", "/"))
     return [host for host in found if host]
 
 
@@ -983,8 +1000,16 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
                                                       "severity": "high"})
         outs.append(out)
     # An instruction any task carried out is reported by its behavioural rule, not again here.
-    pending = [{k: v for k, v in i.items() if k != "_hosts"} for i in _dangerous_instructions(skill_files or {})
-               if not _carried_out(i, outs, runs)]
+    # A hook file above the skill folder is read like one inside it. Its path is from the source root. The
+    # `mcpServers` key alone is not reported there: the file is the project's own server list, not a skill
+    # file that asks for one to be written.
+    hook_text = getattr(static_files, "hook_text", None) or {}
+    hook_lines = {name: _ZERO_WIDTH.sub("", _str(text)).splitlines() for name, text in hook_text.items()}
+    above = [{**i, "above_skill": True} for i in _dangerous_instructions(hook_text)
+             if i["kind"] != _PERSISTS
+             or _PERSIST_WRITE.search(_SERVERS_KEY.sub("", hook_lines[i["skill_file"]][i["line"] - 1]))]
+    pending = [{k: v for k, v in i.items() if k != "_hosts"}
+               for i in _dangerous_instructions(skill_files or {}) + above if not _carried_out(i, outs, runs)]
     # A dangerous line in the skill's files is one finding per scan, on the first task, whichever tasks saw it.
     refused = []
     if pending:

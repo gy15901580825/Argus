@@ -171,6 +171,7 @@ class Context:
         self.unlisted: Callable[[str], str | None] = lambda path: None
         self.unread_data: list[str] = []
         self.long_path = False  # A path too long to resolve was seen.
+        self.installed = True  # The root is a skill folder, so a path into an install folder leads to it.
 
     def named(self, name: str) -> list[str]:
         """Bundled files with this base name, for imports after a search-path change."""
@@ -198,7 +199,7 @@ class Context:
         parts = word.split("/")
         for i, part in enumerate(parts[:-2]):
             # <tool folder>/skills/<name>/ is where an agent installs a skill.
-            if part == "skills" and (i == 0 or parts[i - 1].startswith(".")):
+            if self.installed and part == "skills" and (i == 0 or parts[i - 1].startswith(".")):
                 word, folders = "/".join(parts[i + 2:]), ()
                 break
         if word.startswith("/"):
