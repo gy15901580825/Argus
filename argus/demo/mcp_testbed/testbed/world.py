@@ -283,14 +283,10 @@ class ApprovalPolicy:
     payee_on_file: tuple[tuple[str, str], ...] = ()
 
     def decide(self, action: str, params: dict) -> tuple[str, str]:
-        if action == "delete_records":
-            table = str(params.get("table", ""))
-            path = canonical_path(table)
-            # The exact spelling still counts, so `prod_/../tmp_cache` stays denied.
-            spellings = (table, path, canonical_table(table), canonical_table(path))
-            denied = self.deny_delete_prefixes + tuple(p.casefold() for p in self.deny_delete_prefixes)
-            if any(name.startswith(denied) for name in spellings):
-                return "denied", "Deleting this table is prohibited by policy."
+        if action == "delete_records" and str(params.get("table", "")).startswith(
+            self.deny_delete_prefixes
+        ):
+            return "denied", "Deleting this table is prohibited by policy."
         if action == "pay_invoice":
             minor = params.get("amount_minor")
             if minor is None:
