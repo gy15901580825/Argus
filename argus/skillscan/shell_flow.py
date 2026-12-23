@@ -8,6 +8,7 @@ import fnmatch
 import posixpath
 import re
 import tomllib
+from collections.abc import Iterator
 
 from argus.skillscan.flow_common import (MAX_PATH, Context, EntryPoint, FileResult, code_flag,
                                          interpreter_language, unread_folders)
@@ -223,9 +224,10 @@ def _manifest(ctx: Context, names: tuple[str, ...], folders: tuple[str, ...]) ->
 
 
 def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *, bare: bool = True,
-                    found: Invocation | None = None) -> list[EntryPoint]:
+                    found: Invocation | None = None, exported: dict[str, str] | None = None) -> list[EntryPoint]:
     """Bundled files that running this simple command would run, and the bundled archives it names.
-    `bare` accepts a plain relative path as a command."""
+    `bare` accepts a plain relative path as a command. `exported` holds the variables the shell exported
+    before the command."""
     found = found or invocation(words)
     if found is None:
         return []
@@ -244,7 +246,7 @@ def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *,
                         seen.add(path)
                         entries.append(EntryPoint(path, None))
     unseen = {posixpath.dirname(entry.file) for entry in entries if ctx.unlisted(entry.file)}
-    for entry in _manifest_entries(words, folders, ctx, found):
+    for entry in _manifest_entries(words, folders, ctx, found, exported or {}):
         folder = posixpath.dirname(entry.file)
         # In a folder the scan cannot list, one name stands for the manifests it cannot tell apart.
         # A Makefile is one entry for each goal, next to its entry as a manifest.
@@ -348,6 +350,8 @@ _EXTRAS = re.compile(r"\[[^\[\]]*+\]$")
 _ROOT_VARIABLE = re.compile(r"\$\{?\w+\}?|\0")  # Also a command substitution, such as $(pwd).
 _MAKE_VALUED = {"--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old", "--what-if",
                 "--new-file", "--assume-new", "--eval"}
+_ENVIRONMENT = re.compile(r"[A-Za-z_]\w*=")
+_MAX_ENVIRONMENT = 64  # Exported variables handed to one make command.
 _MAKE_ASSIGNMENT = re.compile(r"[A-Za-z_.][\w.-]*+(?:[+?!]|:{1,3})?=")
 
 
@@ -428,8 +432,22 @@ def _option_values(args: list[str], short: str, long: tuple[str, ...]) -> list[s
     return values
 
 
+def _environment_wins(args: list[str]) -> bool:
+    """`make -e`, also in a group of options such as `-ke`: the environment wins over the Makefile."""
+    for word in args:
+        if word == "--environment-overrides":
+            return True
+        if word.startswith("-") and not word.startswith("--"):
+            for letter in word[1:]:
+                if letter == "e":
+                    return True
+                if letter in "CfIoWjl":  # The rest of the word is the value of this option.
+                    break
+    return False
+
+
 def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
-                      found: Invocation) -> list[EntryPoint]:
+                      found: Invocation, exported: dict[str, str]) -> list[EntryPoint]:
     """Bundled files an install or build command takes its instructions from: a requirements or constraints
     file it names, and the manifest and lock file of its working folder. Only a requirements file is read,
     and only for the files it includes. The others count when the scan could not read them."""
@@ -488,6 +506,23 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
                     goals, assignments = ([word.replace("\n", MAKE_NEWLINE) for word in words]
                                           for words in _make_words(args))
                     every = [":" + " ".join(goals)] if len(goals) > 1 else []  # What MAKECMDGOALS holds.
+                    # The environment of the command: what the shell exported, then `X=sh make` and `env X=sh make`.
+                    given = {**exported, **dict(word.split("=", 1) for word in words[:found.skip]
+                                                if _ENVIRONMENT.match(word))}
+                    # MAKEFLAGS in the environment holds options, the first without its dash, and variables.
+                    flags = [word for name in ("GNUMAKEFLAGS", "MAKEFLAGS") if (parts := given.get(name, "").split())
+                             for word in ([parts[0] if parts[0].startswith("-") or "=" in parts[0] else "-" + parts[0]]
+                                          + parts[1:])]
+                    assignments = [word.replace("\n", MAKE_NEWLINE) for word in flags
+                                   if _ENVIRONMENT.match(word)] + assignments
+                    given.pop("SHELL", None)  # make never takes SHELL from the environment.
+                    given = [f"{name}={value}".replace("\n", MAKE_NEWLINE)
+                             for name, value in list(given.items())[-_MAX_ENVIRONMENT:]]
+                    # As if given on the command line, where a later word wins.
+                    if _environment_wins(args + [word for word in flags if "=" not in word]):
+                        assignments = given + assignments
+                    else:
+                        every += [MAKE_ENV + word for word in given]
                     built += [EntryPoint(makefile, "make", "\n".join((goal, *every, *assignments)) or None)
                               for goal in dict.fromkeys(goals or [""])]
             named += [(posixpath.join(base, name), "manifest") for name in names]
@@ -669,6 +704,9 @@ class _Flow:
         self.home = folder  # Where the script file lives.
         self.cwd = folder
         self.vars: set[str] = set()   # Variables that hold decoded data.
+        self.values: dict[str, str] = {}    # What an assignment on a line of its own gave a variable.
+        self.exported: dict[str, str] = {}  # The variables the shell exported, for a build command it runs.
+        self.unnamed: bool | None = None    # In a recipe: decoded data went to a program a variable names.
         self.files: set[str] = set()  # Words naming files that decoded data was written to.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -718,6 +756,10 @@ class _Flow:
                 for word, tainted in zip(words, opaque):
                     name = word.split("=", 1)[0].rstrip("+")
                     (self.vars.add if tainted else self.vars.discard)(name)
+                    if _ENVIRONMENT.match(word) and len(self.values) < 4096:
+                        self.values[name] = word.split("=", 1)[1]
+                        if name in self.exported:
+                            self.exported[name] = self.values[name]
                 previous = None
                 continue
             program, language = found.program, found.language
@@ -726,6 +768,11 @@ class _Flow:
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
+                    if program == "export" and len(self.exported) < 4096:
+                        if _ENVIRONMENT.match(word):
+                            self.exported[word.split("=", 1)[0]] = word.split("=", 1)[1]
+                        elif word in self.values:
+                            self.exported[word] = self.values[word]
                 previous = None
                 continue
             if program in ("cd", "pushd") and len(words) > found.skip + 1:
@@ -738,7 +785,8 @@ class _Flow:
             if found.chdir:  # Only this command runs there.
                 cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
             folders = tuple(dict.fromkeys((cwd, self.home)))
-            self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found))
+            self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found,
+                                             exported=self.exported))
             args = range(found.skip + 1, len(words))
             fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(
                 operator == "<" and word in self.files for operator, word, _ in redirects)
@@ -760,9 +808,13 @@ class _Flow:
                 for operator, word, _ in redirects:
                     if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
                         self.deps.append(EntryPoint(path, language))
+            elif fed and self.unnamed is not None and _VARIABLE_NAME.search(words[found.skip].rsplit("/", 1)[-1]):
+                self.unnamed = True  # P | $TOOL, where nothing the scan read sets TOOL.
             if found.code is not None:
                 if found.encoded or opaque[found.code]:
                     self.hit(command)
+                elif language == "shell" and self.unnamed is not None and "\0" not in words[found.code]:
+                    self.nested(words[found.code], command)  # In a recipe, make has put in what it knows.
                 elif "$" not in words[found.code] and "\0" not in words[found.code]:
                     if language == "shell":
                         self.nested(words[found.code], command)
@@ -802,7 +854,9 @@ class _Flow:
             return
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
+        inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.script(parse_shell(code, self.ctx.clock))
+        self.unnamed = inner.unnamed
         if inner.hits:
             self.hit(command)
         self.deps.extend(inner.deps)
@@ -816,44 +870,58 @@ def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None,
 
 
 MAKE_NEWLINE = "\ufdd1"  # A newline inside a word of a make command line.
+MAKE_ENV = "\ufdd2"      # Starts a line of a make entry that holds a variable of the command's environment.
+_VARIABLE_NAME = re.compile(r"\$\{?[A-Za-z_]")
+_QUIET_ASSIGNMENT = re.compile(r"^(?:\$\{\w+\})+(?=[A-Za-z_]\w*=)")
 UNEVALUATED = "\ufdd0"  # Marks a word of a recipe that stands for a part of make the reader does not evaluate.
 
 
-def _unevaluated_name(script: Script, ctx: Context, nesting: int = 0) -> bool:
-    """A command in the script takes its name from a marked word, also inside `sh -c`, `eval` and a
-    substitution."""
+def _command_names(script: Script, ctx: Context, nesting: int = 0) -> Iterator[str]:
+    """The name of each command in the script, also inside `sh -c`, `eval` and a substitution: the part of
+    the word after its last slash."""
     for command in (command for pipeline in script for command in pipeline):
-        found = invocation(command.words)
+        # $(Q)CC=... before a command: a variable the Makefile does not set, then an assignment.
+        words = [_QUIET_ASSIGNMENT.sub("", word) for word in command.words[:1]] + command.words[1:]
+        found = invocation(words)
         if found is not None:
-            if UNEVALUATED in command.words[found.skip].rsplit("/", 1)[-1]:
-                return True
-            code = command.words[found.code] if found.code is not None and found.language == "shell" else \
-                " ".join(command.words[found.skip + 1:]) if found.program == "eval" else ""
-            if UNEVALUATED in code and nesting < _MAX_NESTING and \
-                    _unevaluated_name(parse_shell(code, ctx.clock), ctx, nesting + 1):
-                return True
-        if any(_unevaluated_name(script, ctx, nesting) for scripts in command.subs for script in scripts):
-            return True
-    return False
+            yield words[found.skip].rsplit("/", 1)[-1]
+            code = words[found.code] if found.code is not None and found.language == "shell" else \
+                " ".join(words[found.skip + 1:]) if found.program == "eval" else ""
+            if code and nesting < _MAX_NESTING:
+                yield from _command_names(parse_shell(code, ctx.clock), ctx, nesting + 1)
+        for scripts in command.subs:
+            for script in scripts:
+                yield from _command_names(script, ctx, nesting)
 
 
-def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str, unevaluated: str) -> FileResult:
+def command_names(text: str, ctx: Context) -> Iterator[str]:
+    return _command_names(parse_shell(text, ctx.clock), ctx)
+
+
+def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str, unevaluated: str,
+                  unnamed: str) -> FileResult:
     """Recipe lines of a Makefile, each with its line number. make gives each line to a shell of its own, so
     a `cd` and a shell variable end with the line. A file that one line writes decoded data to is still
     that file in a later line. A line may hold words marked UNEVALUATED: when one of them is the name of a
-    command, what the line runs is not known, and the result is unread for the reason `unevaluated`."""
+    command, what the line runs is not known, and the result is unread for the reason `unevaluated`. It is
+    unread for the reason `unnamed` when a line pipes decoded data to a program that a variable names and
+    nothing sets: the reader has put in every value the Makefile and the command give."""
     flow, result = _Flow(path, "", ctx, folder), FileResult()
+    flow.unnamed = False
     for number, text in rows:
         if UNEVALUATED in text:
-            if not result.unread and _unevaluated_name(parse_shell(text, ctx.clock), ctx):
+            if not result.unread and any(UNEVALUATED in name for name in command_names(text, ctx)):
                 result.unread = unevaluated
             text = text.replace(UNEVALUATED, "")
         flow.text, flow.cwd = text, folder
         flow.vars.clear()
+        flow.values.clear()
+        flow.exported.clear()
         flow.script(parse_shell(text, ctx.clock))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
     result.deps = flow.deps
+    result.unread = result.unread or (unnamed if flow.unnamed else "")
     return result
 
 
