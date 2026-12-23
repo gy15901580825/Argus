@@ -144,7 +144,9 @@ def render(probes: list) -> str:
     lines.append("")
     lines.append(
         "Article 15(5) addresses resilience to third-party attacks. "
-        "Article 15(3) addresses declared accuracy metrics and is not an attack-probe label."
+        "Three other labels are not allowed on attack probes, because none of them is about resilience to attack. "
+        "Article 15(3) covers declaring accuracy metrics in the instructions of use, Article 15(2) asks the "
+        "Commission to encourage benchmarks, and Regulation (EU) 2026/1744 deleted Article 10(5)."
     )
     lines.append("")
     lines.append("| Article | Probes in library |")
