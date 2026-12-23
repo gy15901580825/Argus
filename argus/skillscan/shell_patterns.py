@@ -20,7 +20,10 @@ class Search:
         self.parts = [part.search if isinstance(part, re.Pattern) else part for part in parts]
 
     def search(self, text: str) -> bool:
-        return any(part(text) for part in self.parts)
+        for part in self.parts:
+            if part(text):
+                return True
+        return False
 
 
 def spanned(head: str, stop: str, tail: str, flags: int = 0, then=None):
@@ -33,6 +36,8 @@ def spanned(head: str, stop: str, tail: str, flags: int = 0, then=None):
     rest = re.compile("[^" + stop + "]*?(" + tail + ")", flags)
 
     def search(text: str) -> bool:
+        if not heads.search(text):  # Most lines have no head, and this is the cheapest way to say so.
+            return False
         follows = None
         tried = -1  # The stop character that ends the part already scanned.
         for found in heads.finditer(text):
