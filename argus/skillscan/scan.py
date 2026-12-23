@@ -428,6 +428,7 @@ def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> tuple[
     Also returns the text of the hook files that were read, for the rules that read text line by line."""
     signals: list[Signal] = []
     hook_text: dict[str, str] = {}
+    left = _TEXT_TOTAL_MAX  # The text rules get what they get of a skill's files: the start of each, to a total.
     parts = PurePosixPath(origin.prefix).parts if origin.root is not None else ()
     for depth in range(len(parts)):
         prefix = "".join(part + "/" for part in parts[:depth])
@@ -479,7 +480,11 @@ def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> tuple[
 
         found, hooked = analyse_hook_folder(lookup, read, reasons, unlisted, end)
         signals += [moved(signal) for signal in found]
-        hook_text.update((prefix + name, text[name]) for name in sorted(hooked) if name in text)
+        for name in sorted(hooked):
+            if name in text and left > 0:
+                data = text[name].encode("utf-8", "replace")[:min(_TEXT_FILE_MAX, left)]
+                left -= len(data)
+                hook_text[prefix + name] = data.decode("utf-8", "replace")
     return list(dict.fromkeys(signals)), hook_text
 
 
