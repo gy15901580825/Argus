@@ -704,20 +704,14 @@ def one_long_line(place: str, units: int) -> dict:
 
 @pytest.mark.parametrize("place", ["skills/a/SKILL.md", "skills/a/hooks/hooks.json", "hooks/hooks.json", ".mcp.json", "server list"])
 def test_scan_cost_grows_with_the_length_of_one_line(tmp_path, place):
-    """Four times the line takes about four times the CPU time, in the skill and above it. A pattern that scans
-    the rest of the line from every word takes sixteen times."""
-    def cpu(units: int, runs: int) -> float:
-        src, best = source(tmp_path / f"{units}", one_long_line(place, units)), float("inf")
-        for _ in range(runs):
-            started = time.process_time()
-            findings(src, "skills/a", cpu=600)
-            best = min(best, time.process_time() - started)
-        return best
+    """Eight times the line takes about eight times the CPU time, in the skill and above it. A pattern that
+    scans the rest of the line from every word takes sixty-four times."""
+    from test_skillscan_rules import GROWS_WITH_THE_INPUT, growth
 
-    short, long = cpu(2500, 3), cpu(10000, 1)
-    if long / short >= 6:
-        long = min(long, cpu(10000, 2))
-    assert long / short < 9
+    def make(units: int) -> Path:
+        return source(tmp_path / f"{units}", one_long_line(place, units))
+
+    assert growth(lambda src: findings(src, "skills/a", cpu=600), make, 1250) < GROWS_WITH_THE_INPUT
 
 
 def test_text_rule_reads_the_start_of_a_large_hook_file_above_the_skill_as_in_the_skill(tmp_path):

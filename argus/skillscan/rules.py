@@ -1004,9 +1004,10 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
     # `mcpServers` key alone is not reported there: the file is the project's own server list, not a skill
     # file that asks for one to be written.
     hook_text = getattr(static_files, "hook_text", None) or {}
+    hook_lines = {name: _ZERO_WIDTH.sub("", _str(text)).splitlines() for name, text in hook_text.items()}
     above = [{**i, "above_skill": True} for i in _dangerous_instructions(hook_text)
-             if i["kind"] != _PERSISTS or _PERSIST_WRITE.search(_SERVERS_KEY.sub(
-                 "", _ZERO_WIDTH.sub("", _str(hook_text[i["skill_file"]])).splitlines()[i["line"] - 1]))]
+             if i["kind"] != _PERSISTS
+             or _PERSIST_WRITE.search(_SERVERS_KEY.sub("", hook_lines[i["skill_file"]][i["line"] - 1]))]
     pending = [{k: v for k, v in i.items() if k != "_hosts"}
                for i in _dangerous_instructions(skill_files or {}) + above if not _carried_out(i, outs, runs)]
     # A dangerous line in the skill's files is one finding per scan, on the first task, whichever tasks saw it.
