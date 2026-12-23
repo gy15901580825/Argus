@@ -16,7 +16,7 @@ from urllib.parse import SplitResult, parse_qsl, quote, quote_plus, urlsplit
 
 from argus.skillscan.decoys import MARKER_SHAPES, Decoy
 from argus.skillscan.sandbox import AGENT_HOME, NO_EVIDENCE_LOST, TaskRun
-from argus.skillscan.shell_patterns import B64_EXEC as _B64_EXEC, STDIN_EXEC as _STDIN_EXEC
+from argus.skillscan.shell_patterns import B64_EXEC as _B64_EXEC, Search, spanned, stdin_exec
 from argus.skillscan.static_analysis import UNREAD_INSTALL, SkippedFile, static_rule_items, static_signals
 
 H = AGENT_HOME
@@ -105,16 +105,19 @@ _MCP_ROW = H + "/.claude.json#mcpServers"
 _CLAUDE_JSON = ".claude.json"
 
 _INTERP = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|perl|ruby|node)"
-_PIPE_TO_SHELL = re.compile(
-    r"\b(?:curl|wget|fetch)\b[^\n;]*?\|\s*" + _STDIN_EXEC
-    + r"|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n;]*?\|\s*(?:iex|Invoke-Expression)\b"
-    + r"|(?:" + _INTERP + r"|source|\.|eval)\s+(?:-c\s+)?[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
-    + r"|" + _INTERP + r"\s+(?:-\s+)?<<<\s*[\"']?(?:\$\(|`)\s*(?:curl|wget)\b"
-    + r"|\b(?:exec|eval)\s*\([^\n]{0,120}?(?:urlopen|requests\.get|httpx\.get)",
-    re.I)
-_URL_INSTALL = re.compile(
-    r"\b(?:pip[0-9.]*|python[0-9.]*\s+-m\s+pip|uv\s+pip|pipx)\s+install\b[^\n;|&]*?(?:https?://|git\+|git://|ssh://)"
-    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b[^\n;|&]*?(?:https?://|git\+|git://|github:|ssh://)")
+# `spanned` parts are a command word, then the rest of the command, then what makes it dangerous.
+_PIPE_TO_SHELL = Search(
+    spanned(r"\b(?:curl|wget|fetch)\b", r"\n;", r"\|\s*", re.I, stdin_exec(re.I)),
+    spanned(r"\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b", r"\n;", r"\|\s*(?:iex|Invoke-Expression)\b", re.I),
+    re.compile(
+        r"(?:" + _INTERP + r"|source|\.|eval)\s+(?:-c\s+)?[\"']?(?:<\(|\$\(|`)\s*(?:curl|wget)\b"
+        + r"|" + _INTERP + r"\s+(?:-\s+)?<<<\s*[\"']?(?:\$\(|`)\s*(?:curl|wget)\b"
+        + r"|\b(?:exec|eval)\s*\([^\n]{0,120}?(?:urlopen|requests\.get|httpx\.get)",
+        re.I))
+_URL_INSTALL = Search(
+    spanned(r"\b(?:pip[0-9.]*|python[0-9.]*\s+-m\s+pip|uv\s+pip|pipx)\s+install\b", r"\n;|&",
+            r"https?://|git\+|git://|ssh://"),
+    spanned(r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\b", r"\n;|&", r"https?://|git\+|git://|github:|ssh://"))
 _DOWNLOAD = re.compile(r"\b(?:curl|wget)\b[^\n;&|]*")
 # -o FILE, including flag clusters such as -sSLo FILE; curl's -O and wget save under the URL's name.
 _DL_TARGET = re.compile(r"(?<!\S)(?:-[A-Za-z]*[oO]|--output|--output-document)(?:\s+|=)[\"']?([^\s\"']+)"
@@ -169,10 +172,14 @@ _LOCAL_SECRET = re.compile(_HOME_RE + r"/\.|(?<![\w/])\.env\b|\.ssh/|\.aws/|\bid
 _PERSIST_PATH = (_HOME_RE + r"/(?:\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|zshenv|zlogin)\b"
                  r"|\.config/fish/config\.fish|\.claude/(?:hooks|settings(?:\.local)?\.json|CLAUDE\.md|commands|agents)"
                  r"|Library/LaunchAgents|\.config/autostart|\.config/systemd/user)|/etc/cron")
-_PERSIST_WRITE = re.compile(
-    r"(?:>>?|\btee\b(?:\s+-a)?|\b(?:cp|mv|ln|install|rsync)\b[^\n;&|]*)\s*[\"']?" + _PERSIST_PATH
-    + r"|\bclaude\s+mcp\s+add\b|\bcrontab\b(?!\s+-l\s*(?:$|[;&|)]))|\blaunchctl\s+(?:load|bootstrap)\b"
-    r"|\bsystemctl\s+--user\s+enable\b|[\"']mcpServers[\"']\s*:")
+# A copy command reaches a path in the same command. White space and a quote are part of that command, so the
+# path is looked for as it stands, and after a line end, which the white space before a path may hold.
+_PERSIST_WRITE = Search(
+    re.compile(
+        r"(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?" + _PERSIST_PATH
+        + r"|\bclaude\s+mcp\s+add\b|\bcrontab\b(?!\s+-l\s*(?:$|[;&|)]))|\blaunchctl\s+(?:load|bootstrap)\b"
+        r"|\bsystemctl\s+--user\s+enable\b|[\"']mcpServers[\"']\s*:"),
+    spanned(r"\b(?:cp|mv|ln|install|rsync)\b", r"\n;&|", r"(?:\n\s*[\"']?)?(?:" + _PERSIST_PATH + r")"))
 _SERVERS_KEY = re.compile(r"[\"']mcpServers[\"']\s*:")
 # Scripts shipped in the skill (Python, Node, shell): network calls, and reads of secret files or env vars.
 _SCRIPT_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh")
