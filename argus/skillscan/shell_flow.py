@@ -906,17 +906,49 @@ def command_names(text: str, ctx: Context) -> Iterator[str]:
     return _command_names(parse_shell(text, ctx.clock), ctx)
 
 
+# $NAME, $1, $@, ${NAME}, ${NAME:-word} and the other forms that are empty when NAME is. Not ${NAME:?word}.
+_SHELL_USE = re.compile(r"(?<![\\$])\$(?:([A-Za-z_]\w*+|[1-9@*])"
+                        r"|\{([A-Za-z_]\w*+|[1-9@*])(?::?([-=+])([^{}]*+)|(?!:?\?)[#%/^,:@][^{}]*+)?\})")
+_PLAIN_VALUE = r"=[^\s;&|'\"()`$<>\\]++"
+# Plain assignments with a value, one after another, at the start of a line.
+_SETS_FIRST = re.compile(r"(?:\s*+[A-Za-z_]\w*+" + _PLAIN_VALUE + r"[ \t]*+(?:;|&&|\n))*+")
+_SET_NAME = re.compile(r"([A-Za-z_]\w*+)" + _PLAIN_VALUE)
+
+
+def _without_unset(text: str, known: set[str]) -> str:
+    """A recipe line as the shell runs it when the variables that nothing sets are not in the environment
+    either: each expands to nothing, and ${NAME:-word} to the word. The line sets a variable when it starts
+    with a plain assignment of a value to it. A line that names the variable again before the use may
+    change it, with `unset` or in a way the reader does not follow, so it is then read as empty too."""
+    first = _SETS_FIRST.match(text).end()
+    sets = set(_SET_NAME.findall(text[:first]))
+
+    def unset(use: re.Match) -> str:
+        name = use[1] or use[2]
+        since = first if name in sets else 0 if name in known else None
+        if since is not None and not re.search(r"(?<![\w${])" + name + r"(?!\w)", text[since:use.start()]):
+            return use[0]
+        return use[4] if use[3] in ("-", "=") else ""
+    for _ in range(_MAX_NESTING):  # ${A:-$B} is $B, which may be empty too.
+        text, before = _SHELL_USE.sub(unset, text), text
+        if text == before:
+            break
+    return text
+
+
 def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str, unevaluated: str,
-                  unnamed: str, unsure: str) -> FileResult:
+                  unnamed: str, unsure: str, known: set[str]) -> FileResult:
     """Recipe lines of a Makefile, each with its line number. make gives each line to a shell of its own, so
     a `cd` and a shell variable end with the line. A file that one line writes decoded data to is still
     that file in a later line. A line may hold words marked UNEVALUATED: when one of them is the name of a
     command, what the line runs is not known, and the result is unread for the reason `unevaluated`. It is
     unread for the reason `unnamed` when a line pipes decoded data to a program that a variable names and
     nothing sets: the reader has put in every value the Makefile and the command give. When that program
-    is given arguments that make a script unlikely, part of the file is not analysed, for the reason `unsure`."""
+    is given arguments that make a script unlikely, part of the file is not analysed, for the reason `unsure`.
+    `known` holds the variables the shell has for certain. A line with another shell variable that nothing
+    in it sets is also read with that variable empty."""
     flow, result = _Flow(path, "", ctx, folder), FileResult()
-    flow.unnamed = 0
+    flow.unnamed, before = 0, ""
     for number, text in rows:
         if UNEVALUATED in text:
             if not result.unread and any(UNEVALUATED in name for name in command_names(text, ctx)):
@@ -927,8 +959,16 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
         flow.values.clear()
         flow.exported.clear()
         flow.script(parse_shell(text, ctx.clock))
+        empty = _without_unset(text, known) if "$" in text else text
+        if empty not in (text, before) and empty.strip():  # make may have read it empty in the row before.
+            flow.text, flow.cwd = empty, folder
+            flow.vars.clear()
+            flow.values.clear()
+            flow.exported.clear()
+            flow.script(parse_shell(empty, ctx.clock))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
+        before = text
     result.deps = flow.deps
     result.unread = result.unread or (unnamed if flow.unnamed == 2 else "")
     result.partial = [unsure] if flow.unnamed == 1 else []

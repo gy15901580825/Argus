@@ -925,6 +925,13 @@ def test_word_of_more_spellings_than_are_read_is_high(tmp_path):
     assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
 
 
+@pytest.mark.parametrize("recipe", ["$(PROTOC) $(CFLAGS) -c a.c", "$(Q)$(PROTOC) $(CFLAGS) a.proto", "$$TOOL $(CFLAGS) a.c"])
+def test_tool_nothing_sets_before_many_conditional_flags_is_medium(tmp_path, recipe):
+    text = "ifndef V\nQ := @\nendif\n" + "".join(f"ifdef A{n}\nCFLAGS += -x{n}\nendif\n" for n in range(12))
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text + f"install:\n\t{recipe}\n"}))
+    assert flow(found) == {"skill_unread_code": "medium"}
+
+
 def test_recipe_lines_with_many_conditional_flags_are_bounded(tmp_path):
     text = "".join(f"ifdef A{n}\nCFLAGS += -x{n}\nendif\n" for n in range(40)) + "install:\n" + "".join(
         f"\t$(CC) $(CFLAGS) -c a{n}.c\n" for n in range(200))
@@ -986,7 +993,7 @@ def test_variable_the_shell_does_not_export_is_not_a_variable_of_make(tmp_path):
 
 
 # ---- decoded data piped to a program that nothing names ------------------------------------------------------
-@pytest.mark.parametrize("recipe", [HEAD + "$(X)", HEAD + "$$X", HEAD + "$${TOOL:-sh}", HEAD + "$(X) -s", HEAD + "sudo $(X)",
+@pytest.mark.parametrize("recipe", [HEAD + "$(X)", HEAD + "$$X", HEAD + "$$X -s", HEAD + "$(X) -s", HEAD + "sudo $(X)",
                                     HEAD + "env A=1 $(X)", HEAD + "exec $(X)", HEAD + "/usr/bin/$(X)", HEAD + "xargs $(X)",
                                     "sh -c '" + HEAD + "$(X)'", HEAD + "$(X) -", HEAD + "$(X) -xf -", "zcat p.gz | $(X)",
                                     "zcat p.gz | base64 -d | $(X) -s", "base64 -d a.b64 | gunzip | $(X) -s"])
@@ -1013,6 +1020,66 @@ def test_variable_nothing_sets_is_also_read_as_empty(tmp_path, recipe):
     found = findings(skill(tmp_path, fence("make install"), {"Makefile": f"install:\n\t{recipe}\n"}))
     assert found["skill_install_dropper"]["severity"] == "critical"
     assert chains(found)[0] == ["SKILL.md", "Makefile"]
+
+
+UNSET = [
+    ("make install", "X := true\nundefine X\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install", "X = true\noverride undefine X\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install", "S := true\nundefine S\nS ?= sh\ninstall:\n\t" + HEAD + "$(S)\n"),
+    ("make install X=true", "override undefine X\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install X=true", "override undefine X\nX ?= sh\ninstall:\n\t" + HEAD + "$(X)\n"),
+    ("make install", "X := true\nifdef Z\nundefine X\nendif\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install", "install:\n\t" + HEAD + "$$X sh\n"), ("make install", "install:\n\t" + HEAD + "$${X} sh\n"),
+    ("make install", "install:\n\t" + HEAD + "$${X:-} sh\n"), ("make install", "install:\n\t" + HEAD + "$$X env sh\n"),
+    ("make install", "install:\n\t" + HEAD + "$${TOOL:-sh}\n"), ("make install", "X := true\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "install:\n\tX=true\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "export X := true\nunexport X\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "install:\n\tsh -c '" + HEAD + "$$X sh'\n"), ("make install", "install:\n\tX=; " + HEAD + "$$X sh\n"),
+    ("make install", "install:\n\tX=''; " + HEAD + "$$X sh\n"), ("make install", "export X :=\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "export X := true\nX :=\ninstall:\n\t" + HEAD + "$$X sh\n"), ("X= make install", "install:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "ifdef Z\nexport X := true\nendif\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "X := true\noverride undefine\tX\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install", "export X := true\ninstall:\n\tunset X; " + HEAD + "$$X sh\n"),
+    *(("make install", f"install:\n\t{line}\n") for line in (
+        "(X=true); " + HEAD + "$$X sh", "true || X=true; " + HEAD + "$$X sh", "false && X=true; " + HEAD + "$$X sh",
+        "X=true; unset X; " + HEAD + "$$X sh", "X=true; X=; " + HEAD + "$$X sh", HEAD + "$$X sh; X=true",
+        "sh -c 'X=true'; " + HEAD + "$$X sh", "if false; then X=true; fi; " + HEAD + "$$X sh", "X=1 true; " + HEAD + "$$X sh",
+        HEAD + "$${X#a} sh", HEAD + "$${X%a} sh", HEAD + "$${X/a/b} sh", HEAD + "$${X:-$$Y} sh", HEAD + "$${X:-$${Y}} sh",
+        HEAD + "$$1 sh", HEAD + "$$@ sh"))]
+
+
+@pytest.mark.parametrize("command, text", UNSET)
+def test_undefined_variable_and_shell_variable_nothing_sets_are_read_as_empty(tmp_path, command, text):
+    found = findings(skill(tmp_path, fence(command), {"Makefile": text}))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+    assert chains(found)[0] == ["SKILL.md", "Makefile"]
+
+
+def test_undefine_leaves_a_variable_nothing_sets(tmp_path):
+    text = "X := true\nundefine X\ninstall:\n\t" + HEAD + "$(X)\n"
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}))
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_SINK)]
+
+
+@pytest.mark.parametrize("command, text", [
+    ("make install", "X := true\nundefine Y\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install X=true", "undefine X\ninstall:\n\t" + HEAD + "$(X) sh\n"),
+    ("make install", "install:\n\t$$HOME/bin/tool --version\n\t$$EDITOR notes.txt\n\t$(SUDO) cp x /usr/local/bin/x\n"),
+    ("make install", "install:\n\tfor f in *.c; do $$CC -c $$f; done\n\t$$SUDO sh run.sh\n"),
+    ("make install", "install:\n\tawk '{print $$1}' f | sort\n\tV=1; curl -L https://example.com/$$V.tgz | tar xz\n")])
+def test_variable_that_is_set_or_runs_nothing_decoded_is_not_reported(tmp_path, command, text):
+    assert flow(findings(skill(tmp_path, fence(command), {"Makefile": text, "run.sh": "echo done\n"}))) == {}
+
+
+@pytest.mark.parametrize("command, text", [
+    ("make install", "install:\n\tX=true; " + HEAD + "$$X sh\n"),
+    ("make install", "export X := true\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("X=true make install", "install:\n\t" + HEAD + "$$X sh\n"), ("make install X=true", "install:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", ".ONESHELL:\ninstall:\n\tX=true\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "install:\n\t" + HEAD + "$${X:-true} sh\n"), ("make install", "install:\n\tzcat a.tgz | $$TAR xf -\n"),
+    ("make install", "install:\n\tA=1; X=true && " + HEAD + "$$X sh\n"), ("make install", "install:\n\t" + HEAD + "$${X:?unset} sh\n")])
+def test_shell_variable_that_is_set_is_not_read_as_empty(tmp_path, command, text):
+    assert flow(findings(skill(tmp_path, fence(command), {"Makefile": text}))) == {"skill_unread_code": "medium"}
 
 
 # A prefix that is `@` or nothing, with arguments that depend on more conditionals than are read.

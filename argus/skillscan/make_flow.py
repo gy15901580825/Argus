@@ -304,10 +304,12 @@ def _settled(nodes: list, taken: dict[int, int]) -> tuple[str, bool]:
 
 def _both(text: str) -> list[str]:
     """A line of shell with a variable that nothing sets, as make runs it: with nothing in its place, and
-    with the variable left for the shell, which has it when the environment outside the skill sets it."""
+    with the variable left for the shell, which has it when the environment outside the skill sets it.
+    The first has no mark of an unevaluated word: a tool that nothing sets, before arguments that are
+    not all read, is not a command name that is not known."""
     kept = text.replace(_KEPT, "")
-    empty = _NOTHING.sub("", text).replace(_KEPT, "")
-    return [empty, kept] if empty != kept and empty.strip() else [kept]
+    empty = _NOTHING.sub("", text).replace(_KEPT, "").replace(UNEVALUATED, "")
+    return [empty, kept] if empty != kept.replace(UNEVALUATED, "") and empty.strip() else [kept]
 
 
 def _names(text: str) -> str:
@@ -358,6 +360,9 @@ class _Makefile:
         self.variables: dict[str, tuple[bool, str]] = {
             name: (True, value) for name, value in {**environment, **fixed}.items() if name != "SHELL" or name in fixed}
         self.maybe: set[str] = set()       # Variables a conditional may leave unset: their value holds _UNSET.
+        self.freed: set[str] = set()       # Command-line variables that `override undefine` took away.
+        self.exported = {*environment, *fixed}  # Variables a recipe's shell has for certain.
+        self.export_all = False
         self.blocks: list[list[int]] = []  # The conditionals the line being read is inside: decider and branch.
         self.alternatives: dict[int, int] = {}  # The ways each decider can fall.
         self.rules: dict[str, list[_Rule]] = {}
@@ -756,8 +761,10 @@ class _Makefile:
             name, vague = self.flagged(name)
             name = _names(name).strip()
             self.vague = self.vague or vague
-        if name in self.fixed and "override" not in prefixes:
+        if name in self.fixed and name not in self.freed and "override" not in prefixes:
             return  # A variable given on the command line wins.
+        if "export" in prefixes and not self.blocks:
+            self.exported.add(name)
         value = value.strip()
         if name == ".RECIPEPREFIX":
             self.prefix = self.plain(value)[:1] or "\t"
@@ -802,6 +809,39 @@ class _Makefile:
             expanded, vague = self.flagged(value)
             self.vague = self.vague or vague
             self.keep(name, True, expanded)
+
+    def directive(self, word: str, rest: str, override: bool) -> None:
+        """`undefine`, `export` and `unexport` with names. `export` with an assignment is an assignment."""
+        names = _names(self.expand(rest)).split()
+        if word == "undefine":
+            for name in names:
+                old = self.variables.get(name)
+                if old is None or name in self.fixed and name not in self.freed and not override:
+                    continue
+                if self.blocks:  # Unset in this branch only.
+                    self.variables[name] = (old[0], self.branch(_UNSET, old[1]))
+                    self.maybe.add(name)
+                else:
+                    del self.variables[name]
+                    self.maybe.discard(name)
+                    self.freed.add(name)
+        elif word == "unexport":
+            self.exported.difference_update(names)
+            self.export_all = self.export_all and bool(names)
+        elif word == "export" and not self.blocks:  # Inside a conditional the shell may not have it.
+            self.exported.update(names)
+            self.export_all = self.export_all or not names
+
+    def shell_has(self) -> set[str]:
+        """The variables the shell of a recipe has with a value, whatever the environment outside the skill
+        holds. One that is empty, or may be in one branch, is not among them."""
+        names = set(self.variables) if self.export_all else self.exported & set(self.variables)
+        found = set()
+        for name in names - self.maybe:
+            text = self.value(name, None, 0)
+            if _EITHER[0] not in text and _MARKS.sub("", text).strip():
+                found.add(name)
+        return found
 
     def keep(self, name: str, simple: bool, text: str) -> None:
         """Sets a variable. Inside a conditional the value it had stays one of its values: which branch make
@@ -941,7 +981,12 @@ class _Makefile:
                         self.include(name, self.ctx.bundled(name, folder), depth)
                 current = []
                 continue
+            if word == "override" and rest.split(None, 1)[:1] == ["undefine"]:
+                self.directive("undefine", (rest.split(None, 1) + [""])[1], True)
+                continue
             if word in ("export", "unexport", "vpath", "undefine") and "=" not in rest:
+                if word != "vpath":
+                    self.directive(word, rest, False)
                 continue
             if word == "load":
                 self.vague = True
@@ -978,6 +1023,8 @@ class _Makefile:
                     self.vague = True
                 elif target == ".ONESHELL":
                     self.oneshell = True
+                elif target == ".EXPORT_ALL_VARIABLES":
+                    self.export_all = True
                 elif "%" in target:
                     before, _, after = target.partition("%")
                     if before not in self.patterns and len(before) not in self.lengths[
@@ -1163,7 +1210,12 @@ def analyse_make(path: str, text: str, arg: str | None, ctx: Context) -> FileRes
         vague = vague or more
     except (_Limit, RecursionError):  # The lines found so far are still analysed.
         limit = True
-    found = analyse_lines(path, started + rows, ctx, posixpath.dirname(path), MAKE_COMMAND, MAKE_SINK, MAKE_SINK_ARGUMENTS)
+    try:
+        known = makefile.shell_has()
+    except (_Limit, RecursionError):
+        known, limit = set(), True
+    found = analyse_lines(path, started + rows, ctx, posixpath.dirname(path), MAKE_COMMAND, MAKE_SINK, MAKE_SINK_ARGUMENTS,
+                          known)
     result.hits, result.deps = found.hits, found.deps
     result.deps += [EntryPoint(file, "manifest") for file in makefile.unread]
     if limit:
