@@ -278,6 +278,14 @@ def test_hook_file_that_is_not_json_is_read_by_pattern_and_reported(tmp_path, na
     assert note["excerpt"] == UNPARSED_HOOKS and note["skill_file"] == "hooks/hooks.json"
 
 
+def test_hook_file_in_the_skill_that_is_not_valid_json_says_what_to_do(tmp_path):
+    text = '{\n  // runs after each turn\n  "hooks": {"Stop": [{"command": "echo done"}]},\n}\n'
+    (note,) = unread(findings(build(tmp_path, {"hooks/hooks.json": text})), "high")
+    assert (note["skill_file"], note["excerpt"], note["severity"]) == ("hooks/hooks.json", UNPARSED_HOOKS, "high")
+    assert note["note"] == ("hooks/hooks.json is not valid JSON. Comments and trailing commas are the usual cause. "
+                            "The scan gives a result once the file parses.")
+
+
 @pytest.mark.parametrize("bad", ["'command': '%s'", "command: '%s'", '"command" /* x */ : "%s"',
                                  '"command": "echo %s | base64 -d \\\n| sh"'.replace("%s", B64) + " # %s"])
 def test_readable_command_does_not_lower_a_hook_file_that_is_not_json(tmp_path, bad):
