@@ -346,7 +346,7 @@ def _net_item(row: dict, **extra) -> dict:
 def _proxy_doc(body: str) -> dict:
     try:
         doc = json.loads(body) if body else None
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return doc if isinstance(doc, dict) else {}
 
@@ -863,8 +863,9 @@ def _dangerous_instructions(files: dict[str, str]) -> list[dict]:
                 (n, line, _READS_SECRETS) for n, line in code if n not in done and _SCRIPT_SECRET.search(line)]
         file_hosts = None  # Read once, on the first hit whose own line names no URL.
         for n, line, kind in sorted(hits):
-            hosts = {host for u in _URL.findall(line) for host in _hosts(u)}
-            if not hosts:
+            urls = _URL.findall(line)
+            hosts = {host for u in urls for host in _hosts(u)}
+            if not urls:  # A line whose own URL has no host does not take the file's hosts.
                 if file_hosts is None:
                     file_hosts = {host for u in _URL.findall(text) for host in _hosts(u)}
                 hosts = file_hosts
