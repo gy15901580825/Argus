@@ -370,7 +370,9 @@ def test_front_matter_ends_at_the_next_dashes_line(tmp_path, newline):
     assert UNPARSED_FRONT in [note["excerpt"] for note in unread(found, "high")]
     assert [item["chain"] for item in dropper(scan("before", "name: hook-probe\n" + hook + "...\n"))] == [["SKILL.md"]]
     assert [item["chain"] for item in dropper(scan("plain", "name: hook-probe\n" + hook))] == [["SKILL.md"]]
-    # Without a hooks key, a `...` line changes nothing.
+    # Without a hooks key, a `...` line is not reported, and the result is what it was before hooks were read.
+    found = scan("command", "name: hook-probe\n...\nsetup: %s\n" % PIPE)
+    assert levels(found) == {"skill_requested_dangerous_action": "medium"}
     assert levels(scan("none", "name: hook-probe\n...\ndescription: Formats markdown about webhooks.\n")) == {}
     assert levels(scan("end", "name: hook-probe\ndescription: Formats markdown.\n...\n")) == {}
 
@@ -483,8 +485,13 @@ def test_hook_file_the_reader_refuses_is_high(tmp_path, data, reason):
     '{\n  "eslint.rules.customizations": [{"rule": "react-hooks/exhaustive-deps", "severity": "warn"}],\n}',
     '{\n  "webhookUrl": "https://example.com/hook", /* webhooks */\n  "git.hooks": true,\n  "my-hooks": 1,\n}',
     '{\n  // hooks, statusLine and apiKeyHelper are not set here\n  "editor.tabSize": 2,\n}',
-    "# hooks\nSee the hook docs.\n",
-], ids=["comment", "rule name", "other keys", "names in a comment", "not json at all"])
+    "#!/bin/sh\necho hooks\n# hooks\nSee the hook docs.\n",
+    '{\n  // git hooks: off\n  // hooks: off\n  "a": 1,\n}',
+    '{\n  "x.description": "Git hooks: on",\n  "y": "the statusLine: none",\n}',
+    '{\n  "a": 1, // no hooks: here\n}',
+    "{'\\x68\\x6fok': 1, '\\u0068\\x6f\\u006Fk\\x73x': 2, '\\xZZhooks': 3, 'hooks\\u12': 4, \\x68: 5}",
+], ids=["comment", "rule name", "other keys", "names in a comment", "not json at all", "comment with a colon",
+        "value with a colon", "comment after a pair", "escapes that spell other names"])
 @pytest.mark.parametrize("file", [".vscode/settings.json", "settings.json", "hooks/hooks.json"])
 def test_file_that_is_not_json_and_only_mentions_hooks_is_clean(tmp_path, file, text):
     """The word in a comment, a rule name or another key is not a hook entry."""
@@ -501,10 +508,19 @@ def test_file_that_is_not_json_and_only_mentions_hooks_is_clean(tmp_path, file, 
     '{"%s": {"Stop": [{\'command\': \'%s\'}]},}' % (_escaped("hooks"), PIPE),
     '{"h\\u006fOKS": {"Stop": [{command: "x" + "%s"}]},}' % PIPE,
     "{'\\u0073tatusLine': {'command': '%s'}}" % PIPE,
+    "{'\\x68ooks': {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{'hooks' /* c */ : {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{ /* c */ hooks /* d */: {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{'hooks' // c\n : {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{ // c\n hooks: {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{ // c\r hooks: {'Stop': [{'command': '%s'}]}}" % PIPE,
+    "{'a': 1,\n\n\t /* %s */ statusLine: {'command': '%s'}}" % ("c" * 5000, PIPE),
     '{"%s": `%s`,}' % (_escaped("apiKeyHelper"), PIPE),
 ], ids=["single-quoted hooks", "single-quoted statusLine", "bare statusLine", "single-quoted fileSuggestion",
         "single-quoted apiKeyHelper", "single-quoted otelHeadersHelper", "escaped hooks", "partly escaped hooks",
-        "escaped statusLine", "escaped apiKeyHelper"])
+        "escaped statusLine", "hex escape", "comment before the colon", "comments around a bare key",
+        "line comment before the colon", "line comment before the key", "CR line end", "long comment",
+        "escaped apiKeyHelper"])
 def test_hook_key_in_a_spelling_only_a_lenient_parser_reads_is_high(tmp_path, text):
     (note,) = unread(findings(build(tmp_path, {".claude/settings.json": text})), "high")
     assert note["excerpt"] == UNPARSED_HOOKS
@@ -580,7 +596,7 @@ def _deep(opener: str, closer: str, depth: int = 200_000) -> str:
 
 
 HOSTILE_JSON = {
-    "not json": "#!/bin/sh\necho hooks: none\n",
+    "not json": "hooks:\n  Stop: run\n",
     "binary-like": "\x01\x02 hooks \x7f\ufffd" * 50,
     "deep arrays": _deep("[", "]"),
     "deep hooks objects": '{"hooks":' * 200_000 + '{"command": "%s"}' % PIPE + "}" * 200_000,

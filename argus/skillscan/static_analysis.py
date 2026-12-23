@@ -86,8 +86,10 @@ _HOOK_PLACES = ("hooks/hooks.json", ".claude/settings.json", ".claude/settings.l
                 ".claude-plugin/plugin.json", ".cursor/hooks.json")
 _HOOK_PARENTS = {"hooks", "statusline", "filesuggestion"}  # A `command` below one of these keys is run by the host.
 _HOOK_KEYS = {"apikeyhelper", "awsauthrefresh", "awscredentialexport", "otelheadershelper"}  # The value is a command.
-# A key as a lenient parser accepts it: bare or in either quote, with \\u escapes. The name is in group 1.
-_LOOSE_KEY = re.compile(r"(?<![\w.$/\\-])((?:\w|\\u[0-9a-fA-F]{4})++)[\"']?\s*+:")
+# A key as a lenient parser accepts it, where a key can start: bare or in either quote, with escapes. The name
+# is in group 1. Block comments are removed from the text first.
+_LOOSE_KEY = re.compile(r"(?m)(?:[{,]\s*+|^[ \t]*+)[\"']?((?:\w|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2})++)[\"']?"
+                        r"(?:\s|//[^\n]*+)*+:")
 _HOOKS_KEY = re.compile(r"(?im)(?:^|[{,])\s*+[\"']?hooks[\"']?\s*+:")
 _LOOSE_PAIR = re.compile(r'("(?:[^"\\\n]|\\.)*+")\s*+:\s*+("(?:[^"\\\n]|\\.)*+")')
 _FRONT_MAX = 256 * 1024  # Characters of front matter given to the YAML parser, which cannot be stopped.
@@ -575,8 +577,11 @@ class _Analysis:
                     yield _Command(line_at(pair.start(2)), _plain(value), "", True)
             if not found:  # A key a host could read as a hook entry. The word alone, as in a comment, is not one.
                 names = _HOOK_PARENTS | _HOOK_KEYS
-                found = any(re.sub(r"\\u(....)", lambda code: chr(int(code[1], 16)), key[1]).lower() in names
-                            for key in _LOOSE_KEY.finditer(text))
+                parts = text.split("/*")
+                bare = parts[0] + "".join(" " + part.partition("*/")[2] if "*/" in part else "/*" + part
+                                          for part in parts[1:])
+                found = any(re.sub(r"\\(?:u(.{4})|x(..))", lambda code: chr(int(code[1] or code[2], 16)),
+                                   key[1]).lower() in names for key in _LOOSE_KEY.finditer(bare))
             if found:
                 self.signals.append(Signal(file, None, "unread_instructions", UNPARSED_HOOKS))
             return
