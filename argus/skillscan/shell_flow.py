@@ -7,6 +7,7 @@ import json
 import fnmatch
 import posixpath
 import re
+import tomllib
 
 from argus.skillscan.flow_common import (MAX_PATH, Context, EntryPoint, FileResult, code_flag,
                                          interpreter_language, unread_folders)
@@ -246,7 +247,9 @@ def command_entries(words: list[str], folders: tuple[str, ...], ctx: Context, *,
     for entry in _manifest_entries(words, folders, ctx, found):
         folder = posixpath.dirname(entry.file)
         # In a folder the scan cannot list, one name stands for the manifests it cannot tell apart.
-        if entry.file not in seen and not (entry.language == "manifest" and folder in unseen):
+        # A Makefile is one entry for each goal, next to its entry as a manifest.
+        if (entry.file not in seen or entry.language == "make" and entry not in entries) and not (
+                entry.language == "manifest" and folder in unseen):
             seen.add(entry.file)
             entries.append(entry)
             if ctx.unlisted(entry.file):
@@ -334,6 +337,81 @@ _WORKING_MANIFESTS = {
 }
 
 
+# pip options that take the next word as their value, so that word is not a requirement.
+_PIP_VALUED = {"-r", "-c", "-e", "-t", "-i", "-f", "-C", "--requirement", "--constraint", "--editable", "--target",
+               "--index-url", "--extra-index-url", "--find-links", "--prefix", "--root", "--src", "--python",
+               "--platform", "--python-version", "--implementation", "--abi", "--config-settings", "--global-option",
+               "--no-binary", "--only-binary", "--progress-bar", "--upgrade-strategy", "--cache-dir", "--log",
+               "--proxy", "--cert", "--client-cert", "--trusted-host", "--report", "--exists-action", "--use-feature",
+               "--use-deprecated", "--timeout", "--retries", "--build-constraint", "--group"}
+_EXTRAS = re.compile(r"\[[^\[\]]*+\]$")
+_ROOT_VARIABLE = re.compile(r"\$\{?\w+\}?")
+_MAKE_VALUED = {"--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old", "--what-if",
+                "--new-file", "--assume-new", "--eval"}
+_MAKE_ASSIGNMENT = re.compile(r"[A-Za-z_.][\w.-]*+(?:[+?!]|:{1,3})?=")
+
+
+def _local_projects(args: list[str]) -> list[str]:
+    """The words of a pip command that name a local project: the value of -e, and a requirement written as
+    a path. pip takes a word as a path when it starts with a dot or holds a slash; a plain name is looked up
+    in the index even when a folder of that name exists."""
+    words, valued = _option_values(args, "e", ("editable",)), False
+    files = set(_option_values(args, *_PIP_FILES))  # A requirements file is read as one, not as a project.
+    for word in args:
+        if not valued and not word.startswith("-") and word not in files:
+            words.append(word)
+        # A long option may be cut short: --req x.
+        valued = word in _PIP_VALUED or (len(word) > 4 and word.startswith("--") and any(
+            option.startswith(word) for option in _PIP_VALUED))
+    found = []
+    for word in dict.fromkeys(words):
+        word = _EXTRAS.sub("", word.removeprefix("file:"))
+        if "://" not in word and (word.startswith(".") or "/" in word or _ROOT_VARIABLE.fullmatch(word)):
+            found.append(word)
+    return found
+
+
+def project_entries(word: str, folders: tuple[str, ...], ctx: Context) -> list[EntryPoint]:
+    """What building the project in this folder runs: its pyproject.toml, read for the build back end, and its
+    setup.py when no pyproject.toml the scan can read says which back end builds it."""
+    found: dict[str, str] = {}
+    for folder in dict.fromkeys((*folders, "")):
+        for name in ("pyproject.toml", "setup.py"):
+            if path := ctx.bundled(posixpath.join(word, name), folder, fallback=False):
+                found[name] = path
+        if found:
+            break
+    project, setup = found.get("pyproject.toml"), found.get("setup.py")
+    if (first := project or setup) is None:
+        return []
+    if ctx.unlisted(first):  # A folder the scan cannot list: one name stands for the files it cannot tell apart.
+        return [EntryPoint(first, "manifest")]
+    entries = [EntryPoint(project, "pyproject")] if project else []
+    if setup and (project is None or ctx.read(project) is None):
+        entries.append(EntryPoint(setup, "python"))
+    return entries
+
+
+def _make_words(args: list[str]) -> tuple[list[str], list[str]]:
+    """The goals and the variable assignments of a make command line."""
+    goals, assignments, i, options = [], [], 0, True
+    while i < len(args):
+        word = args[i]
+        if options and word == "--":
+            options = False
+        elif options and word.startswith("--"):
+            i += word in _MAKE_VALUED
+        elif options and word.startswith("-") and len(word) > 1:
+            # -C dir, -f file, and -j or -l with a number of their own.
+            i += word[-1] in "CfIoW" or (word[-1] in "jl" and "".join(args[i + 1:i + 2])[:1].isdigit())
+        elif _MAKE_ASSIGNMENT.match(word):
+            assignments.append(word)
+        else:
+            goals.append(word)
+        i += 1
+    return goals, assignments
+
+
 def _option_values(args: list[str], short: str, long: tuple[str, ...]) -> list[str]:
     """The values these options are given: -r x, -rx, -Ur x, --requirement x, --requirement=x, and a long
     name cut short (--req x)."""
@@ -368,6 +446,7 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
         if program == wrapper and inner in args:
             program, args = "pip", args[args.index(inner) + 1:]
     named: list[tuple[str, str]] = []
+    built: list[EntryPoint] = []  # What a build of a local project or a make goal runs.
     if before & {"uv", "uvx"}:  # uv run, uv tool install, uv tool run, uvx; and uv add -r
         named = [(value, "requirements") for value in _option_values(words, "", ("with-requirements",))
                  + (_option_values(words, *_PIP_FILES) if "add" in words else [])]
@@ -376,6 +455,15 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
             named += [(value, "requirements") for value in _option_values(args, *_PIP_FILES)]
         if "sync" in args:  # uv pip sync requirements.txt
             named += [(word, "requirements") for word in args[args.index("sync") + 1:] if not word.startswith("-")]
+        if {"install", "download", "wheel"} & set(args):
+            built += [entry for word in _local_projects(args) for entry in project_entries(word, folders, ctx)]
+    elif program == "pipx" and "install" in args:
+        built += [entry for word in _local_projects(args) for entry in project_entries(word, folders, ctx)]
+    elif program == "build" and found.module is not None:
+        # python -m build [folder], unless the skill has a module of that name, which is what runs then.
+        if not any(ctx.bundled(name, *folders) for name in ("build.py", "build/__main__.py")):
+            folder = next((word for word in args if not word.startswith("-")), ".")
+            built += project_entries(folder, folders, ctx)
     elif program == "pip-sync":
         named += [(word, "requirements") for word in args if not word.startswith("-")] or [
             ("requirements.txt", "requirements")]
@@ -394,13 +482,20 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
         if actions is None or actions & set(args) or ("" in actions and not plain):
             if program in ("make", "gmake"):
                 names = tuple(_option_values(args, "f", ("file", "makefile"))) or names
+                # make reads the first of the names it finds. The file is analysed for each goal.
+                makefile = next((path for folder in dict.fromkeys((*folders, "")) for name in names
+                                 if (path := ctx.bundled(posixpath.join(base, name), folder, fallback=False))), None)
+                if makefile and not ctx.unlisted(makefile):
+                    goals, assignments = _make_words(args)
+                    built += [EntryPoint(makefile, "make", "\n".join((goal, *assignments)) or None)
+                              for goal in dict.fromkeys(goals or [""])]
             named += [(posixpath.join(base, name), "manifest") for name in names]
     entries = []
     for word, language in dict.fromkeys(named):
         ctx.clock.check()
         if path := ctx.bundled(word, *folders):
             entries.append(EntryPoint(path, language))
-    return entries
+    return entries + built
 
 
 _LINE_ENDS = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
@@ -419,13 +514,65 @@ def analyse_requirements(path: str, text: str, ctx: Context) -> FileResult:
     for number, line in enumerate(text.replace("\\\n", "").split("\n")):
         if not number & 255:
             ctx.clock.check()
-        if "-" not in line:
+        if "-" not in line and "." not in line:
             continue
         words = [word.strip("'\"") for word in re.split(r"(?:^|\s)#", line, maxsplit=1)[0].split()]
         for value in dict.fromkeys(_option_values(words, *_PIP_FILES)):
             ctx.clock.check()
             if included := ctx.bundled(value, folder):
                 result.deps.append(EntryPoint(included, "requirements"))
+        # A local project: `-e .`, `./pkg`. pip reads the path from its working folder, which this file does
+        # not know, so the folder of the file and the skill root are tried.
+        for word in _local_projects(words):
+            ctx.clock.check()
+            result.deps += project_entries(word, (folder,), ctx)
+    return result
+
+
+def _table(value, *keys: str) -> dict:
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def analyse_pyproject(path: str, text: str, ctx: Context) -> FileResult:
+    """The bundled code a build of this project runs: the build back end when it is a module of the skill, a
+    custom hatch build hook, and setup.py when setuptools or a bundled back end builds the project. A back
+    end that is installed from an index is not analysed."""
+    try:
+        data = tomllib.loads(text)
+    except (ValueError, RecursionError):
+        return FileResult(unread="pyproject.toml does not parse")
+    result, folder = FileResult(), posixpath.dirname(path)
+
+    def bundled(name: str) -> str | None:
+        return ctx.bundled(name, folder, fallback=False) if isinstance(name, str) else None
+
+    system = _table(data, "build-system")
+    backend, bases = system.get("build-backend"), system.get("backend-path")
+    module = backend.split(":")[0].strip() if isinstance(backend, str) else ""
+    local = False
+    if module and len(module) <= 1024:
+        parts = module.split(".")
+        packages = ["/".join(parts[:n]) + "/__init__.py" for n in range(1, len(parts) + 1)]
+        for base in [*(bases if isinstance(bases, list) else [])[:16], "."]:
+            if not isinstance(base, str):
+                continue
+            ctx.clock.check()
+            last = bundled(posixpath.join(base, "/".join(parts) + ".py")) or bundled(posixpath.join(base, packages[-1]))
+            if last:  # Importing the module runs each package above it first.
+                above = [bundled(posixpath.join(base, name)) for name in packages[:-1]]
+                result.deps += [EntryPoint(file, "python") for file in dict.fromkeys((*above, last)) if file]
+                local = True
+                break
+    if (not module or module.startswith("setuptools") or local) and (setup := bundled("setup.py")):
+        result.deps.append(EntryPoint(setup, "python"))
+    build = _table(data, "tool", "hatch", "build")
+    hooks = [_table(build, "hooks"), _table(data, "tool", "hatch", "metadata", "hooks"),
+             *(_table(target, "hooks") for target in list(_table(build, "targets").values())[:64])]
+    for custom in (_table(hook, "custom") for hook in hooks if "custom" in hook):
+        if file := bundled(custom.get("path", "hatch_build.py")):
+            result.deps.append(EntryPoint(file, "python"))
     return result
 
 
@@ -664,6 +811,21 @@ def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None,
     flow = _Flow(path, text, ctx, posixpath.dirname(path) if folder is None else folder, bare=bare)
     flow.script(parse_shell(text, ctx.clock))
     return FileResult(hits=flow.hits, deps=flow.deps)
+
+
+def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str) -> FileResult:
+    """Recipe lines of a Makefile, each with its line number. make gives each line to a shell of its own, so
+    a `cd` and a shell variable end with the line. A file that one line writes decoded data to is still
+    that file in a later line."""
+    flow, result = _Flow(path, "", ctx, folder), FileResult()
+    for number, text in rows:
+        flow.text, flow.cwd = text, folder
+        flow.vars.clear()
+        flow.script(parse_shell(text, ctx.clock))
+        result.hits += [(number, kind) for _, kind in flow.hits]
+        flow.hits.clear()
+    result.deps = flow.deps
+    return result
 
 
 def analyse_package(path: str, text: str, script: str | None, ctx: Context) -> FileResult:

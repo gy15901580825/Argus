@@ -20,8 +20,10 @@ from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, 
                                          Context, EntryPoint, FileResult, code_flag, extension_language,
                                          interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
+from argus.skillscan.make_flow import analyse_make
 from argus.skillscan.py_flow import analyse_python
-from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_requirements, analyse_shell
+from argus.skillscan.shell_flow import (analyse_other, analyse_package, analyse_pyproject, analyse_requirements,
+                                        analyse_shell)
 
 __all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNOPENED_ARCHIVE",
            "UNREAD_INSTALL", "ZIP_DOCUMENTS", "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files",
@@ -80,7 +82,7 @@ _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "so
           # The rest matter in prose when they name a bundled archive.
           "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java",
           # And these when they install from a bundled manifest.
-          "pip-sync", "conda", "mamba", "poetry", "pdm"}
+          "pip-sync", "conda", "mamba", "poetry", "pdm", "make", "gmake"}
 # Files an agent host reads hook and server commands from, by name, in any folder of the skill.
 _HOOK_FILES = ("hooks.json", "settings.json", "settings.local.json", "plugin.json", ".mcp.json")
 # Where a host reads them, from the skill root and from each folder above it. A folder above the skill is
@@ -160,6 +162,7 @@ class _Command:
     sentence: str
     bare: bool
     span: bool = False  # A code span inside a sentence, not a `!` injection.
+    prose: bool = False  # Words of a sentence that start with a program name.
 
 
 def _trim(word: str) -> str:
@@ -248,7 +251,7 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             words = [_trim(word) for word in sentence.replace("\1", " ").split()]
             for index, word in enumerate(words):
                 if interpreter_language(word) or word in _TOOLS:
-                    yield _Command(line, " ".join(words[index:index + 12]), full, False)
+                    yield _Command(line, " ".join(words[index:index + 12]), full, False, prose=True)
                 elif verb and "/" in word and extension_language(word):
                     yield _Command(line, word, full, True)
             if sentence.strip():
@@ -510,6 +513,10 @@ class _Analysis:
             return analyse_package(file, text, arg, self.ctx)
         if language == "requirements":
             return analyse_requirements(file, text, self.ctx)
+        if language == "pyproject":
+            return analyse_pyproject(file, text, self.ctx)
+        if language == "make":
+            return analyse_make(file, text, arg, self.ctx)
         return FileResult(unread="No analyser for this file type")
 
     def unread_sources(self, result: FileResult) -> None:
@@ -625,6 +632,11 @@ class _Analysis:
                 self.ctx.unread_data.clear()
                 result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
                 self.unread_sources(result)
+                if command.prose:
+                    # "make sure to install it": a word after `make` in a sentence may not be a goal, and `make`
+                    # with no word after it is not taken as a command.
+                    result.deps = [replace(entry, arg=entry.arg + "\n?") if entry.language == "make" else entry
+                                   for entry in result.deps if entry.language != "make" or (entry.arg or "\n")[0] != "\n"]
                 if command.span and not re.search(r"\s", name := command.text.strip()) \
                         and not name.startswith(("./", "../")):
                     # A sentence that names a document behind a link ("See `docs/guide.md` and run ...") or
@@ -776,6 +788,10 @@ class _Analysis:
                 and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE)
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
+        for reason in () if flows_only else result.partial:
+            if (file, reason) not in self.seen:
+                self.seen.add((file, reason))
+                self.signals.append(Signal(file, None, "unread_instructions", reason, flags=("analysed", "command")))
         lines: list[str] | None = None
         for line, kind in result.hits:
             if (file, line, kind) in self.seen or (flows_only and kind not in _FLOW_KINDS):

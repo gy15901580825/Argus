@@ -75,6 +75,7 @@ class FileResult:
     deps: list[EntryPoint] = field(default_factory=list)
     fallback: bool = False  # An import the analysis could not resolve.
     unread: str = ""
+    partial: list[str] = field(default_factory=list)  # Why part of a readable file was not analysed.
 
 
 def interpreter_language(name: str) -> str | None:
@@ -172,6 +173,7 @@ class Context:
         self.unread_data: list[str] = []
         self.long_path = False  # A path too long to resolve was seen.
         self.installed = True  # The root is a skill folder, so a path into an install folder leads to it.
+        self.makefiles: dict = {}  # Makefiles already read, by path and command-line variables.
 
     def named(self, name: str) -> list[str]:
         """Bundled files with this base name, for imports after a search-path change."""
@@ -181,8 +183,9 @@ class Context:
                 self._names.setdefault(posixpath.basename(path), []).append(path)
         return self._names.get(name, [])
 
-    def bundled(self, word: str, *folders: str) -> str | None:
-        """Resolve a path as written in a command or a script to a bundled file."""
+    def bundled(self, word: str, *folders: str, fallback: bool = True) -> str | None:
+        """Resolve a path as written in a command or a script to a bundled file. Without `fallback` a
+        relative path is looked for in `folders` only, not in the skill root after them."""
         if not word or "\n" in word:
             return None
         if len(word) > MAX_PATH:
@@ -204,7 +207,7 @@ class Context:
                 break
         if word.startswith("/"):
             return None
-        for folder in ("",) if anchored else (*folders, ""):
+        for folder in ("",) if anchored or not folders else (*folders, "") if fallback else folders:
             candidate = posixpath.normpath(posixpath.join(folder, word))
             if in_skill(candidate) and candidate in self.paths:
                 return candidate
