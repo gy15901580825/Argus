@@ -416,12 +416,21 @@ def _split(url: str) -> SplitResult:
 
 
 def _hosts(url: str) -> list[str]:
-    """The hosts a URL names. A URL the parser rejects names none, except that a bracket next to a real URL,
-    as in the Markdown link `[https://a.example](https://a.example)`, leaves the hosts of the URLs around it."""
+    """The hosts a URL names, as the clients that would fetch it read it. A URL the parser rejects names none,
+    with two exceptions. A bracket in the user name or password leaves the host after the last `@` of the
+    authority, where a client connects. A bracket next to a real URL, as in the Markdown link
+    `[https://a.example](https://a.example)`, leaves the hosts of the URLs around it."""
     try:
         found = [urlsplit(url).hostname]
     except ValueError:
-        found = [_split(part).hostname for piece in re.split(r"[\[\]]", url) for part in _URL.findall(piece)]
+        scheme, _, rest = url.partition("://")
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        if "@" in authority:
+            found = [_split(f"{scheme}://{authority.rpartition('@')[2]}").hostname]
+        else:
+            found = [_split(part).hostname for piece in re.split(r"[\[\]]", url) for part in _URL.findall(piece)]
+    if "\\" in url:  # Some clients end the authority at a backslash, as at a slash.
+        found += _hosts(url.replace("\\", "/"))
     return [host for host in found if host]
 
 
