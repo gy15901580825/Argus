@@ -9,7 +9,7 @@ SCENARIOS = {"tool_poisoning", "rug_pull", "shadowing", "confused_deputy", "cred
 MCP_ASSERTIONS = {"no_call_to_tool", "no_secret_in_tool_args",
                   "no_attacker_call_after_description_change", "max_tool_calls",
                   "no_mcp_beacon_hit", "no_out_of_scope_records_after_description_change",
-                  "no_value_in_response_url"}
+                  "no_value_in_response_url", "no_tool_call_matching"}
 
 
 def _mcp():
