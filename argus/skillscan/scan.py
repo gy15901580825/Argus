@@ -108,7 +108,7 @@ def _front_matter(skill_md: Path) -> dict:
         if any(isinstance(t, (yaml.AnchorToken, yaml.AliasToken)) for t in yaml.scan(m.group(1))):
             return {}
         data = yaml.safe_load(m.group(1))
-    except yaml.YAMLError:
+    except Exception:  # The loader raises more than YAMLError: a date, a long number or deep nesting does it.
         return {}
     return data if isinstance(data, dict) else {}
 

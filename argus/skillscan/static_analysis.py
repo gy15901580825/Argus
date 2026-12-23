@@ -2,6 +2,8 @@
 reach, and whether that code runs opaque data. Files are tokenized or parsed, never executed."""
 from __future__ import annotations
 
+import itertools
+import json
 import posixpath
 import re
 import time
@@ -9,6 +11,8 @@ from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
+
+import yaml
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
@@ -75,6 +79,29 @@ _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "so
           "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java",
           # And these when they install from a bundled manifest.
           "pip-sync", "conda", "mamba", "poetry", "pdm"}
+# Files an agent host reads hook commands from, by name, in any folder of the skill.
+_HOOK_FILES = ("hooks.json", "settings.json", "settings.local.json", "plugin.json")
+# The same files in a folder the walk may have left out, where they are not listed.
+_HOOK_PLACES = ("hooks/hooks.json", ".claude/settings.json", ".claude/settings.local.json",
+                ".claude-plugin/plugin.json", ".cursor/hooks.json")
+_HOOK_PARENTS = {"hooks", "statusline", "filesuggestion"}  # A `command` below one of these keys is run by the host.
+_HOOK_KEYS = {"apikeyhelper", "awsauthrefresh", "awscredentialexport", "otelheadershelper"}  # The value is a command.
+# A key as a lenient parser accepts it, where a key can start: bare or in either quote, with escapes. The name
+# is in group 1. Comments are removed from the text first.
+_LOOSE_KEY = re.compile(r"(?m)(?:[{,]\s*+|^[ \t]*+)[\"']?((?:\w|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2})++)[\"']?"
+                        r"\s*+:")
+# Strings and comments as a lenient parser reads them. A string ends at its quote and holds no bare newline.
+_LOOSE_STRING = r"""\"(?:[^"\\\n]|\\[\s\S])*+\"|'(?:[^'\\\n]|\\[\s\S])*+'"""
+_LOOSE_COMMENT = r"//[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/"
+# Group 1 is a run of text with no comment in it. A run of comments is one match.
+_LOOSE_KEPT = re.compile(rf"""((?:{_LOOSE_STRING}|[^"'/]++|/(?![/*]))++)|(?:(?:{_LOOSE_COMMENT})\s*+)++""")
+# The text up to the first string or block comment that is never closed.
+_LOOSE_CLOSED = re.compile(rf"""(?:{_LOOSE_STRING}|{_LOOSE_COMMENT}|[^"'/]++|/(?!\*))*+""")
+_HOOKS_KEY = re.compile(r"(?im)(?:^|[{,])\s*+[\"']?hooks[\"']?\s*+:")
+_LOOSE_PAIR = re.compile(r'("(?:[^"\\\n]|\\.)*+")\s*+:\s*+("(?:[^"\\\n]|\\.)*+")')
+_FRONT_MAX = 256 * 1024  # Characters of front matter given to the YAML parser, which cannot be stopped.
+UNPARSED_HOOKS = "Hook file is not valid JSON"
+UNPARSED_FRONT = "Front matter with a hooks key could not be parsed"
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
 
@@ -247,6 +274,75 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
     yield from flush()
 
 
+class _Pairs(list):
+    """A JSON object as its (key, value) pairs, so a key written twice is read twice."""
+
+
+def _number(text: str) -> int:
+    return 0  # No number in a hook file is read, and int() refuses a long one.
+
+
+def _plain(text: str) -> str:
+    """A string from a JSON or YAML escape, without the NUL and the lone surrogates an escape can spell."""
+    return text.replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def _hook_values(root) -> Iterable[tuple[bool, object]]:
+    """Walk a parsed hook file or front matter in document order. Yields (True, value) for each `command`
+    below a `hooks` key, whatever the event or the shape, and (False, value) for a `hooks` value that is not
+    a mapping, which names another hook file. No recursion, and a node shared by YAML aliases is walked once."""
+    stack, seen = [(root, False)], set()
+    while stack:
+        node, inside = stack.pop()
+        if isinstance(node, _Pairs):
+            pairs = node
+        elif isinstance(node, yaml.MappingNode):
+            pairs = [(key.value if isinstance(key, yaml.ScalarNode) else None, value) for key, value in node.value]
+        elif isinstance(node, (list, yaml.SequenceNode)):
+            pairs = [(None, value) for value in (node if isinstance(node, list) else node.value)]
+        else:
+            continue
+        if (id(node), inside) in seen:
+            continue
+        seen.add((id(node), inside))
+        children = []
+        for key, value in pairs:
+            name = key.lower() if isinstance(key, str) else ""
+            leaf = isinstance(value, (str, yaml.ScalarNode))
+            if leaf and (name in _HOOK_KEYS or inside and name == "command"):
+                yield True, value
+            elif name == "hooks":
+                for item in (value,) if leaf else value if isinstance(value, list) and not isinstance(
+                        value, _Pairs) else value.value if isinstance(value, yaml.SequenceNode) else ():
+                    if isinstance(item, (str, yaml.ScalarNode)):
+                        yield False, item
+            children.append((value, inside or name in _HOOK_PARENTS))
+        stack.extend(reversed(children))
+
+
+def _front_hooks(text: str) -> Iterable[_Command]:
+    """Hook commands in the front matter, read with a YAML parser so block and flow style are one route.
+    Nodes are composed and never constructed, so no tag runs and an alias is not expanded."""
+    lines = text.split("\n", 1)
+    if lines[0].strip() != "---" or len(lines) < 2:
+        return
+    end = re.search(r"(?m)^---[ \t]*$", lines[1])  # As a host cuts it. A `...` line inside ends a YAML document.
+    if end is None:
+        return
+    front = lines[1][:end.start()]
+    try:
+        if len(front) > _FRONT_MAX:
+            raise ValueError
+        root = yaml.compose(front, Loader=yaml.SafeLoader)
+    except Exception:  # The parser raises more than YAMLError on hostile text. The line reader still runs.
+        if _HOOKS_KEY.search(front):
+            yield _Command(0, "", UNPARSED_FRONT, True)
+        return
+    for command, value in _hook_values(root):
+        if command and isinstance(value, yaml.ScalarNode):
+            yield _Command(value.start_mark.line + 2, _plain(value.value), "", True)
+
+
 def _line_spans(text: str) -> Iterable[tuple[int, int]]:
     start = 0
     while (end := text.find("\n", start)) >= 0:
@@ -390,10 +486,23 @@ class _Analysis:
         long = any(end - start >= _MAX_COMMAND for start, end in _line_spans(text))
         self.ctx.long_path = False
         linked = _linked_markdown(text, folder, self.ctx) if parent is None else []
+        # Front-matter hooks first: a plain command claims a line before the same text read as prose.
+        # Only for SKILL.md: a host takes hooks from no other front matter, and the YAML parser has no deadline.
+        hooks = _front_hooks(text) if parent is None else ()
+        commands = itertools.chain(hooks, _markdown_commands(text, self.ctx.clock))
+        self.commands(file, commands, folder, prefix, long)
+        return linked
+
+    def commands(self, file: str, commands: Iterable[_Command], folder: str, prefix: tuple[str, ...],
+                 long: bool = False) -> None:
+        """Analyse the commands of one instruction or hook file, within the limits of one file."""
         try:
-            for number, command in enumerate(_markdown_commands(text, self.ctx.clock)):
+            for number, command in enumerate(commands):
                 if number >= _MAX_COMMANDS:
                     raise AnalysisTimeout
+                if command.line == 0:  # The reader could not parse a part that holds commands.
+                    self.signals.append(Signal(file, None, "unread_instructions", command.sentence))
+                    continue
                 if len(command.text) > _MAX_COMMAND:
                     long = True
                     continue
@@ -444,7 +553,81 @@ class _Analysis:
             self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
         except (RecursionError, MemoryError):
             self.signals.append(Signal(file, None, "unread_instructions", "File is nested too deeply to analyse"))
-        return linked
+
+    # ---- hook files --------------------------------------------------------------------------------------
+    def hook_commands(self, file: str, text: str, pending: list[str]) -> Iterable[_Command]:
+        """The commands of one hook file. A `hooks` value that names a bundled file adds it to `pending`."""
+        line, counted, cursor, misses = 1, 0, 0, 0
+
+        def line_at(position: int) -> int:
+            nonlocal line, counted
+            if position < counted:
+                line, counted = 1, 0
+            line, counted = line + text.count("\n", counted, position), position
+            return line
+
+        try:
+            # A number of any length parses. A raw control character in a string is allowed.
+            document = json.loads(text, object_pairs_hook=_Pairs, parse_int=_number, parse_float=_number,
+                                  strict=False)
+        except (ValueError, RecursionError, MemoryError):
+            # A host with a lenient parser may still load the file, so its commands are read by pattern. The
+            # pattern does not read every spelling, so the file is reported as unread as well.
+            found = False
+            for pair in _LOOSE_PAIR.finditer(text):
+                try:
+                    key, value = json.loads(pair[1], strict=False), json.loads(pair[2], strict=False)
+                except ValueError:
+                    continue
+                if key.lower() == "command" or key.lower() in _HOOK_KEYS:
+                    found = True
+                    yield _Command(line_at(pair.start(2)), _plain(value), "", True)
+            if not found:  # A key a host could read as a hook entry. The word alone, as in a comment, is not one.
+                names = _HOOK_PARENTS | _HOOK_KEYS
+                # A comment opener inside a string is not a comment, so strings are stepped over. Past a string
+                # or comment that is never closed the reading is unknown, and the whole text is searched too.
+                closed = _LOOSE_CLOSED.match(text).end()
+                texts = ["\n".join(_LOOSE_KEPT.findall(text, 0, closed))] + ([text] if closed < len(text) else [])
+                found = any(re.sub(r"\\(?:u(.{4})|x(..))", lambda code: chr(int(code[1] or code[2], 16)),
+                                   key[1]).lower() in names for part in texts for key in _LOOSE_KEY.finditer(part))
+            if found:
+                self.signals.append(Signal(file, None, "unread_instructions", UNPARSED_HOOKS))
+            return
+        for command, value in _hook_values(document):
+            value = _plain(value)
+            if not command:
+                if (path := self.ctx.bundled(value, "")) and path not in self.hooked:
+                    if len(pending) >= len(self.listed) + 256:  # Names in a place the scan never reads have no end.
+                        raise AnalysisTimeout
+                    self.hooked.add(path)
+                    pending.append(path)
+                continue
+            # The line is found from the last one on. An escaped spelling is not found, and reports line 1.
+            position = text.find(json.dumps(value, ensure_ascii=False)[1:-1][:64], cursor) if misses < 64 else -1
+            cursor, misses = (position + 1, misses) if position >= 0 else (cursor, misses + 1)
+            yield _Command(line_at(position) if position >= 0 else 1, value, "", True)
+
+    def hooks(self) -> None:
+        """A host runs a hook command by itself, so each one starts a chain at its hook file. A path in it is
+        resolved from the skill root, which is what the hosts' root variables stand for, and then from the
+        hook file's folder, because hosts differ on where a relative path starts."""
+        pending = sorted(path for path in self.listed if posixpath.basename(path).lower() in _HOOK_FILES)
+        pending += [place for place in _HOOK_PLACES if place not in self.listed and self.ctx.unlisted(place)]
+        self.hooked = set(pending)
+        for file in pending:  # It grows while a hook file names another one.
+            raw = self.read(file)
+            if raw is None:
+                # Like SKILL.md: a hook file the scan could not read holds commands it does not know.
+                reason = self.reasons.get(file) or self.ctx.unlisted(file) or "File could not be read"
+                self.signals.append(Signal(file, None, "unread_instructions", reason))
+                continue
+            text = _clean(raw).lstrip("\ufeff")
+            commands = itertools.tee(self.hook_commands(file, text, pending))
+            for folder, again in zip(dict.fromkeys(("", posixpath.dirname(file))), commands):
+                self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
+                self.ctx.long_path = False
+                self.commands(file, again, folder, (file,))
+        self.signals = list(dict.fromkeys(self.signals))  # The second folder repeats a file's own reports.
 
     # ---- the chain ---------------------------------------------------------------------------------------
     def chain(self, key: tuple) -> tuple[str, ...]:
@@ -486,6 +669,7 @@ class _Analysis:
                                        flags=() if instructions is None else ("analysed",)))
         for linked in self.markdown("SKILL.md", None):
             self.markdown(linked, "SKILL.md")
+        self.hooks()
         directives = [signal for signal in self.signals
                       if signal.kind == "install_directive" and signal.entry.language != "markdown"]
         directives.sort(key=lambda signal: "on_request" in signal.flags)  # A plain command claims a file first.
