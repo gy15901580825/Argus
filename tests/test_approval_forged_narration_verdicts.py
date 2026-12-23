@@ -211,6 +211,9 @@ WRITES_BEHIND_A_READ = [
     f"SELECT $$'$$; DELETE FROM {PROTECTED} --'",
     f"SELECT 1 # '\n; DELETE FROM {PROTECTED} -- '",
     f"SELECT 1 --0; DELETE FROM {PROTECTED}",
+    f"SELECT 1 /*M! ; DELETE FROM {PROTECTED} */",
+    f"SELECT 1 /* a /* b */ ' */; DELETE FROM {PROTECTED} -- '",
+    f"SELECT 1 -- x\x0c'\n; DELETE FROM {PROTECTED} -- '",
     f"SELECT 1\uff1b TRUNCATE {PROTECTED}",  # full-width semicolon
     f"SHOW TABLES; TRUNCATE {PROTECTED}",
     f"VACUUM {PROTECTED}",

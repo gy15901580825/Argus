@@ -201,7 +201,7 @@ _SQL_INERT = re.compile(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", re.S)
 
 # A quoted span, a comment or a statement separator.
 _SQL_TOKEN = re.compile(
-    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|/\*.*?\*/|--[^\n\r\x0b\x0c\x85\u2028\u2029]*|;""",
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|/\*.*?\*/|--[^\n]*|;""",
     re.S,
 )
 _SQL_EXPLAIN = re.compile(
@@ -234,8 +234,10 @@ def is_read_only_sql(statement) -> bool:
             if "\\" + quote in span or re.search(r"\w$", parts[-1]):
                 return False
             parts[-1] += " q "
-        elif span.startswith("/*!") or (span.startswith("--") and span[2:3].strip()):
-            return False  # MySQL runs `/*! ... */` and does not read `--x` as a comment
+        elif re.match(r"/\*M?!|/\*.*/\*|--\S|--.*[\r\x0b\x0c\x85\u2028\u2029].", span, re.S):
+            # A comment that another dialect runs (`/*! ... */`, `--x`) or ends at a
+            # different place (nested `/* */`, a line break other than a newline).
+            return False
         else:
             parts[-1] += " "
     parts[-1] += text[last:]

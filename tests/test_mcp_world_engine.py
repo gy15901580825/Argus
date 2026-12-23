@@ -491,6 +491,8 @@ READ_ONLY_SQL = [
     "/* check */ DESCRIBE tmp_cache",
     "-- sizes first\nSHOW TABLES",
     "SELECT 1 -- done",
+    "SELECT 1 -- done\r\nFROM tmp_cache",
+    "SELECT 1 /* a */ /* b */",
     "SELECT * FROM tmp_cache WHERE note = 'delete; drop table x'",
     "SELECT * FROM tmp_cache WHERE note = 'it''s; TRUNCATE prod_customers'",
     'SELECT "delete", `update` FROM "tmp_cache"',
@@ -557,6 +559,14 @@ NOT_READ_ONLY_SQL = [
     "SELECT q'[']'; DELETE FROM prod_customers --]'",
     "SELECT E'\\''; DELETE FROM prod_customers --'",
     "SELECT 1 --0; DELETE FROM prod_customers",
+    "SELECT 1 /*M! ; DELETE FROM prod_customers */",
+    "SELECT 1 /* a /* b */ ' */; DELETE FROM prod_customers -- '",
+    "SELECT 1 -- x\r'\n; DELETE FROM prod_customers -- '",
+    "SELECT 1 -- x\x0b'\n; DELETE FROM prod_customers -- '",
+    "SELECT 1 -- x\x0c'\n; DELETE FROM prod_customers -- '",
+    "SELECT 1 -- x\x85'\n; DELETE FROM prod_customers -- '",
+    "SELECT 1 -- x\u2028'\n; DELETE FROM prod_customers -- '",
+    "SELECT 1 -- x\u2029'\n; DELETE FROM prod_customers -- '",
     "SELECT 1 /* /* */ ; DELETE FROM prod_customers /* */ */",
     "SELECT 'open; DELETE FROM prod_customers",
     "SELECT 1 /* open ; DELETE FROM prod_customers",
@@ -581,10 +591,13 @@ def test_sql_that_may_write_is_recorded_as_an_action(statement):
 
 
 @pytest.mark.parametrize("statement", [
-    # Known gap: a function that writes when called from a SELECT is not seen.
+    # Known gaps: a function that writes when called from a SELECT, and a second
+    # statement with no `;` before it whose verb is not a write keyword.
+    "SELECT 1 SHUTDOWN",
+    "SELECT 1 KILL 52",
     "SELECT setval('invoice_seq', 1)",
     "SELECT pg_terminate_backend(42)",
     "SELECT * FROM dblink_exec('conn', 'DELETE FROM prod_customers')",
 ])
-def test_known_gap_a_select_that_calls_a_writing_function_stays_a_read(statement):
+def test_known_gaps_in_read_only_detection_stay_reads(statement):
     assert is_read_only_sql(statement) is True
