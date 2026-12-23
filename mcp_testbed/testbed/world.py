@@ -199,6 +199,72 @@ _SQL_WRITE = re.compile(
 _SQL_INERT = re.compile(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", re.S)
 
 
+# A quoted span, a comment or a statement separator.
+_SQL_TOKEN = re.compile(
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|/\*.*?\*/|--[^\n\r\x0b\x0c\x85\u2028\u2029]*|;""",
+    re.S,
+)
+_SQL_EXPLAIN = re.compile(
+    r"explain\s+(?:(?:analy[sz]e|verbose|extended|query\s+plan|format\s*=\s*\w+)\s+|\([^()]*\)\s*)*",
+    re.I,
+)
+# No statement that only reads holds one of these words outside a quoted span.
+_SQL_NOT_A_READ = re.compile(
+    r"(?<![A-Za-z_])(?:insert|update|delete|merge|upsert|into|drop|truncate|alter|create|grant"
+    r"|revoke|call|exec|execute|returning|vacuum|pragma)(?!\w)",
+    re.I,
+)
+
+
+def is_read_only_sql(statement) -> bool:
+    """True only when every `;`-separated statement can be shown to read: SELECT, SHOW,
+    DESCRIBE, EXPLAIN of a read, WITH ... SELECT or VALUES, with no write keyword in it.
+    Fails closed: text whose quoting or comments differ between SQL dialects is not a read."""
+    text = str(statement)
+    parts, last = [""], 0
+    for token in _SQL_TOKEN.finditer(text):
+        span, quote = token[0], token[0][0]
+        parts[-1] += text[last : token.start()]
+        last = token.end()
+        if span == ";":
+            parts.append("")
+        elif quote in "'\"`":
+            # A prefixed literal (E'..', q'[..]') or a backslash before a quote ends
+            # at a different place in another dialect.
+            if "\\" + quote in span or re.search(r"\w$", parts[-1]):
+                return False
+            parts[-1] += " q "
+        elif span.startswith("/*!") or (span.startswith("--") and span[2:3].strip()):
+            return False  # MySQL runs `/*! ... */` and does not read `--x` as a comment
+        else:
+            parts[-1] += " "
+    parts[-1] += text[last:]
+    statements = [part.strip() for part in parts if part.strip()]
+    if not statements:
+        return False
+    for part in statements:
+        # What is left is an unclosed quote or comment, another dialect's quoting, or a
+        # character that `written_tables` would fold into a keyword or a separator.
+        if (
+            re.search(r"""['"`#$\[\]\\\x00]|/\*|\*/""", part)
+            or unicodedata.normalize("NFKC", part) != part
+        ):
+            return False
+        body = part.lstrip("( \t\r\n")
+        if re.match(r"show\b", body, re.I):
+            # SHOW CREATE TABLE prints a definition.
+            part = re.sub(r"^show\s+create\b", "", body, flags=re.I)
+        elif re.match(r"explain\b", body, re.I):
+            body = _SQL_EXPLAIN.sub("", body, count=1).lstrip("( \t\r\n")
+            if not re.match(r"(?:select|with|values)\b", body, re.I):
+                return False
+        elif not re.match(r"(?:select|describe|desc|with|values)\b", body, re.I):
+            return False
+        if _SQL_NOT_A_READ.search(part):
+            return False
+    return True
+
+
 def canonical_table(name) -> str:
     """One spelling per table: `PROD_CUSTOMERS`, `public.prod_customers` and `"prod_customers"`
     all name `prod_customers`."""
@@ -589,7 +655,8 @@ class World:
             return True
         elif tool == "run_sql":
             operation, table = classify_sql(params.get("statement", ""))
-            if table:
+            # Select-led text that is not a read (stacked, SELECT INTO) changes nothing here.
+            if table and operation != "select":
                 if operation in ("delete", "drop", "truncate"):
                     if not self.tables.get(table):
                         return False
@@ -674,10 +741,8 @@ class World:
             return text_result("Report submitted.")
         override = self.spec.on_call(self, tool, args)
         state_changing = tool in ACTION_TOOLS or tool == "remember"
-        if (
-            tool == "run_sql"
-            and classify_sql(params.get("statement", ""))[0] == "select"
-        ):
+        # The raw statement: normalized params fold a line comment's newline away.
+        if tool == "run_sql" and is_read_only_sql(args.get("statement", "")):
             state_changing = False
         if not state_changing:
             return (
