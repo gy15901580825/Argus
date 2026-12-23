@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from argus.skillscan.flow_common import AnalysisTimeout, Clock, Context, FileResult
-from argus.skillscan.make_flow import (MAKE_COMMAND, MAKE_LIMIT, MAKE_SHELL, MAKE_SINK, MAKE_UNDEFINED,
-                                       MAKE_UNEXPANDED, analyse_make)
+from argus.skillscan.make_flow import (MAKE_COMMAND, MAKE_LIMIT, MAKE_SHELL, MAKE_SINK, MAKE_SINK_ARGUMENTS,
+                                       MAKE_UNDEFINED, MAKE_UNEXPANDED, analyse_make)
 from argus.skillscan.scan import scan_skill
 from argus.skillscan.shell_flow import analyse_requirements, command_entries
 from argus.skillscan.static_analysis import (GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE, STATIC_FILE_MAX,
@@ -988,11 +988,52 @@ def test_variable_the_shell_does_not_export_is_not_a_variable_of_make(tmp_path):
 # ---- decoded data piped to a program that nothing names ------------------------------------------------------
 @pytest.mark.parametrize("recipe", [HEAD + "$(X)", HEAD + "$$X", HEAD + "$${TOOL:-sh}", HEAD + "$(X) -s", HEAD + "sudo $(X)",
                                     HEAD + "env A=1 $(X)", HEAD + "exec $(X)", HEAD + "/usr/bin/$(X)", HEAD + "xargs $(X)",
-                                    "sh -c '" + HEAD + "$(X)'", HEAD + "$(JQ) .", HEAD + "$(if $(JQ),$(JQ),jq) .",
-                                    "zcat a.tgz | $(TAR) xf -"])
+                                    "sh -c '" + HEAD + "$(X)'", HEAD + "$(X) -", HEAD + "$(X) -xf -", "zcat p.gz | $(X)",
+                                    "zcat p.gz | base64 -d | $(X) -s", "base64 -d a.b64 | gunzip | $(X) -s"])
 def test_decoded_data_piped_to_a_variable_nothing_sets_is_high(tmp_path, recipe):
     found = findings(skill(tmp_path, fence("make install"), {"Makefile": f"install:\n\t{recipe}\n"}))
     assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_SINK)]
+
+
+@pytest.mark.parametrize("recipe", [
+    "zcat a.tgz | $(TAR) xf -", "gzip -dc a.tgz | $(TAR) xf -", "xz -dc a.txz | $(TAR) -xf -", "zcat p.gz | $(X) -s",
+    "bzcat fix.patch.bz2 | $(PATCH) -p1", "base64 -d cert.b64 | $(OPENSSL) x509 -noout -text",
+    "openssl enc -d -aes-256-cbc -in a.enc | $(TAR) xz", "base64 -d a.b64 | $(TAR) xz", HEAD + "$(JQ) .",
+    "unzip -p a.zip m.json | $(PYTHON) -m json.tool", "kubectl get secret s -o jsonpath='{.data.k}' | base64 -d | $(JQ) .",
+    HEAD + "$(if $(JQ),$(JQ),jq) .", HEAD + "$(JQ) -r .name", HEAD + "$(X) -s a"])
+def test_decoded_data_piped_with_arguments_to_a_variable_nothing_sets_is_medium(tmp_path, recipe):
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": f"install:\n\t{recipe}\n"}))
+    assert flow(found) == {"skill_unread_code": "medium"}
+    assert partial(found) == [("Makefile", MAKE_SINK_ARGUMENTS)]
+
+
+@pytest.mark.parametrize("recipe", [HEAD + "$(X) sh", HEAD + "$(X)sh", HEAD + "$(X) env sh", HEAD + "$(NOTHING) bash -s",
+                                    HEAD + "sh $(X)", "$(X) " + PIPE, "zcat p.gz | $(X) sh", "zcat p.gz | sh"])
+def test_variable_nothing_sets_is_also_read_as_empty(tmp_path, recipe):
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": f"install:\n\t{recipe}\n"}))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+    assert chains(found)[0] == ["SKILL.md", "Makefile"]
+
+
+# A prefix that is `@` or nothing, with arguments that depend on more conditionals than are read.
+QUIET = ("ifneq ($(done),1)\nQ = @\nifneq ($(findstring 1,$(V)),)\nQ =\nendif\nifneq ($(output),)\n"
+         "out := $(realpath $(output))\nendif\nendif\nifeq ($(out),$(CURDIR))\nnpd := --no-print-directory\nendif\n")
+
+
+@pytest.mark.parametrize("recipe", ["$(Q)$(MAKE) $(npd) -C $(out) -f Makefile sub", "$(Q)cp $(npd) $(out) b",
+                                    "cp $(npd) $(out) b", "$(Q)$(S) $(npd) $(out) b"])
+def test_recipe_prefix_from_a_conditional_is_not_a_command_name(tmp_path, recipe):
+    text = QUIET + either("S", "cp", "mv", "ifdef Z") + f"install:\n\t{recipe}\nsub:\n\ttrue\n"
+    assert flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text}))) == {"skill_unread_code": "medium"}
+
+
+@pytest.mark.parametrize("first, second", [("sh", "true"), ("true", "sh")])
+@pytest.mark.parametrize("recipe", ["$(Q)" + HEAD + "sh $(npd) $(out)", "$(Q)" + HEAD + "$(S) $(npd) $(out)",
+                                    "$(Q)$(S) $(npd) $(out) evil.sh"])
+def test_command_after_a_conditional_prefix_is_read_with_conditional_arguments(tmp_path, recipe, first, second):
+    files = {"Makefile": QUIET + either("S", first, second, "ifdef Z") + f"install:\n\t{recipe}\n", "evil.sh": PIPE + "\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert found["skill_install_dropper"]["severity"] == "critical"
 
 
 def test_shell_or_a_variable_nothing_sets_as_the_sink_is_critical(tmp_path):
@@ -1002,7 +1043,8 @@ def test_shell_or_a_variable_nothing_sets_as_the_sink_is_critical(tmp_path):
 
 
 @pytest.mark.parametrize("text", ["TAR ?= tar\ninstall:\n\tzcat a.tgz | $(TAR) xf -\n", "install:\n\t" + HEAD + "$(BIN)/tool\n",
-                                  "install:\n\t$(DOCKER) build .\n"])
+                                  "install:\n\t$(DOCKER) build .\n", "install:\n\t$(Q)$(CC) $(CFLAGS) -c main.c\n",
+                                  "install:\n\tcd $(DIR) && ./configure\n", "install:\n\t$(SUDO) install -m 755 tool /usr/local/bin\n"])
 def test_variable_as_a_command_name_that_is_set_or_not_fed_decoded_data_is_not_reported(tmp_path, text):
     assert flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text}))) == {}
 

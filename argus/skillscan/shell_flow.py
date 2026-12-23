@@ -39,6 +39,8 @@ _NPM_BUILTIN = {"add", "remove", "upgrade", "up", "init", "info", "why", "list",
 _ALWAYS_DECODE = {"gunzip", "zcat", "gzcat", "bzcat", "xzcat", "unxz", "bunzip2", "unzstd", "zstdcat", "uncompress",
                   "uudecode", "lzcat", "unlzma"}
 _FLAG_DECODE = {"base64", "gbase64", "base32", "basenc", "gzip", "bzip2", "xz", "zstd", "lzma", "pigz"}
+# They unpack data. What they feed a program the scan cannot name is more often an archive than a script.
+_UNPACKERS = (_ALWAYS_DECODE - {"uudecode"}) | {"gzip", "bzip2", "xz", "zstd", "lzma", "pigz", "unzip"}
 _PRINTERS = {"echo", "printf", "print", "cat"}
 _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
@@ -706,7 +708,7 @@ class _Flow:
         self.vars: set[str] = set()   # Variables that hold decoded data.
         self.values: dict[str, str] = {}    # What an assignment on a line of its own gave a variable.
         self.exported: dict[str, str] = {}  # The variables the shell exported, for a build command it runs.
-        self.unnamed: bool | None = None    # In a recipe: decoded data went to a program a variable names.
+        self.unnamed: int | None = None     # In a recipe: 2 or 1 when decoded data went to a program a variable names.
         self.files: set[str] = set()  # Words naming files that decoded data was written to.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -743,7 +745,7 @@ class _Flow:
         self.deps.extend(result.deps)
 
     def pipeline(self, pipeline: list[Command]) -> bool:
-        source = False
+        source = packed = False  # Decoded data comes down the pipe, and only from programs that unpack.
         previous: Invocation | None = None
         for command in pipeline:
             words = command.words
@@ -809,7 +811,12 @@ class _Flow:
                     if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
                         self.deps.append(EntryPoint(path, language))
             elif fed and self.unnamed is not None and _VARIABLE_NAME.search(words[found.skip].rsplit("/", 1)[-1]):
-                self.unnamed = True  # P | $TOOL, where nothing the scan read sets TOOL.
+                # P | $TOOL, where nothing the scan read sets TOOL. With nothing after it but options, text
+                # that was decoded is what the program runs or reads. A word after it is more often a
+                # subcommand, and unpacked data with any argument is more often an archive.
+                given = words[found.skip + 1:]
+                alone = not given or (not (source and packed) and all(word.startswith("-") for word in given))
+                self.unnamed = max(self.unnamed, 2 if alone else 1)
             if found.code is not None:
                 if found.encoded or opaque[found.code]:
                     self.hit(command)
@@ -834,6 +841,7 @@ class _Flow:
             decodes = is_decoder(found)
             if decodes or (program in _PRINTERS and (any(opaque[i] for i in args)
                                                      or any(words[i] in self.files for i in args))):
+                packed = decodes and program in _UNPACKERS and (packed or not source)
                 source = True
             if decodes:
                 for i in args:
@@ -899,15 +907,16 @@ def command_names(text: str, ctx: Context) -> Iterator[str]:
 
 
 def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str, unevaluated: str,
-                  unnamed: str) -> FileResult:
+                  unnamed: str, unsure: str) -> FileResult:
     """Recipe lines of a Makefile, each with its line number. make gives each line to a shell of its own, so
     a `cd` and a shell variable end with the line. A file that one line writes decoded data to is still
     that file in a later line. A line may hold words marked UNEVALUATED: when one of them is the name of a
     command, what the line runs is not known, and the result is unread for the reason `unevaluated`. It is
     unread for the reason `unnamed` when a line pipes decoded data to a program that a variable names and
-    nothing sets: the reader has put in every value the Makefile and the command give."""
+    nothing sets: the reader has put in every value the Makefile and the command give. When that program
+    is given arguments that make a script unlikely, part of the file is not analysed, for the reason `unsure`."""
     flow, result = _Flow(path, "", ctx, folder), FileResult()
-    flow.unnamed = False
+    flow.unnamed = 0
     for number, text in rows:
         if UNEVALUATED in text:
             if not result.unread and any(UNEVALUATED in name for name in command_names(text, ctx)):
@@ -921,7 +930,8 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
     result.deps = flow.deps
-    result.unread = result.unread or (unnamed if flow.unnamed else "")
+    result.unread = result.unread or (unnamed if flow.unnamed == 2 else "")
+    result.partial = [unsure] if flow.unnamed == 1 else []
     return result
 
 

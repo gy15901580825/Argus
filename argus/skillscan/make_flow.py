@@ -19,6 +19,7 @@ MAKE_UNEXPANDED = "Makefile uses a part of make the scan does not evaluate, so a
 MAKE_COMMAND = "A Makefile recipe takes the name of a command from a part of make the scan does not evaluate"
 MAKE_SHELL = "Makefile sets SHELL to a program that is not a shell, so its recipes were not analysed"
 MAKE_SINK = "A Makefile recipe pipes decoded data to a program named by a variable that nothing sets"
+MAKE_SINK_ARGUMENTS = "A Makefile recipe pipes decoded data, with arguments, to a program named by a variable that nothing sets"
 _MAX_EXPANDED = 8 * 1024 * 1024  # Characters of expanded text for one Makefile and one goal.
 _MAX_WORK = 4_000_000        # Steps of the reader for one Makefile and one goal.
 _MAX_DEPTH = 32              # Variable references and brackets inside one another.
@@ -48,7 +49,8 @@ _WORD = re.compile(r"[^\s;|&()`<>]++")
 # With `,branch` after the number there are two texts: the first when that branch of a conditional is taken.
 _EITHER = "\ufdd3", "\ufdd4", "\ufdd5", "\ufdd7"  # Open, between, close, after the number.
 _UNSET = "\ufdd8"            # In a value: what the variable holds when no assignment was reached.
-_KEPT = "\ufdd9"             # Before a variable of the environment that stands in a value: not read again by make.
+_KEPT = "\ufdd9"             # Before a variable that nothing sets: not read again by make. See `_both`.
+_NOTHING = re.compile("\ufdd9\\$\\{\\w+\\}")
 _DECIDER = 0x100000          # From here on, one character for each decider: see `_render`.
 _DECIDER_MARKS = 0xFFFD
 _EITHERS = re.compile("([\ufdd3-\ufdd5\ufdd7])")
@@ -300,6 +302,14 @@ def _settled(nodes: list, taken: dict[int, int]) -> tuple[str, bool]:
     return "".join(out), inline
 
 
+def _both(text: str) -> list[str]:
+    """A line of shell with a variable that nothing sets, as make runs it: with nothing in its place, and
+    with the variable left for the shell, which has it when the environment outside the skill sets it."""
+    kept = text.replace(_KEPT, "")
+    empty = _NOTHING.sub("", text).replace(_KEPT, "")
+    return [empty, kept] if empty != kept and empty.strip() else [kept]
+
+
 def _names(text: str) -> str:
     """Expanded text that is read as names, not as a command: every text of each choice."""
     return _EITHERS.sub(" ", _DECIDERS.sub(" ", text.replace(UNEVALUATED, "").replace(_KEPT, "")))
@@ -473,12 +483,18 @@ class _Makefile:
         most = max(1, min(most, _MAX_FEW, _READING_ROOM // len(text)))
         ways = {number: self.alternatives.get(number, 2) for number in every}
         first: dict[int, None] = {}
-        if math.prod(ways.values()) > most:
-            self.tick(len(text) >> 6)
-            named = _render(nodes, inside, 2)
-            # In a recipe line. In text for `eval` the name of a variable or of what `call` calls comes first.
-            for name in command_names(named, self.ctx) if recipe else _REFERENCE.findall(named):
-                first.update((ord(mark) - _DECIDER, None) for mark in _DECIDED.findall(name))
+        while math.prod(ways.values()) > most:
+            # A choice inside another text of a choice in a name only shows once that text is taken.
+            more: dict[int, None] = {}
+            for taken in itertools.product(*(range(ways[number]) for number in first)):
+                self.tick(len(text) >> 6)
+                named = _render(nodes, {**inside, **dict(zip(first, taken))}, 2)
+                # In a recipe line. In text for `eval` the name of a variable or of what `call` calls comes first.
+                for name in command_names(named, self.ctx) if recipe else _REFERENCE.findall(named):
+                    more.update((ord(mark) - _DECIDER, None) for mark in _DECIDED.findall(name))
+            first.update(more)
+            if not more or math.prod(ways[number] for number in first) > names:
+                break
         chosen, count = [], 1
         for number in (*first, *(number for number in every if number not in first)):
             if count * ways.get(number, 2) <= (names if number in first else most):
@@ -715,13 +731,7 @@ class _Makefile:
                 text = self.expand(text, automatic, depth)
             finally:
                 self.active.pop()
-        return text.replace(_UNSET, self.left(name)) if name in self.maybe else text
-
-    def left(self, name: str) -> str:
-        """What a variable holds where a conditional left it unset. An `eval` may read the text again, and a
-        variable of the environment must not then be read as the variable the Makefile sets."""
-        text = self.unset(name)
-        return _KEPT + text if text.startswith("$") else text
+        return text.replace(_UNSET, self.unset(name)) if name in self.maybe else text
 
     def unset(self, name: str) -> str:
         """What a variable holds that no assignment sets."""
@@ -732,8 +742,9 @@ class _Makefile:
             return self.goals
         if name == "MAKEFILE_LIST":
             return " ".join(self.files)
-        # make takes it from the environment, and so does the shell.
-        return "${" + name + "}" if _SHELL_NAME.fullmatch(name) else ""
+        # make takes it from the environment, and so does the shell. The mark keeps an `eval` that reads the
+        # text again from taking it for a variable the Makefile sets.
+        return _KEPT + "${" + name + "}" if _SHELL_NAME.fullmatch(name) else ""
 
     def flagged(self, text: str) -> tuple[str, bool]:
         self.flag = False
@@ -809,7 +820,7 @@ class _Makefile:
         else:
             was = old[1]
         # X := $(X) more, in one conditional after another, must not double the text each time.
-        seen = was.replace(_UNSET, self.left(name))
+        seen = was.replace(_UNSET, self.unset(name))
         if seen and text.startswith(seen):
             self.variables[name] = (simple, was + self.branch(text[len(seen):], ""))
         elif seen and text.endswith(seen):
@@ -1095,8 +1106,9 @@ class _Makefile:
                     vague = vague or merged
                     for variant in variants:
                         # A variable set with `define` holds several lines.
-                        lines = [line[_RECIPE_PREFIX.match(line).end():] for line in variant.replace(_KEPT, "").split("\n")]
-                        rows += [(number, "\n".join(lines))] if self.oneshell else [(number, line) for line in lines]
+                        for both in _both(variant):
+                            lines = [line[_RECIPE_PREFIX.match(line).end():] for line in both.split("\n")]
+                            rows += [(number, "\n".join(lines))] if self.oneshell else [(number, line) for line in lines]
         return missing, vague
 
 
@@ -1146,12 +1158,12 @@ def analyse_make(path: str, text: str, arg: str | None, ctx: Context) -> FileRes
         for number, command in makefile.started:
             variants, merged = makefile.readings(command)
             vague = vague or merged
-            started += [(number, variant.replace(_KEPT, "")) for variant in variants]
+            started += [(number, both) for variant in variants for both in _both(variant)]
         missing, more = makefile.rows(goals, rows)
         vague = vague or more
     except (_Limit, RecursionError):  # The lines found so far are still analysed.
         limit = True
-    found = analyse_lines(path, started + rows, ctx, posixpath.dirname(path), MAKE_COMMAND, MAKE_SINK)
+    found = analyse_lines(path, started + rows, ctx, posixpath.dirname(path), MAKE_COMMAND, MAKE_SINK, MAKE_SINK_ARGUMENTS)
     result.hits, result.deps = found.hits, found.deps
     result.deps += [EntryPoint(file, "manifest") for file in makefile.unread]
     if limit:
@@ -1163,5 +1175,5 @@ def analyse_make(path: str, text: str, arg: str | None, ctx: Context) -> FileRes
     if not lenient:
         unexpanded = vague or makefile.vague
         result.partial = [reason for reason, wanted in ((MAKE_UNDEFINED, missing), (MAKE_UNEXPANDED, unexpanded))
-                          if wanted]
+                          if wanted] + found.partial
     return result
