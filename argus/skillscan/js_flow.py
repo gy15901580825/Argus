@@ -572,7 +572,9 @@ class _Eval:
         base = frame.callee
         key = frame.elems[0] if len(frame.elems) == 1 else None
         if key is not None and key.c is not None:
-            if base.arr is not None and key.c.isdigit() and int(key.c) < len(base.arr):
+            # isdigit alone also accepts digits int() rejects, such as "²", and int() rejects a very long number.
+            if base.arr is not None and key.c.isascii() and key.c.isdigit() and len(key.c) < 10 \
+                    and int(key.c) < len(base.arr):
                 return base.arr[int(key.c)]
             return self.member(base, key.c)
         value = V((base.t | frame.all) & (REAL | PARAMS))

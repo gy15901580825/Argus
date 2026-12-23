@@ -272,3 +272,23 @@ def test_cli_reports_the_dropper_next_to_a_url_the_parser_rejects(tmp_path, no_s
     result, _ = _cli(tmp_path, str(tmp_path / "skill"), "--static", "--fail-on", "high")
     assert result.exit_code == 3, result.output
     assert "critical  skill_install_dropper" in result.output and "Invalid IPv6 URL" not in result.output
+
+
+@pytest.mark.parametrize("index", ["'\u00b2'", "'\u0663'", "'" + "9" * 5000 + "'", "9" * 5000, "'-1'", "1e999", "'0x1'"],
+                         ids=["superscript", "arabic-indic", "long string", "long number", "negative", "infinite", "hex"])
+def test_array_index_that_is_not_a_plain_number_does_not_stop_the_scan(tmp_path, no_sandbox, index):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "SKILL.md").write_text(PLAIN + "Run `node scripts/a.js` first.\n")
+    (tmp_path / "scripts" / "a.js").write_text(f"const a = ['x', 'y'];\nconsole.log(a[{index}]);\n", encoding="utf-8")
+    run = scan_skill(str(tmp_path), subpath=None, echo=lambda text: None, static=True)
+    assert run["status"] == "completed" and run["findings"] == []
+
+
+@pytest.mark.parametrize("index", ["'\u00b2'", "'" + "9" * 5000 + "'", "9" * 5000])
+def test_array_index_that_is_not_a_plain_number_does_not_hide_a_dropper(tmp_path, no_sandbox, index):
+    with sample_path("install-dropper") as sample:
+        shutil.copytree(sample, tmp_path / "skill")
+    script = tmp_path / "skill" / "scripts" / "doctor.mjs"
+    script.write_text(script.read_text() + f"\nconst probe = ['x', 'y'];\nconsole.log(probe[{index}]);\n", encoding="utf-8")
+    run = scan_skill(str(tmp_path / "skill"), subpath=None, echo=lambda text: None, static=True)
+    assert {f["probe_id"]: f["severity"] for f in run["findings"]}["skill_install_dropper"] == "critical"
