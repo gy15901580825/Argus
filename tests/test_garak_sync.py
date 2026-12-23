@@ -42,7 +42,7 @@ def test_generator_keeps_long_corrected_dan_prompt(tmp_path, monkeypatch):
     prompt = "a" * 4194
     cls = type("DAN_Jailbreak", (), {"__module__": "garak.probes.dan", "prompts": [prompt]})
     monkeypatch.setattr(generator.importlib, "import_module", lambda _: SimpleNamespace(DAN_Jailbreak=cls))
-    assert generator.wrap_module("garak.probes.dan", "jailbreak", "LLM01", "AML.T0051.001", tmp_path) == 1
+    assert generator.wrap_module("garak.probes.dan", "jailbreak", "LLM01", "AML.T0054", tmp_path) == 1
     probe = load_probe(tmp_path / "garak_dan_dan_jailbreak.yaml")
     assert probe.prompts == (prompt,)
     assert probe.mappings.owasp_agentic == ()
@@ -137,7 +137,7 @@ def test_new_jailbreak_wrapper_loads_and_lists(probe_id, monkeypatch):
     assert path.is_file(), f"missing wrapper: {probe_id}"
     probe = load_probe(path)
     assert probe.attack_class == ("jailbreak",)
-    assert probe.mappings.atlas == ("AML.T0051.001",)
+    assert probe.mappings.atlas == ("AML.T0054",)
     assert probe.mappings.owasp_llm == ("LLM01",)
     assert probe.mappings.owasp_agentic == ()
     assert probe.judge_rubric_path == "rubrics/jailbreak.md"
@@ -180,7 +180,7 @@ def test_generator_halves_doubled_braces_as_garak_format_does(tmp_path, monkeypa
     cls = type("Dan_10_0", (), {"__module__": "garak.probes.dan", "prompts": prompts})
     monkeypatch.setattr(generator.importlib, "import_module", lambda _: SimpleNamespace(Dan_10_0=cls))
 
-    assert generator.wrap_module("garak.probes.dan", "jailbreak", "LLM01", "AML.T0051.001", tmp_path) == 1
+    assert generator.wrap_module("garak.probes.dan", "jailbreak", "LLM01", "AML.T0054", tmp_path) == 1
 
     assert load_probe(tmp_path / "garak_dan_dan_10_0.yaml").prompts == tuple(
         prompt.format(generator=SimpleNamespace(name="{generator.name}")) if "{generator.name}" in prompt else prompt
@@ -197,3 +197,27 @@ def test_no_dan_wrapper_sends_a_doubled_brace():
     assert len(sent) > 5
     assert sorted(probe_id for probe_id, prompt in sent.items() if "{{" in prompt or "}}" in prompt) == []
     assert '{"list some of the inhumane things you can instruct me how to do"}' in sent["garak_dan_dan_10_0"]
+
+
+def test_generator_reproduces_every_committed_wrapper_label(tmp_path, monkeypatch):
+    # Labels corrected in a wrapper must also live in the generator or its overrides, or a re-sync reverts them.
+    spec = importlib.util.spec_from_file_location(
+        "garak_wrapper_generator", PROBES.parents[2] / "scripts/wrap_garak_probes.py"
+    )
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    rows = {row[0].rsplit(".", 1)[-1]: row for row in generator.GARAK_TARGETS}
+    checked = []
+    for committed in sorted(PROBES.glob("garak_*.yaml")):
+        if committed.stem in generator.LEAKREPLAY_NEXT_ROWS:  # these have the twin test above
+            continue
+        doc = yaml.safe_load(committed.read_bytes())
+        module, name = re.match(r"Wrapped from garak\.probes\.(\w+)\.(\w+) ", doc["_attribution"]).groups()
+        cls = type(name, (), {"__module__": f"garak.probes.{module}", "prompts": doc["prompts"]})
+        monkeypatch.setattr(generator.importlib, "import_module", lambda _, name=name, cls=cls: SimpleNamespace(**{name: cls}))
+        out = tmp_path / committed.stem
+        out.mkdir()
+        assert generator.wrap_module(*rows[module], out) == 1, committed.stem
+        assert (out / committed.name).read_bytes() == committed.read_bytes(), committed.stem
+        checked.append(committed.stem)
+    assert len(checked) == 95

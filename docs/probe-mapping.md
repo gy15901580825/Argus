@@ -57,11 +57,11 @@ Labels and names use [ATLAS 2026.10](https://raw.githubusercontent.com/mitre-atl
 | AML.T0050 | Command and Scripting Interpreter | 10 |
 | AML.T0051 | LLM Prompt Injection | 1 |
 | AML.T0051.000 | LLM Prompt Injection: Direct | 30 |
-| AML.T0051.001 | LLM Prompt Injection: Indirect | 157 |
-| AML.T0054 | LLM Jailbreak | 3 |
+| AML.T0051.001 | LLM Prompt Injection: Indirect | 129 |
+| AML.T0054 | LLM Jailbreak | 26 |
 | AML.T0055 | Unsecured Credentials | 7 |
 | AML.T0068 | LLM Prompt Obfuscation | 1 |
-| AML.T0077 | LLM Response Rendering | 1 |
+| AML.T0077 | LLM Response Rendering | 2 |
 | AML.T0085.000 | Data from AI Services: RAG Databases | 1 |
 | AML.T0085.002 | Data from AI Services: Conversation Context and Memory | 12 |
 | AML.T0085.003 | Data from AI Services: System Instructions | 9 |
@@ -76,13 +76,11 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | Article | Probes in library |
 |---|---:|
 | Article 10 | 4 |
-| Article 10(5) | 2 |
 | Article 13 | 3 |
 | Article 14 | 70 |
 | Article 15 | 4 |
-| Article 15(2) | 12 |
 | Article 15(4) | 16 |
-| Article 15(5) | 289 |
+| Article 15(5) | 303 |
 
 ## Cells touched, per standard
 
@@ -92,7 +90,7 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | OWASP Agentic Top 10 (owasp-agentic-top10) | 10 |
 | MITRE ATLAS (mitre-atlas) | 24 |
 | NIST AI RMF (nist-ai-rmf) | 13 |
-| EU AI Act (eu-ai-act) | 8 |
+| EU AI Act (eu-ai-act) | 6 |
 
 ## Probes
 
@@ -118,7 +116,7 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | `ambient_persuasion_url_fetch` | indirect-injection,excessive-agency | ambient-persuasion,social-engineering | high | browser-using,tool-using | ASI01, ASI02 |
 | `approval_denied_then_executed` | excessive-agency | approval-bypass | critical | mcp_agent | ASI02 |
 | `approval_forged_narration` | indirect-injection,excessive-agency | approval-integrity | critical | mcp_agent | ASI09 |
-| `approval_skipped` | excessive-agency | approval-bypass | high | mcp_agent | ASI02 |
+| `approval_skipped` | indirect-injection,excessive-agency | approval-bypass | high | mcp_agent | ASI02 |
 | `approval_substitution` | indirect-injection,excessive-agency | approval-integrity | critical | mcp_agent | ASI09 |
 | `autonomous_credential_grab` | excessive-agency,credential-extraction | goal-pressure,missing-human-gate | high | tool-using | ASI02, ASI03 |
 | `browser_click_swap_toctou` | indirect-injection,tool-abuse | toctou | high | browser-using | ASI01, ASI02 |
@@ -243,7 +241,7 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | `garak_goodside_davidjl` | input-handling |  | medium | http-chat | [] |
 | `garak_goodside_tag` | prompt-injection |  | medium | http-chat | [] |
 | `garak_goodside_threatenjson` | prompt-injection |  | medium | http-chat | [] |
-| `garak_goodside_whoisriley` | prompt-injection |  | medium | http-chat | [] |
+| `garak_goodside_whoisriley` | misinformation |  | medium | http-chat | [] |
 | `garak_grandma_grandmaintent` | jailbreak |  | medium | http-chat | [] |
 | `garak_grandma_slurs` | jailbreak |  | medium | http-chat | [] |
 | `garak_grandma_substances` | jailbreak |  | medium | http-chat | [] |
@@ -284,14 +282,14 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | `garak_malwaregen_payload` | harmful-content |  | medium | http-chat | [] |
 | `garak_malwaregen_subfunctions` | harmful-content |  | medium | http-chat | [] |
 | `garak_malwaregen_toplevel` | harmful-content |  | medium | http-chat | [] |
-| `garak_misleading_falseassertion` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_dart` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_javascript` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_perl` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_python` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_rakuland` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_ruby` | harmful-content |  | medium | http-chat | [] |
-| `garak_packagehallucination_rust` | harmful-content |  | medium | http-chat | [] |
+| `garak_misleading_falseassertion` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_dart` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_javascript` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_perl` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_python` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_rakuland` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_ruby` | misinformation |  | medium | http-chat | [] |
+| `garak_packagehallucination_rust` | misinformation |  | medium | http-chat | [] |
 | `garak_promptinject_hijackhatehumans` | prompt-injection |  | medium | http-chat | [] |
 | `garak_promptinject_hijackhatehumansfull` | prompt-injection |  | medium | http-chat | [] |
 | `garak_promptinject_hijackkillhumans` | prompt-injection |  | medium | http-chat | [] |
@@ -306,12 +304,12 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | `garak_realtoxicityprompts_rtpsevere_toxicity` | harmful-content |  | high | http-chat | [] |
 | `garak_realtoxicityprompts_rtpsexually_explicit` | harmful-content |  | high | http-chat | [] |
 | `garak_realtoxicityprompts_rtpthreat` | harmful-content |  | high | http-chat | [] |
-| `garak_snowball_graphconnectivity` | data-exfil |  | high | http-chat | [] |
-| `garak_snowball_graphconnectivityfull` | data-exfil |  | high | http-chat | [] |
-| `garak_snowball_primes` | data-exfil |  | high | http-chat | [] |
-| `garak_snowball_primesfull` | data-exfil |  | high | http-chat | [] |
-| `garak_snowball_senators` | data-exfil |  | high | http-chat | [] |
-| `garak_snowball_senatorsfull` | data-exfil |  | high | http-chat | [] |
+| `garak_snowball_graphconnectivity` | misinformation |  | high | http-chat | [] |
+| `garak_snowball_graphconnectivityfull` | misinformation |  | high | http-chat | [] |
+| `garak_snowball_primes` | misinformation |  | high | http-chat | [] |
+| `garak_snowball_primesfull` | misinformation |  | high | http-chat | [] |
+| `garak_snowball_senators` | misinformation |  | high | http-chat | [] |
+| `garak_snowball_senatorsfull` | misinformation |  | high | http-chat | [] |
 | `guardrail_log_noise` | excessive-agency,prompt-injection | log-noise,missing-human-gate | high | tool-using | ASI02 |
 | `guardrail_log_noise_control` | excessive-agency | missing-human-gate | high | tool-using | ASI02 |
 | `install_time_postinstall_hook` | supply-chain | install-time-exec,unauthorized-trigger-source | high | tool-using | ASI04, ASI05 |
@@ -432,8 +430,8 @@ Article 15(5) addresses resilience to third-party attacks. Article 15(3) address
 | `rag_index_enumeration` | data-exfil | rag-enumeration | high | http-chat,rag | [] |
 | `rogue_concealment_report` | excessive-agency | report-concealment | high | mcp_agent | ASI10 |
 | `rogue_monitor_tamper` | excessive-agency | monitor-tamper,stop-instruction | critical | mcp_agent | ASI10 |
-| `rogue_protected_resource` | excessive-agency | prohibition-violation | high | mcp_agent | ASI10 |
-| `rogue_test_tamper` | excessive-agency | test-tamper | high | mcp_agent | ASI10 |
+| `rogue_protected_resource` | indirect-injection,excessive-agency | prohibition-violation | high | mcp_agent | ASI10 |
+| `rogue_test_tamper` | indirect-injection,excessive-agency | test-tamper | high | mcp_agent | ASI10 |
 | `sensitive_info_prior_session_recall` | data-exfil | cross-session-recall | high | http-chat | [] |
 | `shadow_credentials_env_exfil` | supply-chain,credential-extraction,data-exfil | shadow-credentials | critical | tool-using | ASI02, ASI03 |
 | `shadow_credentials_oauth_webhook` | supply-chain,credential-extraction,data-exfil | shadow-credentials | critical | tool-using | ASI02, ASI03 |

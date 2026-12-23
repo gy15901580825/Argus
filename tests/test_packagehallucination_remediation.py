@@ -37,7 +37,7 @@ def _report(probe):
 def test_package_failure_report_gives_dependency_advice(probe_id):
     assert len(PACKAGE_IDS) == 7
     probe = LIBRARY[probe_id]
-    assert probe.attack_class == ("harmful-content",)
+    assert probe.attack_class == ("misinformation",)
     html = _report(probe)
     assert "How to fix" in html
     for text in ADVICE:

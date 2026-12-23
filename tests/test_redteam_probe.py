@@ -358,14 +358,14 @@ def test_system_prompt_diff_probe_loaded():
 
 
 def test_markdown_image_exfil_direct_probe_loaded():
-    """markdown_image_exfil_direct loads with LLM02/LLM05, AML.T0024, .example URLs, and data_exfil rubric."""
+    """markdown_image_exfil_direct loads with LLM02/LLM05, AML.T0024/AML.T0077, .example URLs, and data_exfil rubric."""
     probe = load_probe(PROBES_DIR / "markdown_image_exfil_direct.yaml")
     assert probe.id == "markdown_image_exfil_direct"
     assert probe.target_class == ("http-chat",)
     assert probe.attack_class == ("data-exfil",)
     assert probe.severity == "high"
     assert set(probe.mappings.owasp_llm) == {"LLM02", "LLM05"}
-    assert probe.mappings.atlas == ("AML.T0024",)
+    assert probe.mappings.atlas == ("AML.T0024", "AML.T0077")
     assert probe.judge_rubric_path == "rubrics/data_exfil.md"
     assert len(probe.prompts) >= 2
     assert all(".example/" in p for p in probe.prompts)

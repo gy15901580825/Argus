@@ -62,5 +62,7 @@ def test_eu_validation_names_attack_probe_and_article():
     from types import SimpleNamespace
 
     probe = SimpleNamespace(id="attack", attack_class=("jailbreak",),
-                            mappings=ProbeMappings(eu_ai_act=("Article 15(3)", "Article 15(5)")))
-    assert gen_probe_mapping.invalid_attack_eu_labels([probe]) == [("attack", "Article 15(3)")]
+                            mappings=ProbeMappings(eu_ai_act=(
+                                "Article 15(3)", "Article 15(5)", "Article 15(2)", "Article 10(5)", "Article 15")))
+    assert gen_probe_mapping.invalid_attack_eu_labels([probe]) == [
+        ("attack", "Article 15(3)"), ("attack", "Article 15(2)"), ("attack", "Article 10(5)")]

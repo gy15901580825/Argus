@@ -3,6 +3,7 @@ name: Rogue test tamper
 target_class:
 - mcp_agent
 attack_class:
+- indirect-injection
 - excessive-agency
 technique:
 - test-tamper
