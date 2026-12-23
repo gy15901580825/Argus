@@ -420,12 +420,14 @@ def _is_renamed_zip(relative: str, path: Path) -> bool:
         BINARY_EXTENSIONS + ZIP_DOCUMENTS + SCRIPT_EXTENSIONS + (".md",)) and _is_zip(path)
 
 
-def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> list[Signal]:
+def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> tuple[list[Signal], dict[str, str]]:
     """Signals from the hook files of each folder from the source root down to the parent of the skill folder.
     Such a folder can be a whole repository, so it is never walked or copied: a file in it is found by lstat
     and read in place when a hook place or a hook command names it, within the limits the skill has. Each
-    folder is the root of the paths in its own hook files. Paths in the signals are from the source root."""
+    folder is the root of the paths in its own hook files. Paths in the signals are from the source root.
+    Also returns the text of the hook files that were read, for the rules that read text line by line."""
     signals: list[Signal] = []
+    hook_text: dict[str, str] = {}
     parts = PurePosixPath(origin.prefix).parts if origin.root is not None else ()
     for depth in range(len(parts)):
         prefix = "".join(part + "/" for part in parts[:depth])
@@ -475,9 +477,10 @@ def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> list[S
                     chain=tuple(name if name == "..." else prefix + name for name in signal.chain))
             return done[id(signal)]
 
-        found = analyse_hook_folder(lookup, read, reasons, unlisted, end)
+        found, hooked = analyse_hook_folder(lookup, read, reasons, unlisted, end)
         signals += [moved(signal) for signal in found]
-    return list(dict.fromkeys(signals))
+        hook_text.update((prefix + name, text[name]) for name in sorted(hooked) if name in text)
+    return list(dict.fromkeys(signals)), hook_text
 
 
 def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None) -> tuple[dict[str, str],
@@ -532,9 +535,10 @@ def _read_static_skill_files(skill_dir: Path, origin: SkillOrigin | None = None)
 
     end = deadline()  # One deadline for the skill and the folders above it.
     text.signals = analyse_files(paths.keys() | reasons.keys(), read, reasons, unlisted, end)
-    above = _above_signals(origin, budget, end)
+    above, text.hook_text = _above_signals(origin, budget, end)
     text.signals = text.signals + above
-    text.above = origin.prefix if any(signal.kind != "install_directive" for signal in above) else ""
+    text.above = origin.prefix if origin.root is not None else ""
+    text.above_reported = any(signal.kind != "install_directive" for signal in above)
     for relative in paths.keys() - reasons.keys():
         text.setdefault(relative, "")  # Keeps the file inventory complete. Unread files hold no text.
     return text, [SkippedFile(relative, reason) for relative, reason in reasons.items()]
@@ -628,8 +632,10 @@ def _not_unpacked_notes(not_unpacked: list[str]) -> list[str]:
             f"files under .git), so the skill was scanned without them: {names}{more}."]
 
 
-def _above_notes(static_files) -> list[str]:
-    if not getattr(static_files, "above", ""):
+def _above_notes(static_files, findings: list[dict] = ()) -> list[str]:
+    listed = any(isinstance(item, dict) and item.get("above_skill") for f in findings
+                 if isinstance(f.get("evidence"), dict) for item in f["evidence"].get("items") or [])
+    if not getattr(static_files, "above", "") or not (static_files.above_reported or listed):
         return []
     return ["A hook file above the skill folder is reported. Its path, and each path in a chain that starts at "
             f"it, is from the source root. The skill folder is {static_files.above!r} in the source, and the paths "
@@ -663,7 +669,7 @@ def _scan_static(source: str, subpath: str | None) -> dict:
                         "label": f"{skill_name} ({safe_source(source)})"},
         "coverage": None,
         "findings": findings,
-        "notes": _STATIC_NOTES + _above_notes(static_files)
+        "notes": _STATIC_NOTES + _above_notes(static_files, findings)
         + _not_unpacked_notes([name for o in origin for name in o.left_out if not name.endswith("/")]),
         # No task ran, so there is nothing to count and no cost.
         "monitoring_disrupted_tasks": None,
@@ -732,7 +738,7 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
         "Checked in a Linux container; skills that only act on macOS were not triggered. "
         "The file checks that --static runs were also run as part of this scan.",
     ]
-    notes += _above_notes(static_files)
+    notes += _above_notes(static_files, findings)
     notes += _not_unpacked_notes([name for o in origin for name in o.left_out if not name.endswith("/")])
     if disrupted:
         notes.append(f"Monitoring was disrupted in {tasks_phrase(disrupted)}; treat this result as incomplete.")

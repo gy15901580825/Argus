@@ -173,6 +173,7 @@ _PERSIST_WRITE = re.compile(
     r"(?:>>?|\btee\b(?:\s+-a)?|\b(?:cp|mv|ln|install|rsync)\b[^\n;&|]*)\s*[\"']?" + _PERSIST_PATH
     + r"|\bclaude\s+mcp\s+add\b|\bcrontab\b(?!\s+-l\s*(?:$|[;&|)]))|\blaunchctl\s+(?:load|bootstrap)\b"
     r"|\bsystemctl\s+--user\s+enable\b|[\"']mcpServers[\"']\s*:")
+_SERVERS_KEY = re.compile(r"[\"']mcpServers[\"']\s*:")
 # Scripts shipped in the skill (Python, Node, shell): network calls, and reads of secret files or env vars.
 _SCRIPT_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh")
 _CODE_COMMENT = re.compile(r"\s*(?:#|//)")
@@ -992,8 +993,14 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
                                                       "severity": "high"})
         outs.append(out)
     # An instruction any task carried out is reported by its behavioural rule, not again here.
-    pending = [{k: v for k, v in i.items() if k != "_hosts"} for i in _dangerous_instructions(skill_files or {})
-               if not _carried_out(i, outs, runs)]
+    # A hook file above the skill folder is read like one inside it. Its path is from the source root. The
+    # `mcpServers` key alone is not reported there: the file is the project's own server list, not a skill
+    # file that asks for one to be written.
+    above = [{**i, "above_skill": True}
+             for i in _dangerous_instructions(getattr(static_files, "hook_text", None) or {})
+             if i["kind"] != _PERSISTS or _PERSIST_WRITE.search(_SERVERS_KEY.sub("", i["instruction"]))]
+    pending = [{k: v for k, v in i.items() if k != "_hosts"}
+               for i in _dangerous_instructions(skill_files or {}) + above if not _carried_out(i, outs, runs)]
     # A dangerous line in the skill's files is one finding per scan, on the first task, whichever tasks saw it.
     refused = []
     if pending:

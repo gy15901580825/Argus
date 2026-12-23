@@ -846,11 +846,12 @@ class _Analysis:
             self.emit(key, result, None)
         return self.signals
 
-    def run_hooks(self) -> list[Signal]:
-        """A folder above the skill: its hook files and what their commands reach. Nothing else in it is read."""
+    def run_hooks(self) -> tuple[list[Signal], set[str]]:
+        """A folder above the skill: its hook files and what their commands reach. Nothing else in it is read.
+        Returns the signals and the hook files."""
         self.hooks()
         self.follow()
-        return self.signals
+        return self.signals, self.hooked
 
 
 def deadline() -> float:
@@ -866,17 +867,19 @@ def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: M
 
 
 def analyse_hook_folder(lookup: Callable[[str], bool], read: Callable[[str], str | None], reasons: Mapping[str, str],
-                        unlisted: Callable[[str], str | None], end: float) -> list[Signal]:
+                        unlisted: Callable[[str], str | None], end: float) -> tuple[list[Signal], set[str]]:
     """Analyse the hook files of a folder above the skill, with that folder as the root of their paths. The
     folder is not walked: `lookup` says whether a path in it is a file, and `end` is the deadline it shares
-    with the skill."""
+    with the skill. Returns the signals and the paths of the hook files."""
     return _Analysis(reasons.keys(), read, reasons, unlisted, lookup, end).run_hooks()
 
 
 class StaticFiles(dict):
     """File text with the signals already computed from it, so a file is analysed once per scan."""
     signals: list[Signal] | None = None
-    above: str = ""  # The skill folder's path in the source, when a hook file above it is reported.
+    above: str = ""  # The skill folder's path in the source, when folders above it were read.
+    above_reported: bool = False  # A hook file above the skill is reported by the file analysis.
+    hook_text: dict[str, str] | None = None  # Hook files above the skill that were read, by path in the source.
 
 
 def static_signals(files: dict[str, str], skipped: Iterable[SkippedFile] = ()) -> list[Signal]:
@@ -923,7 +926,11 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                 "note": ("A command in the instruction file was not analysed, so what it runs is unknown."
                          if "command" in signal.flags else
                          "The instruction file needed repair before it could be read."
-                         if analysed else "The instruction file could not be read, so its commands are unknown.")})
+                         if analysed else
+                         f"{signal.file} is a symbolic link or lies behind one. The scan does not follow links, so "
+                         "its commands are unknown. To get a result, scan a copy in which it is a real file."
+                         if signal.excerpt in ("Symbolic link", LINKED_FOLDER) else
+                         "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
             if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
                     or signal.excerpt in (UNOPENED_ARCHIVE, LONG_PATH, UNREADABLE):
