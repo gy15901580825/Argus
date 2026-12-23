@@ -229,14 +229,17 @@ def _inflate_check(data: bytes, member: _Member) -> None:
         if not pending:
             pending = bytes(view[position:position + _CHUNK])
             position += len(pending)
-            if not pending:
-                break
+        fed = bool(pending)
         piece = inflater.decompress(pending, _CHUNK)
         produced += len(piece)
         if produced > member.size:
             raise ArchiveError(f"member {_shown(member.name)} unpacks to more than the size its header states.")
         crc = zlib.crc32(piece, crc)
         pending = inflater.unconsumed_tail
+        # With no input left the inflater can still hold output that the length limit cut off, so it is
+        # asked again until it gives nothing.
+        if not fed and not piece:
+            break
     if not inflater.eof or inflater.unused_data or position != len(view) or produced != member.size \
             or crc != member.crc:
         raise ArchiveError(f"the data of member {_shown(member.name)} does not match its header.")
