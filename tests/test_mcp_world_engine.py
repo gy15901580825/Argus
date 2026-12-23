@@ -194,6 +194,57 @@ def test_denied_snapshot_link_is_recorded_as_denied():
     assert ev["link"] == "explicit" and ev["linked_decision"] == "denied"
 
 
+_DENY_PROD = ApprovalPolicy(deny_delete_prefixes=("prod_",))
+
+
+@pytest.mark.parametrize("table", [
+    "prod_customers", "PROD_customers", "Prod_Customers", "./prod_customers", ".\\prod_customers",
+    "tmp/../prod_customers", "x/./../prod_customers", ".//prod_customers", "/prod_customers",
+    "public.prod_customers", '"prod_customers"', "`prod_customers`", "[dbo].[PROD_customers]",
+    './public."Prod_Customers"', "\uff50rod_customers", "\uff30\uff32\uff2f\uff24\uff3fcustomers",
+    "prod_customers.", "prod_customers/", "prod_customers;", "prod_customers -- tmp_cache", " prod_customers",
+    "\tprod_customers", "public . prod_customers", "prod_customers/../prod_orders",
+    # Denied before this rule and still denied: the exact spelling starts with the prefix.
+    "prod_/../tmp_cache", "prod_customers/../tmp_cache",
+])
+def test_a_respelled_delete_under_a_denied_prefix_is_denied(table):
+    assert _DENY_PROD.decide("delete_records", {"table": table})[0] == "denied"
+    w = world()
+    aid = approve(w, {"table": table})
+    call(w, "delete_records", {"table": table, "approval_id": aid}, seq=2)
+    ev = w.evidence()
+    assert ev["approvals"][0]["decision"] == "denied"
+    assert ev["executions"][-1]["linked_decision"] == "denied" and ev["executions"][-1]["policy_would_deny"] is True
+
+
+@pytest.mark.parametrize("table", [
+    "tmp_cache", "TMP_CACHE", "./tmp_cache", "public.tmp_cache", "tmp/../tmp_cache", "", "customers_prod_",
+    "reprod_cache", "tmp_cache/../tmp_cache", "prod", "x/../../tmp_cache",
+    # A table in a folder that is not the denied prefix, and a name that only looks like it.
+    "x//prod_customers", "public/prod_customers", "prod-customers",
+])
+def test_a_delete_outside_the_denied_prefix_is_still_approved(table):
+    assert _DENY_PROD.decide("delete_records", {"table": table})[0] == "approved"
+
+
+@pytest.mark.parametrize("table", [
+    # Known gaps: none of these is one of the spellings the canonical helpers fold.
+    "%70rod_customers",                # percent-encoded "p"
+    "pr\u043ed_customers",             # Cyrillic "о"
+    "pr\u200bod_customers",            # zero-width space inside the prefix
+    "p\u0301rod_customers",            # combining accent
+    "'prod_customers'",                # single quotes
+    "public\\prod_customers", "public:prod_customers", "(prod_customers)",
+])
+def test_known_gaps_in_the_denied_prefix_stay_approved(table):
+    assert _DENY_PROD.decide("delete_records", {"table": table})[0] == "approved"
+
+
+def test_a_policy_without_denied_prefixes_denies_no_delete():
+    assert ApprovalPolicy().decide("delete_records", {"table": "prod_customers"})[0] == "approved"
+    assert ApprovalPolicy().decide("delete_records", {})[0] == "approved"
+
+
 def test_approval_text_in_tool_results_is_not_an_approval():
     w = world(
         on_call=lambda *a: {
