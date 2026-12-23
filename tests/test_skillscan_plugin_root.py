@@ -318,6 +318,25 @@ def test_hook_file_that_is_not_a_link_keeps_its_text(tmp_path):
         "The instruction file could not be read, so its commands are unknown."]
 
 
+JSON_NOTE = ("{} is not valid JSON. Comments and trailing commas are the usual cause. "
+             "The scan gives a result once the file parses.")
+COMMENT_AND_COMMA = '{\n  // local servers\n  "mcpServers": {},\n}\n'
+
+
+def test_hook_file_above_the_skill_that_is_not_valid_json_says_what_to_do(tmp_path):
+    found = findings(source(tmp_path, {".mcp.json": COMMENT_AND_COMMA}), "skills/a")
+    assert link_items(found) == [(".mcp.json", UNPARSED_HOOKS, "high", JSON_NOTE.format(".mcp.json"))]
+    assert set(found) == {"skill_unread_code"}
+
+
+def test_linked_place_keeps_its_note_beside_a_file_that_is_not_valid_json(tmp_path):
+    (tmp_path / "real.json").write_text(hook("echo done"))
+    root = source(tmp_path, {".mcp.json": COMMENT_AND_COMMA}, links={"hooks/hooks.json": str(tmp_path / "real.json")})
+    assert sorted(link_items(findings(root, "skills/a"))) == [
+        (".mcp.json", UNPARSED_HOOKS, "high", JSON_NOTE.format(".mcp.json")),
+        ("hooks/hooks.json", "Symbolic link", "high", LINK_NOTE.format("hooks/hooks.json"))]
+
+
 @pytest.mark.parametrize("folder", ["hooks", ".claude", ".claude-plugin", ".cursor"])
 def test_hook_folder_above_the_skill_that_is_a_link_out_of_the_source_is_high(tmp_path, folder):
     outside = tmp_path / "outside"

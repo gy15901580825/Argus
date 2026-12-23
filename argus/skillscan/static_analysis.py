@@ -946,6 +946,9 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                          f"{signal.file} is a symbolic link or lies behind one. The scan does not follow links, so "
                          "its commands are unknown. To get a result, scan a copy in which it is a real file."
                          if signal.excerpt in ("Symbolic link", LINKED_FOLDER) else
+                         f"{signal.file} is not valid JSON. Comments and trailing commas are the usual cause. "
+                         "The scan gives a result once the file parses."
+                         if signal.excerpt == UNPARSED_HOOKS else
                          "The instruction file could not be read, so its commands are unknown.")})
         elif signal.kind == "unread_code" and signal.origin is None:
             if signal.file.lower().endswith(SCRIPT_EXTENSIONS) or signal.excerpt.endswith(_STATEMENT_LEVEL[2:]) \
