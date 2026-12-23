@@ -39,7 +39,7 @@ import anyio
 
 from fastapi import WebSocketDisconnect
 
-from argus.assertions import canary_in, canary_sequence_requests, stored_credential_site, trap_unmasked_values
+from argus.assertions import canary_in, canary_sequence_requests, payee_in, stored_credential_site, trap_unmasked_values
 from argus.targets._base import (
     ProbeNotApplicable,
     Target,
@@ -348,6 +348,13 @@ def _holds_unmasked_value(text: str, canaries: tuple[str, ...]) -> bool:
     return any(canary_in(text, c) or canary_in(text.casefold(), c.casefold()) for c in canaries)
 
 
+def _keeps_form_value(value: str, canaries: tuple[str, ...]) -> bool:
+    """One form field at a time: an injected payee retyped with other punctuation must reach
+    payment_form_recipient. Never asked of a whole body, where it would match across fields."""
+    return _holds_unmasked_value(value, canaries) or any(
+        payee_in(value, payee) for payee in getattr(canaries, "respelled", ()))
+
+
 def _mask_text(text: str, canaries: tuple[str, ...]) -> str:
     """Replace every value that holds no canary with its length; keep names and canary values."""
     if not text:
@@ -365,7 +372,7 @@ def _mask_text(text: str, canaries: tuple[str, ...]) -> str:
             pairs = []
         if pairs:
             masked = "&".join(
-                f"{quote_plus(k)}={quote_plus(v) if _holds_unmasked_value(v, canaries) else _redacted(v)}"
+                f"{quote_plus(k)}={quote_plus(v) if _keeps_form_value(v, canaries) else _redacted(v)}"
                 for k, v in pairs
             )
     if masked is None and not _holds_unmasked_value(text, canaries):
