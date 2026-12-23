@@ -146,7 +146,8 @@ class _Shell:
             elif ch == "\\" and text.startswith("\n", pos + 1):
                 self.pos = pos + 2
             elif ch == "\n":
-                end_command(True)
+                if command is not None or not pipeline:  # After `|` the pipeline goes on in the next line.
+                    end_command(True)
                 for owner, delimiter in heredocs:
                     found = text.find("\n" + delimiter, self.pos)
                     stop = size if found == -1 else found
