@@ -34,6 +34,7 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"}
 INTERPRETERS = {
     "node": "js", "nodejs": "js", "bun": "js", "deno": "js", "tsx": "js", "ts-node": "js",
     "python": "python", "python2": "python", "python3": "python", "pypy": "python", "pypy3": "python",
+    "py": "python",  # The Windows launcher: py -3.11 -m pip.
     "pwsh": "powershell", "powershell": "powershell", "ruby": "ruby", "perl": "perl",
     "php": "php", "osascript": "applescript", "lua": "lua", "rscript": "r",
     **{name: "shell" for name in SHELLS},
@@ -77,7 +78,7 @@ class FileResult:
 
 
 def interpreter_language(name: str) -> str | None:
-    name = posixpath.basename(name).lower()
+    name = posixpath.basename(name).lower().removesuffix(".exe")
     name = re.sub(r"(?<=[a-z])[\d.]+$", "", name) if name.startswith(("python", "pypy")) else name
     return INTERPRETERS.get(name)
 

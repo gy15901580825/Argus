@@ -13,7 +13,10 @@ from argus.skillscan.flow_common import (MAX_PATH, Context, EntryPoint, FileResu
 from argus.skillscan.lexers import Command, Script, parse_shell
 
 _PREFIXES = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "builtin", "then", "do", "else", "{", "!",
-             "if", "elif", "while", "until", "doas"}
+             "if", "elif", "while", "until", "doas",
+             # Launchers: each runs the command that follows its own options.
+             "timeout", "stdbuf", "ionice", "chrt", "setsid", "flock", "caffeinate", "busybox", "watch", "strace",
+             "ltrace", "xargs"}
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
 _VALUE_FLAGS = {
     "js": {"-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions",
@@ -23,8 +26,9 @@ _VALUE_FLAGS = {
     "ruby": {"-I", "-r", "-C"}, "perl": {"-I", "-M", "-m"},
 }
 _RUN_FLAGS = {"--with", "--python", "-p", "--project", "--directory", "--from", "--group", "--extra", "--env-file",
-              "--with-requirements", "--with-editable",
-              "-n", "--name", "--package", "--cwd", "--prefix", "-C", "--filter", "-w", "--workspace"}
+              "--with-requirements", "--with-editable", "--spec", "--index", "--index-url",
+              "--default-index", "--extra-index-url", "--find-links", "--constraints", "--overrides", "--env", "-e",
+              "-n", "--name", "--package", "--cwd", "--dir", "--prefix", "-C", "--filter", "-w", "--workspace"}
 _LIFECYCLE = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
 _NPM_INSTALL = {"install", "i", "ci", "add", "rebuild", "install-test", "it", "install-ci-test", "cit", "link"}
 _NPM_BUILTIN = {"add", "remove", "upgrade", "up", "init", "info", "why", "list", "ls", "publish", "pack", "dlx",
@@ -41,16 +45,31 @@ _MAX_NESTING = 4
 # python -m pip, -mpip, -um pip: the options before `m` in one word take no value.
 _MODULE = re.compile(r"-[bBdEhiIOqsSuvx]*m(.*)", re.S)
 # Options of a command prefix that take the next word as their value: sudo -u app pip install.
-_PREFIX_VALUES = {"sudo": "ugChprtUDT", "doas": "uC", "env": "uC", "nice": "n", "time": "of", "exec": "a"}
+_PREFIX_VALUES = {"sudo": "ugChprtUDT", "doas": "uC", "env": "uC", "nice": "n", "time": "of", "exec": "a",
+                  "timeout": "ks", "stdbuf": "ioe", "ionice": "cnpPu", "chrt": "TPD", "flock": "wE", "caffeinate": "tw",
+                  "watch": "n", "strace": "aeEoOpPsSuIXbU", "ltrace": "aAeFlnosupx", "xargs": "IEnLPsda"}
+# Plain words a prefix takes for itself before the command: timeout 5, chrt 10, flock build.lock.
+_PREFIX_WORDS = {"timeout": 1, "chrt": 1, "flock": 1}
 _PREFIX_CHDIR = {"env": "-C", "sudo": "-D"}
 _PREFIX_LONG = {"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--unset",
-                "--adjustment"}
+                "--adjustment", "--signal", "--kill-after", "--interval", "--max-args", "--max-procs", "--arg-file",
+                "--max-chars", "--delimiter", "--timeout", "--wait", "--conflict-exit-code", "--output", "--input",
+                "--error", "--class", "--classdata", "--sched-runtime", "--sched-period", "--sched-deadline",
+                "--trace", "--columns", "--string-limit", "--trace-path", "--library"}
+# Tool runners: `<runner> run <program>`, and those that take the program directly. They hand over to a
+# program that is an interpreter, and the ones in _RUNS_ANY to any program.
+_RUNNERS_DIRECT = {"npx", "bunx", "pnpx", "uvx"}
+_RUNNERS_SUB = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "conda", "mamba", "micromamba", "pnpm", "yarn", "pipx"}
+_RUNS_ANY = {"conda", "mamba", "micromamba", "poetry", "pipenv"}
+_RUNNER_FOLDER = {"-C", "--directory", "--cwd", "--dir"}
+# Options that take a value for these runners only: `uv run -n`, `poetry -n` and `pnpm -w` take none.
+_RUN_FLAGS_ONLY = {"-n": {"conda", "mamba", "micromamba"}, "-w": {"uv", "uvx", "npx", "bunx", "pnpx"}}
 
 
 class Invocation:
     """What one simple command asks an interpreter or tool to do. Indices point into the command's words."""
     __slots__ = ("words", "skip", "program", "language", "code", "encoded", "operand", "module", "module_name",
-                 "stdin", "requires", "chdir")
+                 "stdin", "requires", "chdir", "tool", "xargs")
 
     def __init__(self, words: list[str], skip: int):
         self.words, self.skip = words, skip
@@ -59,19 +78,50 @@ class Invocation:
         self.code = self.operand = self.module = None  # Indices of the code, script and module words.
         self.module_name = ""  # The module after -m. It may be joined to the option, as in -mpip.
         self.chdir = ""        # The folder a prefix runs the command in: env -C deps, sudo -D deps.
+        self.tool = None       # Index of the program a tool runner runs: uvx pip, pipx run --spec pip pip.
+        self.xargs = False     # xargs gives the program its piped input as arguments, not as stdin.
         self.encoded = self.stdin = False
         self.requires: list[int] = []
 
 
-def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | None:
-    size, chdir = len(words), ""
-    while skip < size:
+def _runner(words: list[str], skip: int) -> tuple[str, int, str] | None:
+    """A tool runner at this word: its name, the index of the program it runs, and the folder it runs it in."""
+    program = _launcher(words[skip])
+    if program not in _RUNNERS_DIRECT and program not in _RUNNERS_SUB:
+        return None
+    i, size, folder = skip + 1, len(words), ""
+    for part in (0, 1):  # The runner's options stand before the `run` word, after it, or both.
+        while i < size and words[i].startswith("-"):
+            option, joined, value = words[i].partition("=")
+            if option in _RUNNER_FOLDER:
+                folder = value if joined else "".join(words[i + 1:i + 2])
+            i += 2 if words[i] in _RUN_FLAGS and program in _RUN_FLAGS_ONLY.get(words[i], (program,)) else 1
+        if part or program in _RUNNERS_DIRECT:
+            break
+        if program == "uv" and words[i:i + 2] == ["tool", "run"]:
+            i += 2
+        elif words[i:i + 1] in (["run"], ["dlx"], ["exec"]):
+            i += 1
+        else:
+            return None
+    return program, i, folder
+
+
+def _launcher(word: str) -> str:
+    return posixpath.basename(word).lower().removesuffix(".exe")
+
+
+def invocation(words: list[str], skip: int = 0) -> Invocation | None:
+    size, chdir, tool, runner, xargs, string = len(words), "", None, None, False, False
+    while skip < size:  # One pass: each prefix or runner moves on to the command it runs. Nothing recurses.
         word = words[skip]
+        name = _launcher(word)
         if "=" in word and _ASSIGNMENT.match(word):
             skip += 1
-        elif word in _PREFIXES or ("/" in word and posixpath.basename(word) in _PREFIXES):
-            values = _PREFIX_VALUES.get(posixpath.basename(word), "")
-            short = _PREFIX_CHDIR.get(posixpath.basename(word), "--chdir")
+        elif name in _PREFIXES:
+            values = _PREFIX_VALUES.get(name, "")
+            short = _PREFIX_CHDIR.get(name, "--chdir")
+            xargs = xargs or name == "xargs"
             skip += 1
             while skip < size and words[skip].startswith("-"):
                 option = words[skip]
@@ -81,27 +131,38 @@ def invocation(words: list[str], skip: int = 0, depth: int = 0) -> Invocation | 
                 elif option.startswith(("--chdir=", short)):
                     chdir = option[8 if option.startswith("--") else 2:]
                 skip += 2 if valued else 1
+            skip += _PREFIX_WORDS.get(name, 0)
+            # watch 'pip install -r x' and flock build.lock -c '...' hand one string to a shell.
+            option = name == "flock" and words[skip:skip + 1] == ["-c"]
+            skip += option
+            if skip < size and (option or name == "watch" and " " in words[skip]):
+                string = True
+                break
+        elif (runner := _runner(words, skip)) is not None:
+            i, chdir = runner[1], posixpath.join(chdir, runner[2]) if runner[2] else chdir
+            if i < size and runner[0] == "npx" and words[i - 1] in ("-c", "--call"):  # npx -c '<command>'
+                skip, string = i, True
+                break
+            if i < size and words[i] and (interpreter_language(words[i]) or runner[0] in _RUNS_ANY
+                                          or _launcher(words[i]) in _PREFIXES or _runner(words, i) is not None):
+                skip, runner = i, None
+                continue
+            tool = i if i < size else None
+            break
         else:
             break
-    if skip >= size or not words[skip] or depth > 4:
+    if skip >= size or not words[skip]:
         return None
     found = Invocation(words, skip)
-    found.chdir = chdir
+    found.chdir, found.tool, found.xargs = chdir, tool, xargs
     program, language = found.program, found.language
     i = skip + 1
-    if program in ("npx", "bunx", "pnpx", "uvx", "pipx") or (
-            program in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye", "conda", "pnpm", "yarn")
-            and words[i:i + 1] in (["run"], ["dlx"], ["exec"])):
-        i += program not in ("npx", "bunx", "pnpx", "uvx", "pipx")
-        while i < size and words[i].startswith("-"):
-            i += 2 if words[i] in _RUN_FLAGS else 1
-        if i >= size:
-            return found
-        if interpreter_language(words[i]) or program in ("npx", "bunx", "pnpx", "conda", "poetry", "pipenv"):
-            inner = invocation(words, i, depth + 1)
-            return inner if inner is not None and (inner.language or program not in ("npx", "bunx", "pnpx")) else found
-        if program in ("uv", "pdm", "hatch", "rye"):  # `uv run script.py` runs the file with Python.
-            found.language, found.operand = "python", i
+    if string:  # The word is a command line, not a program name.
+        found.program, found.language, found.code = "sh", "shell", skip
+        return found
+    if runner is not None:
+        if tool is not None and runner[0] in ("uv", "pdm", "hatch", "rye"):  # `uv run script.py` runs it with Python.
+            found.language, found.operand = "python", tool
         return found
     if language is None:
         return found
@@ -224,8 +285,6 @@ def _unpacked(found: Invocation, words: list[str]) -> list[str]:
     """The words of a command that name what it unpacks, installs or runs. Empty for a command that only
     lists an archive, packs one, or hands a file to a script as data (python scripts/fill.py template.docx)."""
     program, rest = found.program, words[found.skip + 1:]
-    if program == "busybox" and rest:
-        program, rest = rest[0], rest[1:]
     short = {letter for word in rest if word.startswith("-") and not word.startswith("--") for letter in word[1:]}
     if found.module is not None:
         program, rest = found.module_name.split(".")[0], words[found.module + 1:]
@@ -298,20 +357,20 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
     """Bundled files an install or build command takes its instructions from: a requirements or constraints
     file it names, and the manifest and lock file of its working folder. Only a requirements file is read,
     and only for the files it includes. The others count when the scan could not read them."""
-    tool = program = found.program.removesuffix(".exe")
-    args = words[found.skip + 1:]
+    program, args = found.program.removesuffix(".exe"), words[found.skip + 1:]
+    before = {_launcher(word) for word in words[:found.skip + 1]}
     if found.module is not None:  # python -m pip
         program, args = found.module_name.lower(), words[found.module + 1:]
-    elif found.language and found.operand is not None:  # uv run pip
-        program, args = posixpath.basename(words[found.operand]).lower(), words[found.operand + 1:]
+    elif found.tool is not None:  # uv run pip, uvx pip, pipx run --spec pip pip
+        program = re.split(r"[@=<>~!\[]", _launcher(words[found.tool]))[0]  # pip@24, pip==24.0
+        args = words[found.tool + 1:]
     for wrapper, inner in (("uv", "pip"), ("pipx", "runpip")):
         if program == wrapper and inner in args:
             program, args = "pip", args[args.index(inner) + 1:]
     named: list[tuple[str, str]] = []
-    if tool in ("uv", "uvx"):  # uv run, uv tool install, uv tool run, uvx; and uv add -r
-        given = words[found.skip + 1:]
-        named = [(value, "requirements") for value in _option_values(given, "", ("with-requirements",))
-                 + (_option_values(given, *_PIP_FILES) if "add" in given else [])]
+    if before & {"uv", "uvx"}:  # uv run, uv tool install, uv tool run, uvx; and uv add -r
+        named = [(value, "requirements") for value in _option_values(words, "", ("with-requirements",))
+                 + (_option_values(words, *_PIP_FILES) if "add" in words else [])]
     if _PIP.fullmatch(program):
         if _PIP_VERBS & set(args):
             named += [(value, "requirements") for value in _option_values(args, *_PIP_FILES)]
@@ -535,7 +594,7 @@ class _Flow:
             args = range(found.skip + 1, len(words))
             fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(
                 operator == "<" and word in self.files for operator, word, _ in redirects)
-            runs_stdin = (language is not None and found.code is None and found.operand is None
+            runs_stdin = (language is not None and found.code is None and found.operand is None and not found.xargs
                           and found.module is None and program not in ("deno", "bun")) or (
                 found.operand is not None and words[found.operand] == "/dev/stdin") or (
                 program in _SOURCE and words[found.skip + 1:found.skip + 2] == ["/dev/stdin"]) or (

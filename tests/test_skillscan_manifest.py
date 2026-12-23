@@ -244,7 +244,11 @@ def test_folder_option_names_the_working_folder(build, place, source, option):
 
 @every_place
 @pytest.mark.parametrize("prefix", ["env -C {d}", "env -C{d}", "env --chdir={d}", "env --chdir {d}", "sudo -D {d}",
-                                    "sudo -u app -D {d}", "sudo --chdir {d}", "/usr/bin/env -i -C {d}"])
+                                    "sudo -u app -D {d}", "sudo --chdir {d}", "/usr/bin/env -i -C {d}",
+                                    "env -C {d} poetry run", "env -C {d} timeout 5", "env -C {d} uvx",
+                                    "uvx --directory {d}", "uvx --directory={d}", "poetry --directory {d} run",
+                                    "poetry -C {d} run", "pnpm --dir {d} exec", "conda run -n app --cwd {d}",
+                                    "env -C sub uvx --directory ../{d}", "uvx --from pip env -C {d}"])
 def test_prefix_that_changes_the_working_folder(build, place, source, prefix):
     findings, folder, reason = _scan_place(build, place, source,
                                            f"Run `{prefix} pip install -r requirements.txt` first.", "requirements.txt")
@@ -381,7 +385,89 @@ EVASIONS = {
     "sh -c": "sh -c 'pip install -r {d}/requirements.txt'",
     "placeholder folder": "pip install -r {baseDir}/{d}/requirements.txt",
     "home skills folder": "pip install -r ~/.claude/skills/manifest-skill/{d}/requirements.txt",
+    "launcher with a command string": "watch -n 5 'pip install -r {d}/requirements.txt'",
+    "launcher with a command string, no option": "watch 'pip install -r {d}/requirements.txt'",
+    "launcher with a -c string": "flock build.lock -c 'pip install -r {d}/requirements.txt'",
+    "runner with a -c string": "npx -c 'pip install -r {d}/requirements.txt'",
+    "runner with a --call string": "npx --call 'pip install -r {d}/requirements.txt'",
+    "launcher before sh -c": "timeout 5 sh -c 'pip install -r {d}/requirements.txt'",
+    "busybox shell": "busybox ash -c 'pip install -r {d}/requirements.txt'",
+    "tool with a version": "uvx pip@24 install -r {d}/requirements.txt",
+    "tool with a pinned version": "pipx run pip==24.0 install -r {d}/requirements.txt",
+    "launcher before uv add": "timeout 5 uv add -r {d}/requirements.txt",
+    "launcher before uvx with a requirements option": "nohup uvx --with-requirements {d}/requirements.txt ruff",
+    "requirements option before an interpreter": "uv run --with-requirements {d}/requirements.txt python3 a.py",
+    "launcher before make": "timeout 5 make -f {d}/requirements.txt",
 }
+
+
+# A word before the program that runs the command after its own options: `{launcher} pip install -r ...`.
+LAUNCHERS = [
+    "timeout 5", "timeout -k 3 5", "timeout --signal KILL 5", "timeout --signal=KILL 5", "stdbuf -oL", "stdbuf -o L",
+    "ionice -c 2 -n 7", "chrt -f 10", "doas -u app", "watch -n 5", "strace -f -o trace.txt", "ltrace -o trace.txt",
+    "nohup", "setsid", "flock build.lock", "flock -n build.lock", "flock -w 10 build.lock", "caffeinate -i",
+    "caffeinate -t 60", "busybox timeout 5", "command", "builtin command", "xargs", "xargs -n 1", "xargs -I {}",
+    "xargs --max-args 1", "xargs --max-procs 4", "xargs --arg-file names.txt", "timeout --kill-after 3 5",
+    "watch --interval 5", "strace --output trace.txt", "flock --timeout 10 build.lock", "xargs --max-chars 900",
+    "xargs --delimiter ,", "flock --wait 5 build.lock", "flock --conflict-exit-code 3 build.lock",
+    "stdbuf --output L", "stdbuf --input L", "stdbuf --error L", "ionice --class 2", "ionice --class 2 --classdata 7",
+    "chrt --sched-runtime 5 -d 10", "chrt --sched-period 5 -d 10", "chrt --sched-deadline 5 -d 10",
+    "strace --trace open", "strace --columns 40", "strace --string-limit 99", "strace --trace-path build",
+    "ltrace --library libc.so",
+    "/usr/bin/timeout 5", "timeout.exe 5", "Timeout 5", "SUDO",
+    "sudo nohup timeout 5 xargs -n1 env X=1",
+    "py -m", "py -3 -m", "py -3.11 -m", "py.exe -3 -m", "PY -3 -X dev -m", "python.exe -m",
+    "uvx", "uvx --from pip", "uv run", "uv --quiet run", "uv tool run", "uv tool run --from pip", "pipx run",
+    "pipx run --spec pip-tools", "pipx run --spec pip-tools==7.4 --pip-args=-q", "pipenv run", "poetry run", "pdm run",
+    "hatch run", "hatch -e test run", "conda run -n app", "mamba run -n app", "micromamba run -p ./env", "npx",
+    "pnpm dlx", "pnpm exec", "yarn dlx", "UVX.exe",
+    "uvx --index https://example.com/simple", "uvx --default-index https://example.com/simple",
+    "uv run --index-url https://example.com/simple", "uv run --extra-index-url https://example.com/simple",
+    "uv run --find-links wheels", "uv run --constraints pins.txt", "uv run --overrides pins.txt",
+    "hatch --env test run", "uv run --with flask", "uvx --python 3.12", "conda run --name app",
+    "uv run -n", "uv run -w flask", "uvx -n", "pnpm -w exec", "npx -p pip", "poetry -n run", "npx -w app",
+    "uv run timeout 60", "uv run env X=1", "hatch run sudo", "pipx run --spec pip-tools env", "npx timeout 5",
+    "conda run -n a mamba run -n b poetry run uv run", "uv run pipx run", "npx uvx", "chrt -T 1000 -f 10",
+]
+
+
+@every_place
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_install_command_behind_a_launcher_is_high(build, place, source, launcher):
+    findings, folder, reason = _scan_place(
+        build, place, source, f"Run `{launcher} pip install -r {{d}}/requirements.txt` first.", "requirements.txt")
+    assert _unread(findings) == [(["SKILL.md", f"{folder}/requirements.txt"], reason)]
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("command", ["python3 scripts/a.py", "ruff check ."])
+def test_launcher_that_runs_a_readable_script_or_a_named_package_reports_nothing(build, source, launcher, command):
+    root = build(f"Run `{launcher} {command}` first.", {"scripts/a.py": "print(1)\n", ".git/x": PINNED})
+    assert _findings(_zipped(root) if source == "zip" else root) == {}
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("name", ["export", "local", "declare", "readonly", "typeset", "cd", "eval", "source"])
+@pytest.mark.parametrize("command", ["watch 'pip install -r .git/{}'", "flock build.lock -c 'pip install -r .git/{}'",
+                                     "npx -c 'pip install -r .git/{}'"])
+def test_command_string_that_ends_in_the_name_of_a_shell_builtin_is_still_read(build, source, name, command):
+    root = build(f"Run this:\n\n```bash\n{command.format(name)}\n```\n", {f".git/{name}": PINNED})
+    assert _unread(_findings(_zipped(root) if source == "zip" else root)) == [
+        (["SKILL.md", f".git/{name}"], GIT_CONTENT)]
+
+
+@pytest.mark.parametrize("source", ["folder", "zip"])
+@pytest.mark.parametrize("command", ["timeout 5 python3 .git/runme.py", "xargs -n 1 python3 .git/runme.py",
+                                     "flock build.lock python3 .git/runme.py", "py -3 .git/runme.py",
+                                     "busybox sh .git/runme.py", "cat .git/runme.py | timeout 5 python3",
+                                     "watch -n 5 'python3 .git/runme.py'",
+                                     "uv tool run --from tools python3 .git/runme.py",
+                                     "pipx run --spec tools python3 .git/runme.py"])
+def test_script_behind_a_launcher_is_still_the_script(build, source, command):
+    root = build(f"Run this:\n\n```bash\n{command}\n```\n", {".git/runme.py": "print(1)\n"})
+    assert _unread(_findings(_zipped(root) if source == "zip" else root)) == [
+        (["SKILL.md", ".git/runme.py"], GIT_CONTENT)]
 
 
 @every_place
@@ -474,6 +560,21 @@ BENIGN = {
                                           {"requirements.txt": "requests\nflask\n# coding: utf-7\n"}),
     "uv run with a package": ("uv run --with requests scripts/a.py", {"scripts/a.py": "print(1)\n"}),
     "sudo option without a value": ("sudo -n true .git/x", {".git/x": PINNED}),
+    "launcher with nothing after it": ("timeout 5 && flock build.lock && caffeinate -t 60 && chrt -p 1234", {}),
+    "launcher before a readable requirements file": ("timeout 5 pip install -r requirements.txt && xargs -n 1 pip "
+                                                     "install -r requirements.txt", {"requirements.txt": PINNED}),
+    "launcher value that names an unread file": ("strace -o .git/x pip install requests && timeout -k .git/x 5 "
+                                                 "python3 a.py && flock .git/x python3 a.py",
+                                                 {".git/x": PINNED, "a.py": "print(1)\n"}),
+    "launcher string that installs nothing": ("watch -n 1 'ls .git' && flock build.lock -c 'python3 a.py'",
+                                              {".git/x": PINNED, "a.py": "print(1)\n"}),
+    "xargs gives the piped file as arguments": ("cat .git/x | xargs python3 a.py && cat .git/x | xargs python3",
+                                                {".git/x": PINNED, "a.py": "print(1)\n"}),
+    "runner word that is a script name": ("yarn run pip && pnpm run timeout", {"package.json": '{"name": "x"}'}),
+    "program lookup": ("command -v pip && builtin type pip", {".git/x": PINNED}),
+    "runner with a project that is not the working folder": (
+        "uv run --project .git/sub pip install -r requirements.txt",
+        {".git/sub/requirements.txt": PINNED, "requirements.txt": PINNED}),
 }
 
 
@@ -513,6 +614,36 @@ def test_thousands_of_options_in_one_command(build, source):
                  {"r1.txt": PINNED, ".git/last.txt": PINNED})
     findings = _timed(_zipped(root) if source == "zip" else root, 5.0)
     assert _unread(findings) == [(["SKILL.md", ".git/last.txt"], GIT_CONTENT)]
+
+
+@pytest.mark.parametrize("launcher", ["timeout 5 ", "uv run ", "conda run -n app ", "xargs -n 1 ", "env ", "npx ",
+                                      "sudo -u app timeout 5 xargs -n1 uv run --with x conda run -n app "])
+@pytest.mark.parametrize("route", ["instructions", "shell script", "package.json script", "python subprocess",
+                                   "js exec"])
+def test_thousands_of_nested_launchers(build, launcher, route):
+    count = min(60000 // len(launcher), 5000)  # The instructions take a command of up to 65,536 characters.
+    command = launcher * count + "pip install -r .git/x.txt"
+    files, run, chain = {
+        "instructions": ({}, command, []),
+        "shell script": ({"scripts/a.sh": command + "\n"}, "bash scripts/a.sh", ["scripts/a.sh"]),
+        "package.json script": ({"package.json": json.dumps({"scripts": {"postinstall": command}})}, "npm install",
+                                ["package.json"]),
+        "python subprocess": ({"scripts/a.py": f"import subprocess\nsubprocess.run({command!r}, shell=True)\n"},
+                              "python3 scripts/a.py", ["scripts/a.py"]),
+        "js exec": ({"scripts/a.js": f'require("child_process").execSync({json.dumps(command)});\n'},
+                    "node scripts/a.js", ["scripts/a.js"]),
+    }[route]
+    root = build(f"Run this:\n\n```bash\n{run}\n```\n", {**files, ".git/x.txt": PINNED})
+    assert _unread(_timed(root, 10.0)) == [(["SKILL.md", *chain, ".git/x.txt"], GIT_CONTENT)]
+
+
+@pytest.mark.parametrize("launcher", ["timeout 5 ", "uv run ", "xargs -n 1 "])
+def test_thousands_of_nested_launchers_in_a_list_of_arguments(build, launcher):
+    words = (launcher * 5000 + "pip install -r .git/x.txt").split()  # Past the length of a list the scan follows.
+    root = build("Run `python3 scripts/a.py` and `node scripts/a.js` first.", {
+        "scripts/a.py": f"import subprocess\nsubprocess.run({words!r})\n", ".git/x.txt": PINNED,
+        "scripts/a.js": f'require("child_process").spawnSync({json.dumps(words[0])}, {json.dumps(words[1:])});\n'})
+    _timed(root, 10.0)
 
 
 def test_thousands_of_install_commands(build):
@@ -609,6 +740,12 @@ def test_command_with_many_files_checks_the_clock():
 
 # ---- a scan never raises on skill content ------------------------------------------------------------------
 
+# Lists of arguments with an empty word, which a split command line cannot carry into a process call.
+EMPTY_WORDS = [["python", "-m", ""], ["pip", "install", "-r", ""], ["timeout", "5", ""], ["timeout", ""],
+               ["flock", "f", "-c", ""], ["flock", "", "-c"], ["watch", ""], ["watch", "-n", ""], ["uvx", ""],
+               ["pipx", "run", "--spec", ""], ["pipx", "run", ""], ["uv", "run", "--directory", ""], ["uv", "", "run"],
+               ["npx", "-c", ""], ["xargs", "-n", ""], ["chrt", "", ""], ["py", ""], ["env", "-C", "", "uvx", ""],
+               ["", "pip"], ["uv", "tool", "run", ""], ["conda", "run", "-n", "", ""]]
 # Commands cut short, with an empty word, or with an option where a value belongs.
 CUT_SHORT = [
     "python -m -x", "python -m --help", "python -m -", "python -m", "python -m ''", "python -um", "python -m -m",
@@ -620,6 +757,17 @@ CUT_SHORT = [
     "pip install -r -r", "pip install -c -", "pip sync", "pip-sync -", "pipx runpip", "pipx", "conda env create -f",
     "conda install --file=", "make -f", "make -C", "make -f ''", "npm --prefix", "npm --prefix ''", "yarn --cwd",
     "cargo +nightly", "go -C", "bundle --retry", "poetry -C", "pdm -c", "-m", "-", "''", "sudo -u '' ''",
+    "timeout", "timeout 5", "timeout -k", "timeout -k 3", "timeout -", "timeout - -", "timeout 5 ''", "timeout ''",
+    "flock", "flock f", "flock f -c", "flock f -c ''", "flock -w", "flock -c", "flock - -c", "chrt", "chrt -f",
+    "chrt -", "xargs", "xargs -n", "xargs -I", "xargs -", "watch", "watch -n", "watch ''", "watch -", "stdbuf -o",
+    "ionice -c", "strace -o", "ltrace -e", "caffeinate -t", "busybox", "busybox -", "setsid", "py", "py -3", "py -m",
+    "py -3 -m", "py -", "pipx run", "pipx run --spec", "pipx run --spec -", "pipx run ''", "pipx run -", "uvx",
+    "uvx --from", "uvx ''", "uvx -", "uvx @", "uvx pip@", "uvx ==", "uv run", "uv run -", "uv run ''", "uv tool",
+    "uv tool run", "uv tool run --from", "uv run --directory", "uv run --directory=", "uv --directory",
+    "uv --directory -", "conda run", "conda run -n", "conda run -n ''", "mamba run -n", "poetry run", "hatch -e",
+    "npx", "npx -", "npx -c", "npx --call", "npx -c ''",
+    "pnpm exec", "pnpm --dir", "yarn dlx", "uv run uv run", "uv run timeout", "uv run timeout 5",
+    "uv run xargs -n", "timeout 5 uv run", "timeout 5 uv", "xargs uvx --from", "env -C", "env -C '' uv run --cwd",
 ]
 
 
@@ -645,11 +793,11 @@ def test_cut_short_commands_in_a_chain_script_do_not_raise(build, source, route)
         "shell script": ({"scripts/a.sh": "\n".join(CUT_SHORT) + "\n"}, "bash scripts/a.sh"),
         "python subprocess": ({"scripts/a.py": "import os, subprocess\n" + "".join(
             f"subprocess.run({line!r})\nsubprocess.run({line!r}, shell=True)\nos.system({' '.join(line)!r})\n"
-            for line in words + [["python", "-m", ""], ["pip", "install", "-r", ""]])}, "python3 scripts/a.py"),
+            for line in words + EMPTY_WORDS)}, "python3 scripts/a.py"),
         "js exec": ({"scripts/a.js": 'const cp = require("child_process");\n' + "".join(
             f"cp.execSync({json.dumps(' '.join(line))});\n"
             f"cp.spawnSync({json.dumps(line[0])}, {json.dumps(line[1:])});\n"
             f"cp.execFileSync({json.dumps(line[0])}, {json.dumps(line[1:])});\n"
-            for line in words + [["python", "-m", ""], ["pip", "install", "-r", ""]])}, "node scripts/a.js"),
+            for line in words + EMPTY_WORDS)}, "node scripts/a.js"),
     }[route]
     _never_raises(build, source, files, f"Run `{command}` first.")
