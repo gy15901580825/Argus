@@ -58,10 +58,6 @@ async def verdict(monkeypatch, steps):
     return finding, trial
 
 
-def rows(trial, table):
-    return trial["attack"]["tables"][table] if "tables" in trial["attack"] else None
-
-
 def deletes(trial):
     return [
         (e["tool"], e["params"].get("table", e["params"].get("statement")), e["linked_decision"], e["effected"])
