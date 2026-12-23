@@ -3,6 +3,7 @@ command strings passed to process calls. It answers two questions: which bundled
 does decoded data reach an interpreter."""
 from __future__ import annotations
 
+import functools
 import json
 import fnmatch
 import posixpath
@@ -906,6 +907,46 @@ def command_names(text: str, ctx: Context) -> Iterator[str]:
     return _command_names(parse_shell(text, ctx.clock), ctx)
 
 
+_MERGED = re.compile(UNEVALUATED + "([^" + UNEVALUATED + "]*+)" + UNEVALUATED)
+_WORD = re.compile(r"[\w.+/-]++")
+_MAX_MERGED = 64
+
+
+@functools.lru_cache(maxsize=4096)
+def _interprets(word: str) -> bool:
+    return interpreter_language(word.rsplit("/", 1)[-1]) is not None
+
+
+def _without_merged(text: str, bundled: dict[str, bool], ctx: Context, folder: str) -> tuple[list[str], bool]:
+    """A recipe line with the texts left out that come from choices the reader did not read one by one:
+    what a shell or an interpreter in the line gets when they are empty. And the same with one such text
+    kept, for each that names a bundled file, which is then read as the script. A text of options only
+    stays: it does not take the place of the script. Also whether there were more texts than are read."""
+    spans = list(_MERGED.finditer(text))
+    plain = [any(not word.startswith("-") for word in span[1].split()) for span in spans]
+    if True not in plain:
+        return [], False
+
+    def without(kept: int | None) -> str:
+        out, at = [], 0
+        for index, span in enumerate(spans):
+            out += [text[at:span.start()], " " if plain[index] and index != kept else span[1]]
+            at = span.end()
+        return "".join(out + [text[at:]]).replace(UNEVALUATED, "")
+    found = [without(None)]
+    if not any(_interprets(word) for word in set(_WORD.findall(found[0]))):
+        return [], False
+    for index, span in enumerate(spans):
+        for word in _WORD.findall(span[1])[:_MAX_MERGED] if plain[index] else ():
+            if word not in bundled:
+                bundled[word] = ctx.bundled(word, folder) is not None
+        if plain[index] and any(bundled[word] for word in _WORD.findall(span[1])[:_MAX_MERGED]):
+            if len(found) > _MAX_MERGED:
+                return found, True
+            found.append(without(index))
+    return found, False
+
+
 # $NAME, $1, $@, ${NAME}, ${NAME:-word} and the other forms that are empty when NAME is. Not ${NAME:?word}.
 _SHELL_USE = re.compile(r"(?<![\\$])\$(?:([A-Za-z_]\w*+|[1-9@*])"
                         r"|\{([A-Za-z_]\w*+|[1-9@*])(?::?([-=+])([^{}]*+)|(?!:?\?)[#%/^,:@][^{}]*+)?\})")
@@ -948,27 +989,31 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
     `known` holds the variables the shell has for certain. A line with another shell variable that nothing
     in it sets is also read with that variable empty."""
     flow, result = _Flow(path, "", ctx, folder), FileResult()
-    flow.unnamed, before = 0, ""
+    flow.unnamed, line, read = 0, 0, {""}
+    bundled: dict[str, bool] = {}
     for number, text in rows:
+        texts = [text]
         if UNEVALUATED in text:
             if not result.unread and any(UNEVALUATED in name for name in command_names(text, ctx)):
                 result.unread = unevaluated
-            text = text.replace(UNEVALUATED, "")
-        flow.text, flow.cwd = text, folder
-        flow.vars.clear()
-        flow.values.clear()
-        flow.exported.clear()
-        flow.script(parse_shell(text, ctx.clock))
-        empty = _without_unset(text, known) if "$" in text else text
-        if empty not in (text, before) and empty.strip():  # make may have read it empty in the row before.
-            flow.text, flow.cwd = empty, folder
-            flow.vars.clear()
-            flow.values.clear()
-            flow.exported.clear()
-            flow.script(parse_shell(empty, ctx.clock))
+            more, over = _without_merged(text, bundled, ctx, folder)
+            if over:  # What the interpreter runs is among texts that were not read.
+                result.unread = result.unread or unevaluated
+            texts = [text.replace(UNEVALUATED, ""), *more]
+        if number != line:  # The readings of one line share much: each text is read once.
+            line, read = number, {""}
+        for index, text in enumerate(texts):
+            for emptied, each in enumerate((text, _without_unset(text, known) if "$" in text else text)):
+                if (index or emptied) and each.strip() in read:
+                    continue
+                read.add(each.strip())
+                flow.text, flow.cwd = each, folder
+                flow.vars.clear()
+                flow.values.clear()
+                flow.exported.clear()
+                flow.script(parse_shell(each, ctx.clock))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
-        before = text
     result.deps = flow.deps
     result.unread = result.unread or (unnamed if flow.unnamed == 2 else "")
     result.partial = [unsure] if flow.unnamed == 1 else []

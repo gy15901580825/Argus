@@ -37,6 +37,10 @@ _FUNCTIONS = {"subst", "patsubst", "strip", "findstring", "filter", "filter-out"
 _OTHER_SHELLS = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}  # Shells the scan does not read.
 _SHELL_LOOKUP = {"shell", "which", "command", "type", "echo", "env", "||", ""}  # Words of a command that finds a shell.
 _CONDITIONALS = {"ifeq", "ifneq", "ifdef", "ifndef", "else", "endif"}
+# Variables make or a login shell always has: `ifdef` on one of them is not decided.
+_ALWAYS_SET = {"CURDIR", "MAKE", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKE_VERSION", "MAKE_HOST", "MAKE_COMMAND",
+               "MAKEOVERRIDES", "MAKECMDGOALS", "MAKEFILE_LIST", "SHELL", "HOME", "PATH", "USER", "LOGNAME", "PWD",
+               "OLDPWD", "TERM", "LANG", "TMPDIR", "HOSTNAME", "SHLVL"}
 _INCLUDES = {"include", "-include", "sinclude"}
 _DEFAULTS = {"MAKE": "make", "CC": "cc", "CXX": "g++", "CPP": "cc -E", "AR": "ar", "AS": "as", "LD": "ld",
              "RM": "rm -f", "SHELL": "/bin/sh", "CURDIR": "."}
@@ -365,6 +369,8 @@ class _Makefile:
         self.export_all = False
         self.blocks: list[list[int]] = []  # The conditionals the line being read is inside: decider and branch.
         self.alternatives: dict[int, int] = {}  # The ways each decider can fall.
+        self.verdicts: dict[int, list[bool | None]] = {}  # For each branch of a conditional: taken, when known.
+        self.usual: dict[int, int] = {}    # The way a conditional falls when nothing outside the skill sets a variable.
         self.rules: dict[str, list[_Rule]] = {}
         self.patterns: dict[str, list[tuple[str, _Rule]]] = {}  # By the text before `%`: the text after it.
         self.lengths: list[int] = []       # The lengths of the keys of `patterns`, in order.
@@ -516,6 +522,12 @@ class _Makefile:
                 raise _Limit
             # With each way the names can fall, when that is not too much to read.
             named = [number for number in chosen if number in first]
+            # What make runs when nothing outside the skill sets a variable. The other choices stay open.
+            usual = {number: self.usual[number] for number in every if number in self.usual}
+            for taken in itertools.product(*(range(ways[number]) for number in named)) if usual else ():
+                reading = _render(nodes, {**inside, **usual, **dict(zip(named, taken))})
+                self.tick(len(reading) >> 6)
+                found.setdefault(reading)
             if math.prod(ways[number] for number in named) * len(left) * len(text) > _FLIP_ROOM:
                 named = []
             for taken in itertools.product(*(range(ways[number]) for number in named)):
@@ -810,6 +822,19 @@ class _Makefile:
             self.vague = self.vague or vague
             self.keep(name, True, expanded)
 
+    def verdict(self, word: str, condition: str) -> bool | None:
+        """Whether make takes the branch of `ifdef NAME` or `ifndef NAME`, for a NAME that nothing in the skill
+        sets: the Makefile so far, the command and its environment. None when that is not known. The
+        environment outside the skill may set NAME, so the other branches are read as well."""
+        name = condition.strip()
+        if not word:
+            return True  # A plain `else`.
+        if word not in ("ifdef", "ifndef") or not _SHELL_NAME.fullmatch(name):
+            return None
+        if name in self.variables or name in _DEFAULTS or name in _ALWAYS_SET:
+            return None
+        return word == "ifndef"
+
     def directive(self, word: str, rest: str, override: bool) -> None:
         """`undefine`, `export` and `unexport` with names. `export` with an assignment is an assignment."""
         names = _names(self.expand(rest)).split()
@@ -949,19 +974,33 @@ class _Makefile:
             word, rest = (stripped.split(None, 1) + [""])[:2]
             if word in _CONDITIONALS or word.startswith(("ifeq(", "ifneq(")):
                 self.vague = True  # Every branch is read. Which one make takes is not worked out.
+                block = None
                 if word.startswith("if"):
                     number = len(self.deciders)
                     self.deciders[("block", number)] = number
-                    self.blocks.append([number, 0])
+                    block = [number, 0]
+                    self.blocks.append(block)
                     self.alternatives[number] = 2  # This branch, or none.
+                    self.verdicts[number] = []
                 elif word == "else" and self.blocks:
                     block = self.blocks[-1]
                     block[1] += 1
                     # A plain `else` is the last branch. After `else ifeq ...` none may be taken.
                     self.alternatives[block[0]] = max(self.alternatives[block[0]], block[1] + 1 + bool(rest.strip()))
                 elif word == "endif" and self.blocks:
-                    self.blocks.pop()
-                self.expand(rest)
+                    # The first branch that is taken for certain, when each one before it is not taken.
+                    number = self.blocks.pop()[0]
+                    verdicts = self.verdicts.pop(number, [None])
+                    known = verdicts[:verdicts.index(None)] if None in verdicts else verdicts
+                    if True in known:
+                        self.usual[number] = known.index(True)
+                    elif None not in verdicts:
+                        self.usual[number] = len(verdicts)  # No branch.
+                condition = self.expand(rest)
+                if block is not None and block[0] in self.verdicts:
+                    if word == "else":
+                        word, condition = (condition.split(None, 1) + ["", ""])[:2]
+                    self.verdicts[block[0]].append(self.verdict(word, condition))
                 continue
             if name := _DEFINE.match(stripped):
                 defined = (self.plain(name[1]), [])

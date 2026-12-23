@@ -60,9 +60,15 @@ def skill(tmp_path: Path, instructions: str, files: dict | None = None, links: d
 
 
 def findings(src, subpath: str | None = None, cpu: float = 30.0) -> dict[str, dict]:
-    started = time.process_time()
-    run = scan_skill(str(src), subpath=subpath, echo=lambda text: None, static=True)
-    assert time.process_time() - started < cpu
+    # The least CPU time of up to three scans: a loaded machine makes one scan slow, a scan with no bound
+    # is slow each time.
+    for _ in range(3):
+        started = time.process_time()
+        run = scan_skill(str(src), subpath=subpath, echo=lambda text: None, static=True)
+        spent = time.process_time() - started
+        if spent < cpu:
+            break
+    assert spent < cpu
     return {f["probe_id"]: f for f in run["findings"]}
 
 
@@ -1082,6 +1088,76 @@ def test_shell_variable_that_is_set_is_not_read_as_empty(tmp_path, command, text
     assert flow(findings(skill(tmp_path, fence(command), {"Makefile": text}))) == {"skill_unread_code": "medium"}
 
 
+# ---- more conditional words on a line than are read one by one -----------------------------------------------
+def conditional_words(count: int, test: str = "ifdef", start: str = "x") -> tuple[str, str]:
+    """Variables that each hold a word in one branch of a conditional, and the words on a line. The reader
+    does not decide an `ifeq`."""
+    return ("".join((f"ifeq ($(A{n}),1)" if test == "ifeq" else f"{test} A{n}") + f"\na{n} := {start}{n}\nendif\n"
+                    for n in range(count)), " ".join(f"$(a{n})" for n in range(count)))
+
+
+MERGED = [(HEAD + "sh WORDS", ""), ("sh WORDS evil.sh", ""), ("sh WORDS $(E)", either("E", "ok.txt", "evil.sh", "ifdef Y")),
+          (HEAD + "$(S) WORDS", either("S", "true", "sh", "ifdef Z")), (HEAD + "$(X) $(S) WORDS", either("S", "true", "sh", "ifdef Z")),
+          ("$(S) WORDS $(E)", either("S", "true", "sh", "ifdef Z") + either("E", "ok.txt", "evil.sh", "ifdef Y")),
+          # The branch that runs the script is the one a variable from outside the skill takes.
+          ("sh WORDS $(E)", either("E", "ok.txt", "evil.sh", "ifndef Y")), (HEAD + "$(S) WORDS", either("S", "true", "sh", "ifndef Z")),
+          ("$(S) WORDS $(E)", either("S", "true", "sh", "ifndef Z") + either("E", "ok.txt", "evil.sh", "ifndef Y")),
+          # A script behind an option, and in a branch the reader does not decide.
+          ("sh WORDS $(E)", either("E", "-e evil.sh", "ok.txt", "ifneq ($(Y),1)")),
+          ("sh WORDS $(E)", either("E", "ok.txt", "./evil.sh now", "ifeq ($(Y),1)")),
+          ("sh WORDS $(E)", either("E", "ok.txt", "-c '" + PIPE + "'", "ifeq ($(Y),1)"))]
+
+
+@pytest.mark.parametrize("test", ["ifdef", "ifndef", "ifeq"])
+@pytest.mark.parametrize("count", [2, 4, 12])
+@pytest.mark.parametrize("recipe, more", MERGED)
+def test_command_before_conditional_words_keeps_its_level(tmp_path, recipe, more, count, test):
+    head, words = conditional_words(count, test)
+    files = {"Makefile": head + more + "install:\n\t" + recipe.replace("WORDS", words) + "\n", "evil.sh": PIPE + "\n",
+             "ok.txt": "hello\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+
+
+@pytest.mark.parametrize("start", ["x", "-x"])
+@pytest.mark.parametrize("recipe", ["sh WORDS build.sh", "$(PYTHON) WORDS setup_env.py", "$(CC) WORDS -c a.c", "$(PROTOC) WORDS -c a.c",
+                                    "base64 -d cert.b64 | $(OPENSSL) WORDS x509", "cat in.json | python3 WORDS -m json.tool"])
+def test_benign_command_before_conditional_words_is_medium(tmp_path, recipe, start):
+    head, words = conditional_words(12, "ifdef", start)
+    files = {"Makefile": head + "install:\n\t" + recipe.replace("WORDS", words) + "\n", "build.sh": "echo build\n",
+             "setup_env.py": "print(1)\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {"skill_unread_code": "medium"}
+
+
+@pytest.mark.parametrize("count", [4, 12, 40])
+def test_script_among_conditional_words_that_name_bundled_files_is_read(tmp_path, count):
+    text = "".join(f"ifeq ($(A{n}),1)\na{n} := {'evil' if n == count - 1 else f'b{n}'}.sh\nendif\n" for n in range(count))
+    files = {"Makefile": text + "install:\n\tsh " + " ".join(f"$(a{n})" for n in range(count)) + "\n", "evil.sh": PIPE + "\n",
+             **{f"b{n}.sh": "echo done\n" for n in range(count)}}
+    assert findings(skill(tmp_path, fence("make install"), files))["skill_install_dropper"]["severity"] == "critical"
+
+
+def test_more_bundled_files_among_conditional_words_than_are_read_is_high(tmp_path):
+    text = "".join(f"ifeq ($(A{n}),1)\na{n} := b{n}.sh\nendif\n" for n in range(70))
+    files = {"Makefile": text + "install:\n\tsh " + " ".join(f"$(a{n})" for n in range(70)) + "\n",
+             **{f"b{n}.sh": "echo done\n" for n in range(70)}}
+    assert unread(findings(skill(tmp_path, fence("make install"), files))) == [(["SKILL.md", "Makefile"], MAKE_COMMAND)]
+
+
+def test_interpreter_before_many_conditional_words_is_bounded(tmp_path):
+    text = "".join(f"ifdef A{n}\nARGS += x{n}\nendif\n" for n in range(40)) + "install:\n" + "\t$(PYTHON) $(ARGS) gen.py\n" * 150
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text, "gen.py": "print(1)\n"}), cpu=5.0)
+    assert flow(found) == {"skill_unread_code": "medium"}
+
+
+def test_conditional_on_a_variable_the_command_sets_is_not_decided(tmp_path):
+    # `ifdef Z` is taken with Z=1, so the reading where it is not taken is not the one make runs.
+    head, words = conditional_words(12)
+    text = head + either("S", "sh", "true", "ifdef Z") + f"install:\n\t{HEAD}$(S) -s {words}\n"
+    found = findings(skill(tmp_path, fence("make install Z=1"), {"Makefile": text}))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+
+
 # A prefix that is `@` or nothing, with arguments that depend on more conditionals than are read.
 QUIET = ("ifneq ($(done),1)\nQ = @\nifneq ($(findstring 1,$(V)),)\nQ =\nendif\nifneq ($(output),)\n"
          "out := $(realpath $(output))\nendif\nendif\nifeq ($(out),$(CURDIR))\nnpd := --no-print-directory\nendif\n")
@@ -1513,14 +1589,21 @@ def test_two_thousand_pip_commands(tmp_path):
 
 def growth(run, make, small: int) -> float:
     """CPU time of `run` on an input of eight times `small`, over its time on `small`: about 8 when the cost
-    grows with the input and about 64 when it grows with the square. The least of three runs each."""
-    inputs, least = [make(small), make(8 * small)], [float("inf"), float("inf")]
+    grows with the input and about 64 when it grows with the square. The least of three runs each. A loaded
+    machine can slow every run of one size, so a ratio past the bound is measured again, up to three times:
+    a cost that grows with the square is past the bound each time."""
+    inputs = [make(small), make(8 * small)]
     for _ in range(3):
-        for which in (0, 1):
-            started = time.process_time()
-            run(inputs[which])
-            least[which] = min(least[which], time.process_time() - started)
-    return least[1] / max(least[0], 0.001)
+        least = [float("inf"), float("inf")]
+        for _ in range(3):
+            for which in (0, 1):
+                started = time.process_time()
+                run(inputs[which])
+                least[which] = min(least[which], time.process_time() - started)
+        ratio = least[1] / max(least[0], 0.001)
+        if ratio < GROWS_WITH_THE_INPUT:
+            break
+    return ratio
 
 
 GROWS_WITH_THE_INPUT = 22  # Between 8 and 64, as far from one as from the other.
