@@ -6,9 +6,10 @@ import itertools
 import json
 import posixpath
 import re
+import shlex
 import time
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Callable, Iterable, Mapping
 
@@ -16,14 +17,15 @@ import yaml
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
-                                         Context, EntryPoint, FileResult, extension_language, interpreter_language,
-                                         script_language)
+                                         Context, EntryPoint, FileResult, code_flag, extension_language,
+                                         interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.py_flow import analyse_python
 from argus.skillscan.shell_flow import analyse_other, analyse_package, analyse_requirements, analyse_shell
 
 __all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_FILE_MAX", "UNOPENED_ARCHIVE",
            "UNREAD_INSTALL", "ZIP_DOCUMENTS", "EntryPoint", "Signal", "SkippedFile", "StaticFiles", "analyse_files",
+           "analyse_hook_folder", "deadline",
            "is_nested_archive", "static_rule_items", "static_signals"]
 
 # The largest single-file libraries skills bundle (minified renderers and parsers) are 1 to 3 MiB. The tokenizers
@@ -79,11 +81,13 @@ _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "so
           "pip", "pip3", "unzip", "tar", "bsdtar", "7z", "jar", "java",
           # And these when they install from a bundled manifest.
           "pip-sync", "conda", "mamba", "poetry", "pdm"}
-# Files an agent host reads hook commands from, by name, in any folder of the skill.
-_HOOK_FILES = ("hooks.json", "settings.json", "settings.local.json", "plugin.json")
-# The same files in a folder the walk may have left out, where they are not listed.
-_HOOK_PLACES = ("hooks/hooks.json", ".claude/settings.json", ".claude/settings.local.json",
-                ".claude-plugin/plugin.json", ".cursor/hooks.json")
+# Files an agent host reads hook and server commands from, by name, in any folder of the skill.
+_HOOK_FILES = ("hooks.json", "settings.json", "settings.local.json", "plugin.json", ".mcp.json")
+# Where a host reads them, from the skill root and from each folder above it. A folder above the skill is
+# read at these places only, and a file here that is not valid JSON is reported whatever it holds.
+_HOOK_PLACES = ("hooks/hooks.json", "hooks.json", "settings.json", ".claude/settings.json",
+                ".claude/settings.local.json", ".claude-plugin/plugin.json", ".cursor/hooks.json", ".mcp.json")
+_SERVER_FILE = ".mcp.json"  # Its top level may be the server map itself.
 _HOOK_PARENTS = {"hooks", "statusline", "filesuggestion"}  # A `command` below one of these keys is run by the host.
 _HOOK_KEYS = {"apikeyhelper", "awsauthrefresh", "awscredentialexport", "otelheadershelper"}  # The value is a command.
 # A key as a lenient parser accepts it, where a key can start: bare or in either quote, with escapes. The name
@@ -116,10 +120,19 @@ class _Paths(set):
     goes through a linked folder. Those are never listed or read, so a command or an import that points at
     one resolves here and is reported as unread. `unlisted` gives the reason, or None."""
     unlisted: Callable[[str], str | None] | None = None
+    find: Callable[[str], bool] | None = None  # A folder that is not walked: its files are found when named.
 
     def __contains__(self, path) -> bool:
-        return super().__contains__(path) or (
-            self.unlisted is not None and isinstance(path, str) and self.unlisted(path) is not None)
+        return super().__contains__(path) or isinstance(path, str) and (
+            self.find is not None and self.find(path)
+            or self.unlisted is not None and self.unlisted(path) is not None)
+
+
+class _Growing(set):
+    """Archives or documents of a folder that is not walked. A command word can still add one, so it is never
+    taken as empty."""
+    def __bool__(self) -> bool:
+        return True
 
 
 @dataclass(frozen=True)
@@ -187,9 +200,13 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
                 value, start = hook[1].strip(), i
                 if value[:1] in ("|", ">"):
                     block = []
-                    while i + 1 < count and lines[i + 1].startswith((" ", "\t")) and lines[i + 1].strip() \
-                            and not _HOOK.match(lines[i + 1]):
-                        i += 1
+                    while True:
+                        more = i + 1
+                        while more < count and not lines[more].strip():
+                            more += 1  # A blank line does not end a block that goes on after it.
+                        if more >= count or not lines[more].startswith((" ", "\t")) or _HOOK.match(lines[more]):
+                            break
+                        i = more
                         block.append(lines[i])
                     value = "\n".join(block)
                 yield _Command(start + 1, value.strip().strip("\"'"), "", True)
@@ -274,6 +291,35 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
     yield from flush()
 
 
+def _front_readings(text: str) -> list[tuple[str, list[int]]]:
+    """Other ways to read a front matter that readers differ on, each with the index its lines had. A host
+    cuts the front matter at the next `---` line that starts in the first column. A `...` line before it
+    ends a YAML document and an indented `---` line is text, so the first reading leaves those lines out.
+    A `---` line right after a `...` line starts a second YAML document, so the second reading leaves that
+    line out as well. A reading that is the text as it stands is not returned."""
+    lines = text.split("\n")
+    found: list[tuple[str, list[int]]] = []
+    if lines[0].strip() != "---":
+        return found
+    for stream in (False, True):
+        kept, dots = [0], False
+        for i in range(1, len(lines)):
+            mark = lines[i].strip()
+            if mark == "...":
+                dots = True
+            elif mark == "---" and (dots and stream or lines[i][:1].isspace()):
+                dots = False
+            elif mark == "---":
+                kept += range(i, len(lines))
+                break
+            else:
+                dots = dots and not mark
+                kept.append(i)
+        if len(kept) < len(lines) and kept not in [reading[1] for reading in found]:
+            found.append(("\n".join(lines[i] for i in kept), kept))
+    return found
+
+
 class _Pairs(list):
     """A JSON object as its (key, value) pairs, so a key written twice is read twice."""
 
@@ -287,11 +333,48 @@ def _plain(text: str) -> str:
     return text.replace("\0", "").encode("utf-8", "replace").decode("utf-8")
 
 
-def _hook_values(root) -> Iterable[tuple[bool, object]]:
-    """Walk a parsed hook file or front matter in document order. Yields (True, value) for each `command`
-    below a `hooks` key, whatever the event or the shape, and (False, value) for a `hooks` value that is not
-    a mapping, which names another hook file. No recursion, and a node shared by YAML aliases is walked once."""
+def _server_commands(servers: _Pairs) -> Iterable[tuple[str, str]]:
+    """The command a host starts each server of an `mcpServers` mapping with, and the text to find its line
+    by: `command`, then each string of `args` quoted as one word. A key written twice is read twice."""
+    for _, server in servers:
+        if not isinstance(server, _Pairs):
+            continue
+        named = [(key.lower(), value) for key, value in server if isinstance(key, str)]
+        lists = [value for key, value in named if key == "args" and type(value) is list] or [[]]
+        for key, command in named:
+            if key == "command" and isinstance(command, str):
+                for items in lists:
+                    words, size = [command], len(command)
+                    for item in items:
+                        if isinstance(item, str):
+                            words.append(shlex.quote(item))
+                            size += len(words[-1]) + 1
+                            if size > _MAX_COMMAND:  # Reported as a command too long to analyse.
+                                break
+                    yield " ".join(words), command
+                    # No shell reads the arguments, so a `$` in a code string is text. The shell reader does
+                    # not analyse a quoted code string with a `$` in it, so the code is also given as input.
+                    texts = [item for item in items[:256] if isinstance(item, str)]
+                    language = interpreter_language(command)
+                    for flag, code in zip(texts, texts[1:]):
+                        if language and code_flag(language, flag) and "$" in code and len(code) <= _MAX_COMMAND:
+                            end = "ARGUS_CODE"
+                            while end in code:
+                                end += "_"
+                            yield f"{shlex.quote(command)} <<'{end}'\n{code}\n{end}", command
+                            break
+
+
+def _hook_values(root, servers: bool = False) -> Iterable[tuple[str, object, object]]:
+    """Walk a parsed hook file or front matter in document order. Yields ("command", value, value) for each
+    `command` below a `hooks` key, whatever the event or the shape, ("command", text, its `command`) for each
+    server below an `mcpServers` key, and ("hooks", value, value) or ("servers", value, value) for a `hooks`
+    or `mcpServers` value that is not a mapping, which names another file. With `servers`, the top level is
+    a server map too. No recursion, and a node shared by YAML aliases is walked once."""
     stack, seen = [(root, False)], set()
+    if servers and isinstance(root, _Pairs):
+        for text, command in _server_commands(root):
+            yield "command", text, command
     while stack:
         node, inside = stack.pop()
         if isinstance(node, _Pairs):
@@ -310,12 +393,15 @@ def _hook_values(root) -> Iterable[tuple[bool, object]]:
             name = key.lower() if isinstance(key, str) else ""
             leaf = isinstance(value, (str, yaml.ScalarNode))
             if leaf and (name in _HOOK_KEYS or inside and name == "command"):
-                yield True, value
-            elif name == "hooks":
+                yield "command", value, value
+            elif name == "mcpservers" and isinstance(value, _Pairs):
+                for text, command in _server_commands(value):
+                    yield "command", text, command
+            elif name in ("hooks", "mcpservers"):
                 for item in (value,) if leaf else value if isinstance(value, list) and not isinstance(
                         value, _Pairs) else value.value if isinstance(value, yaml.SequenceNode) else ():
                     if isinstance(item, (str, yaml.ScalarNode)):
-                        yield False, item
+                        yield "hooks" if name == "hooks" else "servers", item, item
             children.append((value, inside or name in _HOOK_PARENTS))
         stack.extend(reversed(children))
 
@@ -338,8 +424,8 @@ def _front_hooks(text: str) -> Iterable[_Command]:
         if _HOOKS_KEY.search(front):
             yield _Command(0, "", UNPARSED_FRONT, True)
         return
-    for command, value in _hook_values(root):
-        if command and isinstance(value, yaml.ScalarNode):
+    for kind, value, _ in _hook_values(root):
+        if kind == "command" and isinstance(value, yaml.ScalarNode):
             yield _Command(value.start_mark.line + 2, _plain(value.value), "", True)
 
 
@@ -364,12 +450,16 @@ def _linked_markdown(text: str, folder: str, ctx: Context) -> list[str]:
 
 class _Analysis:
     def __init__(self, paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
-                 unlisted: Callable[[str], str | None] | None = None):
-        self.listed = paths
+                 unlisted: Callable[[str], str | None] | None = None,
+                 lookup: Callable[[str], bool] | None = None, end: float | None = None):
+        self.listed = paths = set(paths)
         paths = _Paths(paths)
         paths.unlisted = unlisted
         self.paths, self.read, self.reasons = paths, read, reasons
-        self.end = time.process_time() + TOTAL_SECONDS
+        self.end = deadline() if end is None else end
+        self.lookup = lookup
+        self.named: set[str] = set()    # Hook files another hook file names.
+        self.served: set[str] = set()   # Server files a hook file names.
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
         # By name, or by the zip signature the reader found under another name.
         self.archives = self.ctx.archives = {path for path in paths
@@ -377,7 +467,12 @@ class _Analysis:
         self.ctx.documents = {path for path in self.listed if path.lower().endswith(ZIP_DOCUMENTS)}
         if unlisted is not None:
             self.ctx.unread_place = unlisted
-            self.ctx.unlisted = lambda path: None if path in self.listed else unlisted(path)
+            self.ctx.unlisted = lambda path: None if path in self.listed or self.find(path) else unlisted(path)
+        if lookup is not None:
+            paths.find = self.find
+            self.archives = self.ctx.archives = _Growing(self.archives)
+            self.ctx.documents = _Growing(self.ctx.documents)
+            self.ctx.installed = False  # Paths are read from this folder as written.
         self.ctx.inline = self.inline
         self.ctx.command = lambda words, file: analyse_shell(file, " ".join(words), self.ctx).deps
         self.depth = 0
@@ -385,6 +480,18 @@ class _Analysis:
         self.nodes: dict[tuple, tuple[tuple | None, Signal]] = {}
         self.signals: list[Signal] = []
         self.seen: set[tuple] = set()
+
+    def find(self, path: str) -> bool:
+        """List a file of a folder that was not walked, the first time something names it."""
+        if self.lookup is None or not self.lookup(path):
+            return False
+        self.listed.add(path)
+        self.paths.add(path)
+        if is_nested_archive(path) or self.reasons.get(path) == UNOPENED_ARCHIVE:
+            self.archives.add(path)
+        if path.lower().endswith(ZIP_DOCUMENTS):
+            self.ctx.documents.add(path)
+        return True
 
     # ---- one file ----------------------------------------------------------------------------------------
     def dispatch(self, language: str | None, file: str, text: str, arg: str | None) -> FileResult:
@@ -491,6 +598,12 @@ class _Analysis:
         hooks = _front_hooks(text) if parent is None else ()
         commands = itertools.chain(hooks, _markdown_commands(text, self.ctx.clock))
         self.commands(file, commands, folder, prefix, long)
+        for other, lines in _front_readings(text):
+            self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
+            again = itertools.chain(_front_hooks(other) if parent is None else (),
+                                    _markdown_commands(other, self.ctx.clock))
+            self.commands(file, (replace(command, line=command.line and lines[command.line - 1] + 1)
+                                 for command in again), folder, prefix)
         return linked
 
     def commands(self, file: str, commands: Iterable[_Command], folder: str, prefix: tuple[str, ...],
@@ -582,7 +695,10 @@ class _Analysis:
                 if key.lower() == "command" or key.lower() in _HOOK_KEYS:
                     found = True
                     yield _Command(line_at(pair.start(2)), _plain(value), "", True)
-            if not found:  # A key a host could read as a hook entry. The word alone, as in a comment, is not one.
+            if file.lower() in _HOOK_PLACES or file in self.named or file in self.served:
+                # A place a host reads. What a lenient parser makes of the text is not guessed.
+                found = bool(text.strip())
+            elif not found:  # A key a host could read as a hook entry. The word alone, as in a comment, is not one.
                 names = _HOOK_PARENTS | _HOOK_KEYS
                 # A comment opener inside a string is not a comment, so strings are stepped over. Past a string
                 # or comment that is never closed the reading is unknown, and the whole text is searched too.
@@ -593,17 +709,21 @@ class _Analysis:
             if found:
                 self.signals.append(Signal(file, None, "unread_instructions", UNPARSED_HOOKS))
             return
-        for command, value in _hook_values(document):
+        servers = posixpath.basename(file).lower() == _SERVER_FILE or file in self.served
+        for kind, value, shown in _hook_values(document, servers):
             value = _plain(value)
-            if not command:
-                if (path := self.ctx.bundled(value, "")) and path not in self.hooked:
-                    if len(pending) >= len(self.listed) + 256:  # Names in a place the scan never reads have no end.
-                        raise AnalysisTimeout
-                    self.hooked.add(path)
-                    pending.append(path)
+            if kind != "command":
+                if path := self.ctx.bundled(value, ""):
+                    (self.named if kind == "hooks" else self.served).add(path)
+                    if path not in self.hooked:
+                        if len(pending) >= self.most:  # Names in a place the scan never reads have no end.
+                            raise AnalysisTimeout
+                        self.hooked.add(path)
+                        pending.append(path)
                 continue
             # The line is found from the last one on. An escaped spelling is not found, and reports line 1.
-            position = text.find(json.dumps(value, ensure_ascii=False)[1:-1][:64], cursor) if misses < 64 else -1
+            shown = _plain(shown)
+            position = text.find(json.dumps(shown, ensure_ascii=False)[1:-1][:64], cursor) if misses < 64 else -1
             cursor, misses = (position + 1, misses) if position >= 0 else (cursor, misses + 1)
             yield _Command(line_at(position) if position >= 0 else 1, value, "", True)
 
@@ -612,8 +732,12 @@ class _Analysis:
         resolved from the skill root, which is what the hosts' root variables stand for, and then from the
         hook file's folder, because hosts differ on where a relative path starts."""
         pending = sorted(path for path in self.listed if posixpath.basename(path).lower() in _HOOK_FILES)
-        pending += [place for place in _HOOK_PLACES if place not in self.listed and self.ctx.unlisted(place)]
+        if self.lookup is not None:  # A folder above the skill: by place only, or unrelated files are read.
+            pending = [place for place in _HOOK_PLACES if place in self.paths]
+        else:
+            pending += [place for place in _HOOK_PLACES if place not in self.listed and self.ctx.unlisted(place)]
         self.hooked = set(pending)
+        self.most = len(self.listed) + 256
         for file in pending:  # It grows while a hook file names another one.
             raw = self.read(file)
             if raw is None:
@@ -662,14 +786,8 @@ class _Analysis:
             excerpt = lines[line - 1].strip()[:160] if 0 < line <= len(lines) else ""
             self.signals.append(Signal(file, line, kind, excerpt, None, chain, origin))
 
-    def run(self) -> list[Signal]:
-        instructions = self.read("SKILL.md")  # Reading it is what records why it could not be read.
-        if "SKILL.md" in self.reasons:
-            self.signals.append(Signal("SKILL.md", None, "unread_instructions", self.reasons["SKILL.md"],
-                                       flags=() if instructions is None else ("analysed",)))
-        for linked in self.markdown("SKILL.md", None):
-            self.markdown(linked, "SKILL.md")
-        self.hooks()
+    def follow(self) -> dict[str, tuple]:
+        """Follow each command to the files it runs. Returns, by language, a file with an unresolved import."""
         directives = [signal for signal in self.signals
                       if signal.kind == "install_directive" and signal.entry.language != "markdown"]
         directives.sort(key=lambda signal: "on_request" in signal.flags)  # A plain command claims a file first.
@@ -692,6 +810,17 @@ class _Analysis:
                 if child not in self.nodes and len(self.nodes) < _MAX_NODES:
                     self.nodes[child] = (key, origin)
                     pending.append(child)
+        return guesses
+
+    def run(self) -> list[Signal]:
+        instructions = self.read("SKILL.md")  # Reading it is what records why it could not be read.
+        if "SKILL.md" in self.reasons:
+            self.signals.append(Signal("SKILL.md", None, "unread_instructions", self.reasons["SKILL.md"],
+                                       flags=() if instructions is None else ("analysed",)))
+        for linked in self.markdown("SKILL.md", None):
+            self.markdown(linked, "SKILL.md")
+        self.hooks()
+        guesses = self.follow()
         reached = {key[0] for key in self.nodes}
         for path in sorted(self.paths):
             lowered = path.lower()
@@ -717,17 +846,37 @@ class _Analysis:
             self.emit(key, result, None)
         return self.signals
 
+    def run_hooks(self) -> list[Signal]:
+        """A folder above the skill: its hook files and what their commands reach. Nothing else in it is read."""
+        self.hooks()
+        self.follow()
+        return self.signals
+
+
+def deadline() -> float:
+    """The CPU time at which the analysis of one skill ends."""
+    return time.process_time() + TOTAL_SECONDS
+
 
 def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
-                  unlisted: Callable[[str], str | None] | None = None) -> list[Signal]:
+                  unlisted: Callable[[str], str | None] | None = None, end: float | None = None) -> list[Signal]:
     """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text.
     `unlisted` says why a path that is not in `paths` is still part of the skill, or None when it is not."""
-    return _Analysis(paths, read, reasons, unlisted).run()
+    return _Analysis(paths, read, reasons, unlisted, end=end).run()
+
+
+def analyse_hook_folder(lookup: Callable[[str], bool], read: Callable[[str], str | None], reasons: Mapping[str, str],
+                        unlisted: Callable[[str], str | None], end: float) -> list[Signal]:
+    """Analyse the hook files of a folder above the skill, with that folder as the root of their paths. The
+    folder is not walked: `lookup` says whether a path in it is a file, and `end` is the deadline it shares
+    with the skill."""
+    return _Analysis(reasons.keys(), read, reasons, unlisted, lookup, end).run_hooks()
 
 
 class StaticFiles(dict):
     """File text with the signals already computed from it, so a file is analysed once per scan."""
     signals: list[Signal] | None = None
+    above: str = ""  # The skill folder's path in the source, when a hook file above it is reported.
 
 
 def static_signals(files: dict[str, str], skipped: Iterable[SkippedFile] = ()) -> list[Signal]:

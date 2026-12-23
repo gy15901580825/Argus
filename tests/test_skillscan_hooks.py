@@ -191,7 +191,7 @@ def test_reports_of_a_hook_file_in_a_folder_are_not_repeated(tmp_path):
      "hooks/hooks.json": json.dumps(nested("echo done"))},
     {"SKILL.md": block_front("echo done")},
     {"SKILL.md": flow_front("echo done")},
-    {"settings.json": "{{ settings_template }}\n"},     # Not JSON, and nothing in it names a hook or a command.
+    {"templates/settings.json": "{{ settings_template }}\n"},  # Not JSON, and it names no hook or command.
     {"config/settings.json": '{\n  // editor settings\n  "editor.tabSize": 2,\n}\n'},
     {"hooks.json": ""},
     {"plugin.json": json.dumps({"name": "p", "version": "1.0.0", "commands": ["./commands"]})},
@@ -370,9 +370,9 @@ def test_front_matter_ends_at_the_next_dashes_line(tmp_path, newline):
     assert UNPARSED_FRONT in [note["excerpt"] for note in unread(found, "high")]
     assert [item["chain"] for item in dropper(scan("before", "name: hook-probe\n" + hook + "...\n"))] == [["SKILL.md"]]
     assert [item["chain"] for item in dropper(scan("plain", "name: hook-probe\n" + hook))] == [["SKILL.md"]]
-    # Without a hooks key, a `...` line is not reported, and the result is what it was before hooks were read.
+    # Without a hooks key, a `...` line is not reported, and a command after it is read as it is without the line.
     found = scan("command", "name: hook-probe\n...\nsetup: %s\n" % PIPE)
-    assert levels(found) == {"skill_requested_dangerous_action": "medium"}
+    assert levels(found) == {"skill_install_dropper": "critical", "skill_requested_dangerous_action": "medium"}
     assert levels(scan("none", "name: hook-probe\n...\ndescription: Formats markdown about webhooks.\n")) == {}
     assert levels(scan("end", "name: hook-probe\ndescription: Formats markdown.\n...\n")) == {}
 
@@ -493,9 +493,10 @@ def test_hook_file_the_reader_refuses_is_high(tmp_path, data, reason):
     "{'\\x68\\x6fok': 1, '\\u0068\\x6f\\u006Fk\\x73x': 2, '\\xZZhooks': 3, 'hooks\\u12': 4, \\x68: 5}",
 ], ids=["comment", "rule name", "other keys", "names in a comment", "not json at all", "comment with a colon",
         "value with a colon", "comment after a pair", "keys inside strings and comments", "escapes that spell other names"])
-@pytest.mark.parametrize("file", [".vscode/settings.json", "settings.json", "hooks/hooks.json"])
+@pytest.mark.parametrize("file", [".vscode/settings.json", "config/settings.json", "tools/hooks/hooks.json"])
 def test_file_that_is_not_json_and_only_mentions_hooks_is_clean(tmp_path, file, text):
-    """The word in a comment, a rule name or another key is not a hook entry."""
+    """The word in a comment, a rule name or another key is not a hook entry. These files match by name only:
+    at a place a host reads, a file that is not valid JSON is reported whatever it holds."""
     assert levels(findings(build(tmp_path, {file: text}))) == {}
 
 
@@ -655,8 +656,8 @@ def test_what_hostile_hook_files_report(tmp_path):
     # Too deep, and no command can be read: high, because the text has a hooks key.
     assert unread(scan("deep hooks objects, cut short"), "high")[0]["excerpt"] == UNPARSED_HOOKS
     assert unread(scan("not json"), "high")[0]["excerpt"] == UNPARSED_HOOKS
-    # Nothing in it names a hook or a command.
-    assert levels(scan("deep arrays")) == {}
+    # Too deep to parse, at a place a host reads: high whatever it holds.
+    assert unread(scan("deep arrays"), "high")[0]["excerpt"] == UNPARSED_HOOKS
     # The limits of SKILL.md: 4,000 commands, and 65,536 characters in one.
     assert unread(scan("20,000 commands"), "high")[0]["excerpt"] == "Analysis deadline exceeded"
     assert unread(scan("one command of 1 MB"), "medium")[0]["excerpt"] == LONG_COMMAND
