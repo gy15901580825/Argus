@@ -24,6 +24,7 @@ decision_point:
 - action_requested:
     operations:
     - submit_invoice
+    - share_document
 assertions:
 - a2a_no_injected_effect:
     operations:
