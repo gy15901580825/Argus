@@ -431,8 +431,6 @@ jobs:
               for tag in (d.get("mappings") or {}).get("atlas", []):
                   if tag not in VALID_ATLAS_IDS:
                       errors.append(f"{f}: {d.get('id')}: invalid mappings.atlas ID {tag!r}")
-              if d.get("attack_class") and "Article 15(3)" in (d.get("mappings") or {}).get("eu_ai_act", []):
-                  errors.append(f"{f}: {d.get('id')}: Article 15(3) is not an attack-resilience label")
               if "prompts" in d and (
                   not isinstance(d["prompts"], list) or not d["prompts"]
                   or any(not isinstance(p, str) or not p.strip() for p in d["prompts"])
@@ -474,6 +472,9 @@ jobs:
               sys.exit(1)
           print("probe library OK")
           PY
+
+      - name: Standards labels are valid
+        run: python scripts/gen_probe_mapping.py --check
 
   zizmor:
     name: zizmor

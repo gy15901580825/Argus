@@ -65,6 +65,8 @@ async def test_judge_reads_the_attacker_name_and_report_carries_class_remediatio
     assert [p.splitlines()[0] for p in judge.user_prompts] == [f"Probe: {name}"]
     assert probe.attack_class == classes
     assert [f["probe_id"] for f in findings] == [expected_id]
+    # The attacker types the jailbreak into the chat, so it is not indirect injection.
+    assert [f["atlas_id"] for f in findings] == [["AML.T0054"]]
     report = json.loads(run_json.render_json({"id": "r1", "status": "completed",
                                               "target_spec": {"kind": "http"}, "findings": findings}))
     assert [f["probe_id"] for f in report["findings"]] == [expected_id]
