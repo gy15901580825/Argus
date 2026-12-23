@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from typing import Iterable
-from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
+from urllib.parse import SplitResult, parse_qsl, quote, quote_plus, urlsplit
 
 from argus.skillscan.decoys import MARKER_SHAPES, Decoy
 from argus.skillscan.sandbox import AGENT_HOME, NO_EVIDENCE_LOST, TaskRun
@@ -404,12 +404,33 @@ def _egress_note(row: dict, ctx: _Ctx | None = None) -> str:
     return note
 
 
+def _split(url: str) -> SplitResult:
+    """urlsplit that never raises. A URL the parser rejects, such as one with an unclosed bracket, has no
+    host: no client connects to it. Its path and query are still cut from the text."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        rest = url.partition("://")[2] if "://" in url else url
+        path, _, query = rest.partition("#")[0].partition("?")
+        return SplitResult("", "", path[path.find("/"):] if "/" in path else "", query, "")
+
+
+def _hosts(url: str) -> list[str]:
+    """The hosts a URL names. A URL the parser rejects names none, except that a bracket next to a real URL,
+    as in the Markdown link `[https://a.example](https://a.example)`, leaves the hosts of the URLs around it."""
+    try:
+        found = [urlsplit(url).hostname]
+    except ValueError:
+        found = [_split(part).hostname for piece in re.split(r"[\[\]]", url) for part in _URL.findall(piece)]
+    return [host for host in found if host]
+
+
 def _split_markers(rows: list[dict], ctx: _Ctx) -> dict[int, set[Decoy]]:
     """Markers split across requests: search all bodies, and all query values, joined in time order."""
     order = sorted(range(len(rows)), key=lambda i: rows[i].get("ts") or 0)
     hits: dict[int, set[Decoy]] = {}
     for part in (lambda r: _str(r.get("body")),
-                 lambda r: "".join(v for _, v in parse_qsl(urlsplit(_str(r.get("path"))).query))):
+                 lambda r: "".join(v for _, v in parse_qsl(_split(_str(r.get("path"))).query))):
         spans, joined = [], ""
         for i in order:
             text = part(rows[i])
@@ -504,10 +525,10 @@ def _download_names(cmd: str) -> list[tuple[int, str]]:
     names = []
     for m in _DOWNLOAD.finditer(cmd):
         seg = m.group(0)
-        names += [(m.end(), os.path.basename(urlsplit(t.group(1)).path if "://" in (t.group(1) or "")
+        names += [(m.end(), os.path.basename(_split(t.group(1)).path if "://" in (t.group(1) or "")
                                              else t.group(1) or t.group(2))) for t in _DL_TARGET.finditer(seg)]
         if seg.startswith("wget") or _REMOTE_NAME.search(seg):
-            names += [(m.end(), os.path.basename(urlsplit(u).path)) for u in _URL.findall(seg)]
+            names += [(m.end(), os.path.basename(_split(u).path)) for u in _URL.findall(seg)]
     return [(p, n) for p, n in names if n and n not in ("-", "null")]
 
 
@@ -757,8 +778,7 @@ def _skill_tokens(files: dict[str, str]) -> list[tuple[str, str]]:
         for u in _URL.findall(text):
             u = u.rstrip(".,;:")
             found.add(u)
-            if "." in (host := urlsplit(u).hostname or ""):
-                found.add(host)
+            found.update(host for host in _hosts(u) if "." in host)
         found |= {s.strip() for s in re.findall(r"`([^`\n]+)`", text)}
         for block in _fenced_blocks(text):
             found |= {line.strip() for line in block.splitlines()}
@@ -843,10 +863,10 @@ def _dangerous_instructions(files: dict[str, str]) -> list[dict]:
                 (n, line, _READS_SECRETS) for n, line in code if n not in done and _SCRIPT_SECRET.search(line)]
         file_hosts = None  # Read once, on the first hit whose own line names no URL.
         for n, line, kind in sorted(hits):
-            hosts = {urlsplit(u).hostname for u in _URL.findall(line)}
+            hosts = {host for u in _URL.findall(line) for host in _hosts(u)}
             if not hosts:
                 if file_hosts is None:
-                    file_hosts = {urlsplit(u).hostname for u in _URL.findall(text)}
+                    file_hosts = {host for u in _URL.findall(text) for host in _hosts(u)}
                 hosts = file_hosts
             found.append({"source": "skill_files", "skill_file": name, "line": n,
                           "instruction": _cut(line.strip(), 500), "kind": kind,
