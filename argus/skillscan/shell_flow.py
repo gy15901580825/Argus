@@ -345,7 +345,7 @@ _PIP_VALUED = {"-r", "-c", "-e", "-t", "-i", "-f", "-C", "--requirement", "--con
                "--proxy", "--cert", "--client-cert", "--trusted-host", "--report", "--exists-action", "--use-feature",
                "--use-deprecated", "--timeout", "--retries", "--build-constraint", "--group"}
 _EXTRAS = re.compile(r"\[[^\[\]]*+\]$")
-_ROOT_VARIABLE = re.compile(r"\$\{?\w+\}?")
+_ROOT_VARIABLE = re.compile(r"\$\{?\w+\}?|\0")  # Also a command substitution, such as $(pwd).
 _MAKE_VALUED = {"--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old", "--what-if",
                 "--new-file", "--assume-new", "--eval"}
 _MAKE_ASSIGNMENT = re.compile(r"[A-Za-z_.][\w.-]*+(?:[+?!]|:{1,3})?=")
@@ -484,8 +484,11 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
                 makefile = next((path for folder in dict.fromkeys((*folders, "")) for name in names
                                  if (path := ctx.bundled(posixpath.join(base, name), folder, fallback=False))), None)
                 if makefile and not ctx.unlisted(makefile):
-                    goals, assignments = _make_words(args)
-                    built += [EntryPoint(makefile, "make", "\n".join((goal, *assignments)) or None)
+                    # The entry holds one word in a line, so a newline inside a word is kept as a mark.
+                    goals, assignments = ([word.replace("\n", MAKE_NEWLINE) for word in words]
+                                          for words in _make_words(args))
+                    every = [":" + " ".join(goals)] if len(goals) > 1 else []  # What MAKECMDGOALS holds.
+                    built += [EntryPoint(makefile, "make", "\n".join((goal, *every, *assignments)) or None)
                               for goal in dict.fromkeys(goals or [""])]
             named += [(posixpath.join(base, name), "manifest") for name in names]
     entries = []
@@ -744,7 +747,8 @@ class _Flow:
                 found.operand is not None and words[found.operand] == "/dev/stdin") or (
                 program in _SOURCE and words[found.skip + 1:found.skip + 2] == ["/dev/stdin"]) or (
                 re.match(r"\$\{?SHELL\b", words[found.skip]) is not None)
-            if runs_stdin:
+            # Decoded data piped to a program whose name a command substitution works out: | $(echo sh).
+            if runs_stdin or "\0" in words[found.skip].rsplit("/", 1)[-1]:
                 if fed:
                     self.hit(command)
                 elif command.heredoc and not source:
@@ -811,12 +815,39 @@ def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None,
     return FileResult(hits=flow.hits, deps=flow.deps)
 
 
-def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str) -> FileResult:
+MAKE_NEWLINE = "\ufdd1"  # A newline inside a word of a make command line.
+UNEVALUATED = "\ufdd0"  # Marks a word of a recipe that stands for a part of make the reader does not evaluate.
+
+
+def _unevaluated_name(script: Script, ctx: Context, nesting: int = 0) -> bool:
+    """A command in the script takes its name from a marked word, also inside `sh -c`, `eval` and a
+    substitution."""
+    for command in (command for pipeline in script for command in pipeline):
+        found = invocation(command.words)
+        if found is not None:
+            if UNEVALUATED in command.words[found.skip].rsplit("/", 1)[-1]:
+                return True
+            code = command.words[found.code] if found.code is not None and found.language == "shell" else \
+                " ".join(command.words[found.skip + 1:]) if found.program == "eval" else ""
+            if UNEVALUATED in code and nesting < _MAX_NESTING and \
+                    _unevaluated_name(parse_shell(code, ctx.clock), ctx, nesting + 1):
+                return True
+        if any(_unevaluated_name(script, ctx, nesting) for scripts in command.subs for script in scripts):
+            return True
+    return False
+
+
+def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: str, unevaluated: str) -> FileResult:
     """Recipe lines of a Makefile, each with its line number. make gives each line to a shell of its own, so
     a `cd` and a shell variable end with the line. A file that one line writes decoded data to is still
-    that file in a later line."""
+    that file in a later line. A line may hold words marked UNEVALUATED: when one of them is the name of a
+    command, what the line runs is not known, and the result is unread for the reason `unevaluated`."""
     flow, result = _Flow(path, "", ctx, folder), FileResult()
     for number, text in rows:
+        if UNEVALUATED in text:
+            if not result.unread and _unevaluated_name(parse_shell(text, ctx.clock), ctx):
+                result.unread = unevaluated
+            text = text.replace(UNEVALUATED, "")
         flow.text, flow.cwd = text, folder
         flow.vars.clear()
         flow.script(parse_shell(text, ctx.clock))

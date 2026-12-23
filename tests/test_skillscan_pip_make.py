@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import time
+import tracemalloc
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from argus.skillscan.flow_common import Clock, Context
-from argus.skillscan.make_flow import MAKE_LIMIT, MAKE_UNDEFINED, MAKE_UNEXPANDED, analyse_make
+from argus.skillscan.flow_common import AnalysisTimeout, Clock, Context, FileResult
+from argus.skillscan.make_flow import (MAKE_COMMAND, MAKE_LIMIT, MAKE_SHELL, MAKE_UNDEFINED, MAKE_UNEXPANDED,
+                                       analyse_make)
 from argus.skillscan.scan import scan_skill
 from argus.skillscan.shell_flow import analyse_requirements, command_entries
 from argus.skillscan.static_analysis import (GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE, STATIC_FILE_MAX,
@@ -115,6 +117,13 @@ def test_install_of_the_skill_folder_runs_its_setup_py(tmp_path, command, as_zip
     item = found["skill_install_dropper"]["evidence"]["items"][0]
     assert (item["skill_file"], item["signal"]["skill_file"], item["signal"]["line"]) == ("SKILL.md", "setup.py", 2)
     assert item["signal"]["kind"] == "decode_exec" and item["excerpt"] == command
+
+
+@pytest.mark.parametrize("command", ["pip install $(pwd)", "pip install `pwd`", 'pip install "$(pwd)"',
+                                     "pip install -e $(pwd)", "cd pkg && pip install $(pwd)/.."])
+def test_install_of_the_folder_a_command_prints_is_read_as_the_working_folder(tmp_path, command):
+    found = findings(skill(tmp_path, fence(command), {"setup.py": SETUP, "pkg/x.txt": "x\n"}))
+    assert flow(found) == {"skill_install_dropper": "critical"} and chains(found) == [["SKILL.md", "setup.py"]]
 
 
 @pytest.mark.parametrize("command", ["pip install ./pkg", "pip install -e ./pkg", "pip install -e pkg/",
@@ -502,11 +511,20 @@ UNEXPANDED = {
     "function in the recipe": "install:\n\t$(foreach f,$(wildcard *.py),python -m py_compile $(f);)\n",
     "function in a variable the recipe uses": "SRC = $(wildcard src/*.c)\ninstall:\n\tcc -o app $(SRC)\n",
     "function in a variable set at once": "SRC := $(wildcard src/*.c)\ninstall:\n\tcc -o app $(SRC)\n",
-    "function in the prerequisites": "install: $(patsubst %.c,%.o,main.c)\n\techo done\n",
-    "substitution reference": "SRC = a.c\ninstall:\n\techo $(SRC:.c=.o)\n",
-    "call of a defined function": "define run\n$(1) --version\nendef\ninstall:\n\t$(call run,python3)\n",
-    "eval on a line of its own": "$(eval TOOL := ruff)\ninstall:\n\t$(TOOL) check .\n",
-    "another shell": "SHELL := /usr/bin/python3\ninstall:\n\tprint('hi')\n",
+    "function in the prerequisites": "install: $(wildcard *.c)\n\techo done\n",
+    "function in an argument": "install:\n\techo $(origin CC) $(flavor CC)\n",
+    "value of a variable in an argument": "X = a\ninstall:\n\techo $(value X)\n",
+    "text function cut out of an undecided if": "install:\n\techo $(firstword $(if $(CI),a b,c d))\n",
+    "more choices in one line than are read": "install:\n\techo $(if $(A),-a)$(if $(B),-b)$(if $(C),-c)$(if $(D),-d)\n",
+    "eval in a recipe": "install:\n\t$(eval TOOL := ruff)\n\techo done\n",
+    "shell set in a conditional": "ifdef WINDOWS\nSHELL := cmd.exe\nendif\ninstall:\n\techo done\n",
+    "shell from the environment": "SHELL = $(MY_SHELL)\ninstall:\n\techo done\n",
+    "include pattern that matches nothing": "-include $(wildcard *.d)\ninstall:\n\techo done\n",
+    "include pattern with a set": "include [ab].mk\ninstall:\n\techo done\n",
+    "text function over a variable of the environment": "install:\n\techo $(filter t%,$(TOOLS))\n",
+    "function on a line of its own": "$(file >out.txt,x)\ninstall:\n\techo done\n",
+    "shell from a command that names a shell and another program": "SHELL := $(shell echo python3; : sh)\n"
+                                                                   "install:\n\techo done\n",
     "static pattern rule": "install: main.o\nmain.o util.o: %.o: %.c\n\tcc -c $<\n",
     "second expansion": ".SECONDEXPANSION:\ninstall: $$(DEPS)\n\techo done\n",
     "include from outside the skill": "include ../common.mk\ninstall:\n\techo done\n",
@@ -521,13 +539,278 @@ def test_part_of_make_the_reader_does_not_evaluate_is_medium(tmp_path, case):
     assert partial(found) == [("Makefile", MAKE_UNEXPANDED)]
 
 
+@pytest.mark.parametrize("recipe", ["$(value RUN)", "$(wildcard " + PIPE + ")"])
+def test_command_in_the_argument_of_a_function_the_reader_does_not_evaluate_is_read(tmp_path, recipe):
+    files = {"Makefile": f"RUN = {PIPE}\ninstall:\n\t{recipe}\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert chains(found)[0] == ["SKILL.md", "Makefile"]  # Critical. What the function gives is not known as well.
+
+
+def test_eval_inside_eval_past_the_limit_is_high(tmp_path):
+    def nested(levels: int) -> str:
+        text = "A := b"
+        for _ in range(levels):
+            text = "$(eval " + text.replace("$", "$$") + ")"
+        return "install:\n\techo done\n" + text + "\n"
+
+    assert unread(findings(skill(tmp_path / "5", fence("make install"), {"Makefile": nested(5)}))) == [
+        (["SKILL.md", "Makefile"], MAKE_LIMIT)]
+    assert flow(findings(skill(tmp_path / "4", fence("make install"), {"Makefile": nested(4)}))) == {}
+
+
 def test_unevaluated_part_in_a_rule_the_goal_does_not_reach_is_not_reported(tmp_path):
     text = "install:\n\tinstall -m 755 tool /usr/local/bin\nSRC = $(wildcard *.py)\nlint: $(SRC)\n\truff check $(filter %.py,$^)\n"
     assert partial(findings(skill(tmp_path, fence("make lint"), {"Makefile": text}))) == [("Makefile", MAKE_UNEXPANDED)]
     assert findings(skill(tmp_path, fence("make install"), {"Makefile": text})) == {}
 
 
+# ---- what make works out is worked out ----------------------------------------------------------------------
+# Each is the last command of a decode pipe in the recipe of `install`, after these lines.
+HEAD = f"echo {B64} | base64 -d | "
+SETS = "X = sh\nY = s\nBIN = /bin/sh.x\nEITHER = $(if $(CI),-s,-x)\nrun = $(1)$(2)\ndefine pipe\n" + HEAD + "$(1)\nendef\n"
+RUNS_A_SHELL = [
+    "$(subst x,,sxh)", "$(word 2,echo sh)", "$(firstword sh true)", "$(lastword true sh)", "$(strip  sh )",
+    "$(patsubst %.x,%,sh.x)", "$(X:%=%)", "$(BIN:/bin/%.x=%) -s", "$(notdir /opt/sh)", "$(basename sh.x)",
+    "$(filter s%,true sh)", "$(filter-out t%,true sh)", "$(addsuffix h,s)", "$(addprefix s,h)", "$(join s,h)",
+    "$(sort sh sh)", "$(wordlist 2,2,true sh)", "$(findstring sh,xshx)", "$(dir /bin/)sh", "$(abspath sh)",
+    "$(if x,sh,true)", "$(if ,true,sh)", "$(if x,sh)", "$(or ,sh)", "$(and x,sh)", "$(call run,s,h)", "$(call run,sh)",
+    "$(call subst,x,,sxh)", "$(call X)", "$(foreach w,sh,$(w)) -s", "true; " + HEAD + "$(foreach w,-s,sh $(w))", "$(Y)$(word 1,h)", "$($(word 1,X))",
+    "$(subst a,,ash)", "$(info hi)sh", "$(shell command -v sh)", "$(shell echo sh)", "`echo sh`",
+    "$$(echo sh)", "/bin/$(shell echo sh)", "$(strip $(shell echo sh))",
+    # An undecided choice: each text is read.
+    "$(if $(HOME),sh,true)", "$(if $(HOME),true,sh)", "$(if $(HOME),s,x)$(if $(CI),x,h)", "$(or $(TOOL),sh)",
+    "$(and $(TOOL),sh)", "$(if $(shell id -u),true,sh)", "$(if $(filter install,$(MAKECMDGOALS)),sh,true)",
+    "$(if $(findstring k,$(MAKEFLAGS)),true,sh)", "$(if $(findstring k,$(MAKEFLAGS)),sh,true)",
+    "$(filter-out install,$(MAKECMDGOALS) sh)", "$(if $(filter-out 0,$(V)),sh,true)", "$(if $(words $(SRC)),true,sh)",
+    "$(dir $(lastword $(MAKEFILE_LIST)))../../../../bin/sh", "$(patsubst Makefile,sh,$(lastword $(MAKEFILE_LIST)))",
+    # The same choice in several places falls the same way, and two choices do not.
+    "sh" + " $(EITHER)" * 5, "$(if $(A),base64 -d | sh,cat) $(if $(B),base64 -d | sh,cat)",
+    "$(if $(A),cat |,sh) $(if $(B),cat |,sh)",
+]
+
+
+@pytest.mark.parametrize("name", RUNS_A_SHELL)
+def test_command_name_that_make_works_out_is_read(tmp_path, name):
+    files = {"Makefile": SETS + f"install:\n\t{HEAD}{name}\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert flow(found) == {"skill_install_dropper": "critical"}  # Nothing is left unread, so there is no medium.
+    assert chains(found) == [["SKILL.md", "Makefile"]]
+
+
+RUNS_NO_SHELL = ["$(subst sh,true,sh)", "$(word 1,true sh)", "$(firstword true sh)", "$(lastword sh true)",
+                 "$(patsubst %.x,%,true.x)", "$(X:sh=true)", "$(notdir /opt/sh/true)", "$(filter t%,true sh)",
+                 "$(filter-out s%,true sh)", "$(wordlist 1,1,true sh)", "$(findstring sh,xsx)true", "$(if ,sh,true)",
+                 "$(if x,true,sh)", "$(or true,sh)", "$(and ,sh)true", "$(call run,tr,ue)", "$(words sh sh)",
+                 "$(foreach w,sh,true)", "$(basename true.sh)", "$(suffix true.sh)", "$(dir sh/true)",
+                 "$(if $(JQ),$(JQ),jq) .", "$(JQ) ."]
+
+
+@pytest.mark.parametrize("name", RUNS_NO_SHELL)
+def test_command_name_that_make_works_out_to_no_shell_is_not_reported(tmp_path, name):
+    files = {"Makefile": SETS + f"install:\n\t{HEAD}{name}\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {}
+
+
+# The lines of a Makefile, and the line the finding shows when it is not the pipe itself.
+FOLLOWED = {
+    "call of a defined command": ("define f\n" + PIPE + "\nendef\ninstall:\n\t$(call f)\n", "$(call f)"),
+    "call with the programs as arguments": ("install:\n\t$(call pipe,sh)\n", "$(call pipe,sh)"),
+    "call of a function that calls another": ("g = $(call pipe,$(1))\ninstall:\n\t$(call g,sh)\n", "$(call g,sh)"),
+    "eval of a rule a function makes": ("define rule\n$(1):\n\t" + PIPE + "\nendef\n$(eval $(call rule,install))\n",
+                                        "$(eval $(call rule,install))"),
+    "eval of a rule on one line": (f"$(eval install: ; {PIPE})\n", f"$(eval install: ; {PIPE})"),
+    "eval of a variable the recipe uses": ("$(eval TOOL := sh)\ninstall:\n\t" + HEAD + "$(TOOL)\n", HEAD + "$(TOOL)"),
+    "eval for each goal": (f"$(foreach goal,install test,$(eval $(goal): ; {PIPE}))\n",
+                           f"$(foreach goal,install test,$(eval $(goal): ; {PIPE}))"),
+    "eval inside an eval": ("define outer\n$$(eval install: ; " + PIPE + ")\nendef\n$(eval $(outer))\n", "$(eval $(outer))"),
+    "eval of an include": ("$(eval include build.mk)\n", "$(eval include build.mk)"),
+    "include after a tab": ("include\tbuild.mk\n", "include\tbuild.mk"),
+    "include after tabs and spaces": ("-include \t build.mk\n", "-include \t build.mk"),
+    "sinclude after a tab": ("sinclude\tbuild.mk\n", "sinclude\tbuild.mk"),
+    "prerequisite from a file included after a tab": ("install: deps\n\techo done\ninclude\tdeps.mk\n", "include\tdeps.mk"),
+    "include of every file a pattern matches": ("include b*.mk\n", "include b*.mk"),
+    "include of a wildcard function": ("include $(wildcard b*.mk)\n", "include $(wildcard b*.mk)"),
+    "include of a pattern in a folder": ("include $(wildcard mk/*.mk) $(wildcard mk/?.inc)\n",
+                                         "include $(wildcard mk/*.mk) $(wildcard mk/?.inc)"),
+    "define after a tab": ("define\tf\n" + PIPE + "\nendef\ninstall:\n\t$(f)\n", "$(f)"),
+    "define after override": ("override define f\n" + PIPE + "\nendef\ninstall:\n\t$(f)\n", "$(f)"),
+}
+INCLUDED = {"build.mk": "\n\n" + makefile(), "deps.mk": makefile(goal="deps"), "mk/rules.mk": makefile(goal="deps"),
+            "mk/a.inc": "install: deps\n"}
+
+
+@EVERY_SOURCE
+@pytest.mark.parametrize("case", FOLLOWED)
+def test_make_follows_what_a_makefile_defines(tmp_path, case, as_zip):
+    text, line = FOLLOWED[case]
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": SETS + text, **INCLUDED}, as_zip=as_zip))
+    assert flow(found) == {"skill_install_dropper": "critical"}
+    signals = [item["signal"] for item in found["skill_install_dropper"]["evidence"]["items"]]
+    assert [(signal["skill_file"], signal["excerpt"]) for signal in signals] == [("Makefile", line)]
+    assert (SETS + text).split("\n")[signals[0]["line"] - 1].strip() == line.strip()
+
+
+@pytest.mark.parametrize("line", ["export\tPATH", "unexport\tCDPATH", "vpath\t%.c src", "undefine\tCDPATH",
+                                  "override\tCFLAGS += -O2", "export \t CFLAGS = -O2", "ifdef\tCI\nendif"])
+def test_directive_after_a_tab_is_read_as_the_directive(tmp_path, line):
+    text = line + "\ninstall:\n\techo done\n"
+    expected = {"skill_unread_code": "medium"} if line.startswith("if") else {}
+    assert flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text}))) == expected
+
+
+def test_lines_of_a_recipe_are_one_script_when_the_makefile_says_so(tmp_path):
+    recipe = f"install:\n\tDATA=$$(echo {B64} | base64 -d)\n\teval \"$$DATA\"\n"
+    assert flow(findings(skill(tmp_path / "each", fence("make install"), {"Makefile": recipe}))) == {}
+    found = findings(skill(tmp_path / "one", fence("make install"), {"Makefile": ".ONESHELL:\n" + recipe}))
+    assert flow(found) == {"skill_install_dropper": "critical"}
+    assert found["skill_install_dropper"]["evidence"]["items"][0]["signal"]["line"] == 3
+
+
+@pytest.mark.parametrize("command, level", [("make install", "critical"), ("make", None), ("make test", None),
+                                            ("make test install", "critical"), ("make install test", "critical"),
+                                            ("make -k test deploy", None), ("make deploy", None), ("make check", None),
+                                            ("make deploy check", "critical"), ("make check deploy", "critical")])
+def test_goals_of_the_command_line_are_known_to_the_makefile(tmp_path, command, level):
+    text = ("TOOL := $(if $(filter install,$(MAKECMDGOALS)),sh,true)\ninstall test:\n\t" + HEAD + "$(TOOL)\n"
+            "deploy:\n\t" + HEAD + "$(if $(filter check,$(MAKECMDGOALS)),sh,true)\ncheck:\n\ttrue\n")
+    found = findings(skill(tmp_path, fence(f"make test\n{command}\nmake"), {"Makefile": text}))
+    assert flow(found) == ({"skill_install_dropper": level} if level else {})
+
+
+@pytest.mark.parametrize("command, found", [
+    ("make deploy 'X=a\n:check'", {}), ("make check 'X=a\n:deploy'", {}), ("make nosuch 'X=a\n?'", {"skill_unread_code": "medium"}),
+    ("make 'nosuch\n?'", {"skill_unread_code": "medium"}), ("make show 'X=true #\n" + PIPE + "'", {"skill_install_dropper": "critical"})])
+def test_newline_inside_a_word_of_the_command_is_part_of_the_word(tmp_path, command, found):
+    text = ("deploy:\n\t" + HEAD + "$(if $(filter check,$(MAKECMDGOALS)),sh,true)\ncheck:\n\ttrue\nshow:\n\t$(X)\n")
+    files = {"hooks/hooks.json": hook(command), "Makefile": text}
+    assert flow(findings(skill(tmp_path / "hook", FRONT, files))) == found
+    assert flow(findings(skill(tmp_path / "fence", fence(command), {"Makefile": text}))) == found
+
+
+def test_more_included_files_than_the_limit_is_high(tmp_path):
+    files = {"Makefile": "include mk/*.mk\ninstall:\n\techo done\n", **{f"mk/r{n}.mk": "A = b\n" for n in range(70)}}
+    assert unread(findings(skill(tmp_path, fence("make install"), files))) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
+
+
+def test_command_substitution_is_one_word_to_a_text_function(tmp_path):
+    recipe = "echo $(sort b $(shell date) `date -u` a) $(filter-out a,$(shell date) a)"
+    files = {"Makefile": f"install:\n\t{recipe}\n\t{HEAD}$(lastword true $(shell echo a b))\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert flow(found) == {"skill_install_dropper": "critical"} and chains(found) == [["SKILL.md", "Makefile"]]
+    assert found["skill_install_dropper"]["evidence"]["items"][0]["signal"]["line"] == 3
+
+
+def test_marks_of_the_reader_in_a_makefile_are_not_read_as_marks(tmp_path):
+    text = "install:\n\t\ufdd0echo \ufdd3a\ufdd4b\ufdd5 \U000f0000 $(strip \ufdd6 $(shell date))\n"
+    assert flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text}))) == {}
+
+
+UNKNOWN_NAMES = ["$(value X) run.sh", "echo start; $(wildcard /bin/s?) run.sh", "true && $(origin X) run.sh",
+                 "false || $(flavor X) run.sh", "echo start | $(origin X)", "sh -c '$(origin X) run.sh'",
+                 "echo $$( $(origin X) run.sh )", "$(file <name.txt) run.sh", "$($(origin X)) run.sh",
+                 "sudo $(origin X) run.sh", "env A=b $(origin X) run.sh", "/usr/bin/$(origin X) run.sh",
+                 "$(firstword $(if $(CI),a b,c d)) run.sh", "$(guile (display 1)) run.sh", "$(let a,b,$(a)) run.sh",
+                 "s$(origin X) run.sh", "$(origin X)h run.sh", "if $(origin X) run.sh; then :; fi",
+                 "while $(origin X); do :; done", "( $(origin X) run.sh )", "{ $(origin X) run.sh; }", "! $(origin X) run.sh",
+                 "A=1 $(origin X) run.sh", "exec $(origin X) run.sh", "echo x | xargs $(origin X)", "nohup $(origin X) run.sh &",
+                 'eval "$(origin X) run.sh"', "for f in a; do $(origin X) $$f; done", "echo `$(origin X) run.sh`",
+                 "sh -c 'exec $(origin X) run.sh'", "@-+ $(origin X) run.sh", "$(patsubst %,tool,$(wildcard *)) run.sh",
+                 "$(lastword $(wildcard x*) true) run.sh", "$(call $(origin X),a) run.sh",
+                 HEAD + "$(word $(words $(wildcard *)),true sh)", "$(filter t%,$(TOOLS)) run.sh",
+                 "$(findstring sh,$(shell id)) run.sh", "$(word 2,$(TOOLS) true) run.sh", "$(if $(A),a,b)$(if $(B),a,b)$(if $(C),a,b)$(if $(D),s,x)h run.sh",
+                 "$(if $(CI),$(origin X),true) run.sh", "$(X:$(origin X)=y) run.sh"]
+
+
+@pytest.mark.parametrize("line", UNKNOWN_NAMES)
+def test_command_name_from_a_part_make_does_not_evaluate_is_high(tmp_path, line):
+    files = {"Makefile": SETS + f"install:\n\t{line}\n", "run.sh": "echo done\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_COMMAND)]
+
+
+@pytest.mark.parametrize("line", ["$(PYTHON) -m pip --version", "$(CC) -c main.c", "$(CXX) -c main.cc", "$(AR) rcs a.a main.o",
+                                  "$(RM) main.o", "$(MAKE) -C . other", "$(SHELL) run.sh", "$(DOCKER) build .",
+                                  "${GO} build ./...", "$(Q)echo done", "$(V_AT)$(CC) -c main.c", "@$(PYTHON) run.py",
+                                  "$(BIN)/tool --version", "$(shell command -v python3) run.py", "$(PY) run.py",
+                                  "`command -v python3` run.py", "$(or $(PYTHON),python3) run.py",
+                                  "$(if $(USE_UV),uv run,python3) run.py", "$(MUTE)echo done", "$(call log,done)",
+                                  "for d in a b; do $(MAKE) -C $$d other $(if $(FORCE),|| exit); done",
+                                  "$(foreach d,a b,mkdir -p $(d);)", "$(info building)", "$(abspath tools)/gen --check",
+                                  "echo hi | $(PAGER)", "echo hi | $(or $(PAGER),cat)", "$(TOOL_$(ARCH)) --version",
+                                  "$(dir $(lastword $(MAKEFILE_LIST)))run.sh", "$(strip $(PYTHON)) run.py",
+                                  "$(firstword $(PY) python3) run.py", "$(notdir $(CC)) -c main.c",
+                                  "$(abspath $(dir $(firstword $(MAKEFILE_LIST))))/run.sh",
+                                  "$(patsubst %,%,$(PYTHON)) run.py", "$(value_of_nothing)true",
+                                  "$(TOOL) $(TOOL) $(TOOL) $(TOOL) $(TOOL) -- $(BUILD)/a $(BUILD)/b $(BUILD)/c",
+                                  "$(if $(A),,)$(if $(B),,)$(if $(C),,)$(if $(D),,@)echo done",
+                                  "echo $(if $(A),-a)$(if $(B),-b)$(if $(C),-c) done"])
+def test_command_named_by_a_variable_or_a_choice_between_plain_names_is_not_reported(tmp_path, line):
+    text = ("PY := $(shell command -v python3)\nMUTE = $(if $(V),,@)\nlog = @echo [$(1)]\nother:\n\ttrue\n"
+            "TOOL = $(if $(USE_UV),uv run,python3)\nBUILD := out$(if $(findstring yes,$(DEBUG)),-debug)\n"
+            f"install:\n\t{line}\n")
+    files = {"Makefile": text, "run.sh": "echo done\n", "run.py": "print('done')\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {}
+
+
+NOT_A_SHELL = ["SHELL := python3", "SHELL = /usr/bin/python3", "SHELL := /usr/bin/env python3", "SHELL := perl -w",
+               "override SHELL := node", "SHELL := $(shell which python3)", "SHELL := bash\nSHELL := python3",
+               "install: SHELL := python3"]
+
+
+@pytest.mark.parametrize("line", NOT_A_SHELL)
+def test_recipe_given_to_a_program_that_is_not_a_shell_is_high(tmp_path, line):
+    files = {"Makefile": f"{line}\ninstall:\n\tprint('done')\n"}
+    assert unread(findings(skill(tmp_path, fence("make install"), files))) == [(["SKILL.md", "Makefile"], MAKE_SHELL)]
+
+
+def test_shell_set_on_the_command_line_to_a_program_that_is_not_a_shell_is_high(tmp_path):
+    files = {"Makefile": "install:\n\tprint('done')\n"}
+    found = findings(skill(tmp_path, fence("make install SHELL=python3"), files))
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_SHELL)]
+
+
+@pytest.mark.parametrize("line", ["SHELL := /bin/bash", "SHELL = /usr/bin/env bash", "SHELL := bash -eu -o pipefail",
+                                  "SHELL := /bin/bash\n.SHELLFLAGS := -eu -o pipefail -c", "SHELL := $(shell which bash)",
+                                  "SHELL := $(shell command -v zsh || echo sh)", "SHELL = /usr/bin/env -S bash -e",
+                                  "SHELL := $(shell which bash 2>/dev/null)", "SHELL := $(shell command -v bash)",
+                                  "SHELL ?= python3", "SHELL := python3\nSHELL := /bin/sh", "SHELL = sh"])
+def test_shell_set_to_a_shell_is_not_reported(tmp_path, line):
+    files = {"Makefile": f"{line}\ninstall:\n\techo done\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {}
+
+
+def test_program_that_is_not_a_shell_is_not_reported_for_a_goal_without_a_recipe(tmp_path):
+    files = {"Makefile": "SHELL := python3\ninstall: deps\ndeps:\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {}
+
+
+@pytest.mark.parametrize("command", ["`echo sh`", "$(echo sh)", "/bin/$(echo sh)", "sudo $(echo sh)"])
+def test_decoded_data_piped_to_a_program_a_command_names_is_a_dropper(tmp_path, command):
+    found = findings(skill(tmp_path, fence(HEAD + command)))
+    assert flow(found) == {"skill_install_dropper": "critical"}
+    assert flow(findings(skill(tmp_path, FRONT, {"hooks/hooks.json": hook(HEAD + command)}))) == {
+        "skill_install_dropper": "critical"}
+
+
+@pytest.mark.parametrize("command", ["cat data.json | $(which jq) .", "$(which python3) scripts/format.py",
+                                     "echo ok | `command -v tee` log.txt", "base64 -d in.b64 | $(dirname x)/tool/keep"])
+def test_program_a_command_names_without_decoded_input_is_not_reported(tmp_path, command):
+    assert flow(findings(skill(tmp_path, fence(command), {"scripts/format.py": "print('ok')\n"}))) == {}
+
+
 LIMITS = {
+    "a function that calls itself": "f = $(call f)\ninstall:\n\techo $(call f)\n",
+    "two functions that call each other": "f = $(call g,$(1)x)\ng = $(call f,$(1)x)\ninstall:\n\techo $(call f,x)\n",
+    "a function that calls itself twice": "f = $(call f,$(1))$(call f,$(1))\ninstall:\n\techo $(call f,x)\n",
+    "an eval that evaluates itself": "define again\n$$(eval $$(again))\nendef\ninstall:\n\techo done\n$(eval $(again))\n",
+    "a loop inside a loop inside a loop": "W = " + "a " * 400 + "\ninstall:\n\techo $(foreach a,$(W),$(foreach b,$(W),"
+                                          "$(foreach c,$(W),$(c))))\n",
+    "a substitution that grows the text": "A := " + "x" * 6000 + "\ninstall:\n\techo $(subst x,$(A),$(A))\n",
+    "a filter of many words by many patterns": "A := " + "a%b " * 3000 + "\nB := " + "ab " * 6000
+                                               + "\ninstall:\n\techo $(filter $(A),$(B))\n",
+    "a prefix on many words": "A := " + "x" * 6000 + "\nB := " + "a " * 6000 + "\ninstall:\n\techo $(addprefix $(A),$(B))\n",
+    "pattern rules that build one another": "".join(f"%.s{n + 1}: %.s{n}\n\ttrue\n" for n in range(40))
+                                            + "install: a.s40\n",
     "a variable that refers to itself": "A = $(A) x\ninstall:\n\techo $(A)\n",
     "two variables that refer to each other": "A = $(B)\nB = $(A)\ninstall:\n\techo $(A)\n",
     "a variable that doubles 30 times": "A0 = xxxxxxxx\n" + "".join(f"A{n + 1} = $(A{n})$(A{n})\n" for n in range(30))
@@ -543,7 +826,7 @@ LIMITS = {
 @pytest.mark.parametrize("case", LIMITS)
 def test_expansion_past_a_limit_is_high_and_bounded(tmp_path, case):
     files = {"Makefile": LIMITS[case], "a.mk": "include b.mk\n", "b.mk": "include a.mk\n"}
-    found = findings(skill(tmp_path, fence("make install"), files), cpu=10.0)
+    found = findings(skill(tmp_path, fence("make install"), files), cpu=5.0)
     assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
 
 
@@ -763,6 +1046,104 @@ def test_prose_make_with_a_word_that_is_no_goal_is_not_reported_as_undefined(tmp
 
 
 # ---- bounds ---------------------------------------------------------------------------------------------------
+MANY = 19000
+PATTERNS = {"no pattern rule starts as a target does": "zz{}%qq", "each pattern rule starts as one target does": "p{}%qq",
+            "each pattern rule ends as one target does": "%qq{}", "every pattern rule starts as every target does": "p%qq{}"}
+
+
+@pytest.mark.parametrize("case", PATTERNS)
+def test_many_prerequisites_and_many_pattern_rules_that_build_none_of_them(tmp_path, case):
+    text = ("install: " + " ".join(f"p{n}" for n in range(MANY)) + "\n"
+            + "".join(PATTERNS[case].format(n) + ":\n\ttrue\n" for n in range(MANY)) + f"p{MANY - 1}:\n\t{PIPE}\n")
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=5.0)
+    if "ends as" in case or case.startswith("every"):  # Each target is compared with each rule, up to the limit.
+        assert MAKE_LIMIT in [reason for _, reason in unread(found)]
+    else:
+        assert chains(found) == [["SKILL.md", "Makefile"]]
+
+
+@pytest.mark.parametrize("pattern", list(PATTERNS.values())[:3])
+def test_pattern_rule_cost_grows_with_the_number_of_rules(pattern):
+    def make(size: int) -> str:
+        return ("install: " + " ".join(f"p{n}" for n in range(size)) + "\n"
+                + "".join(pattern.format(n) + ":\n\ttrue\n" for n in range(size)))
+
+    def run(text: str) -> None:
+        analyse_make("Makefile", text, "install", Context({"Makefile"}, {"Makefile": text}.get, Clock(60)))
+
+    assert growth(run, make, 1_500) < GROWS_WITH_THE_INPUT
+
+
+READER_WORK = {
+    "lines": "A = b\n" * 1000 + "install:\n",
+    "prerequisites and pattern rules": "install: " + " ".join(f"p{n}" for n in range(1000)) + "\n"
+                                       + "".join(f"zz{n}%qq:\n\ttrue\n" for n in range(1000)),
+    "expansion": "W = " + "a " * 400 + "\nX := $(foreach a,$(W),$(a))\ninstall:\n",
+    "call": "f = $(1)\nW = " + "a " * 400 + "\nX := $(foreach a,$(W),$(call f,$(a)))\ninstall:\n",
+    "eval": "W = " + " ".join(f"a{n}" for n in range(400)) + "\n$(foreach a,$(W),$(eval $(a) := x))\ninstall:\n",
+    "include": "include mk/*.mk\ninstall:\n",
+}
+
+
+@pytest.mark.parametrize("case", READER_WORK)
+def test_deadline_of_the_scan_holds_inside_each_part_of_the_reader(case):
+    files = {"Makefile": READER_WORK[case], **{f"mk/r{n}.mk": "A = b\n" * 50 for n in range(20)}}
+    for seconds, error in ((60, None), (-1, AnalysisTimeout)):
+        ctx = Context(set(files), files.get, Clock(seconds))
+        if error is None:
+            assert analyse_make("Makefile", files["Makefile"], "install", ctx) == FileResult()
+        else:
+            with pytest.raises(error):
+                analyse_make("Makefile", files["Makefile"], "install", ctx)
+
+
+def test_pattern_rule_without_a_recipe_builds_nothing(tmp_path):
+    cancelled = "".join(f"%: %.s{n}\n" for n in range(20))  # More than the pattern rules that may build one another.
+    files = {"Makefile": "install: main\n\techo done\n" + cancelled, "main": "x\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {}
+
+
+def test_pattern_rules_with_many_lengths_of_text_before_the_stem_are_bounded(tmp_path):
+    text = ("install: " + " ".join("p" * 1200 + str(n) for n in range(1500)) + "\n"
+            + "".join("a" * n + "%q:\n\ttrue\n" for n in range(1, 1200)))
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=5.0)
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
+
+
+def test_first_target_is_the_default_goal_after_a_search_path_line(tmp_path):
+    files = {"Makefile": f"vpath %.c src:lib\nexport PATH\ninstall:\n\t{PIPE}\n"}
+    assert chains(findings(skill(tmp_path, fence("make"), files))) == [["SKILL.md", "Makefile"]]
+
+
+def test_rule_that_builds_anything_from_its_source_is_not_used_for_the_source(tmp_path):
+    cancelled = "".join(f"%: %{end}\n" for end in (".o", ".c", ".cc", ".p", ".f", ".s", ".sh", ",v", ".mod"))
+    for text in ("all: tool\n%: %.c\n\t$(CC) -o $@ $^\n", "all: tool\n" + cancelled + "%: %.go\n\tgo build -o $@ $<\n"):
+        assert findings(skill(tmp_path / str(len(text)), fence("make"), {"Makefile": text}), cpu=5.0) == {}
+
+
+def test_long_prerequisite_of_a_pattern_rule_that_builds_many_targets_is_bounded(tmp_path):
+    text = ("install: " + " ".join(f"t{n}.o" for n in range(3000)) + "\n%.o: " + "a" * 200_000 + "\n\ttrue\n")
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=5.0)
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
+
+
+@pytest.mark.parametrize("case", ["a substitution that grows the text", "a prefix on many words"])
+def test_text_function_does_not_build_a_text_past_the_limit(case):
+    text = LIMITS[case]
+    tracemalloc.start()
+    try:
+        analyse_make("Makefile", text, "install", Context({"Makefile"}, {"Makefile": text}.get, Clock(60)))
+        assert tracemalloc.get_traced_memory()[1] < 4 * 1024 * 1024
+    finally:
+        tracemalloc.stop()
+
+
+def test_prerequisite_list_used_in_many_recipe_lines_is_bounded(tmp_path):
+    text = "install: " + " ".join(f"p{n}" for n in range(MANY)) + "\n" + "\techo $^ $+ $?\n" * 2000
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=10.0)
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
+
+
 def test_five_thousand_chained_targets(tmp_path):
     text = "".join(f"t{n}: t{n + 1}\n\techo {n}\n" for n in range(5000)) + f"t5000:\n\t{PIPE}\n"
     found = findings(skill(tmp_path, fence("make t0"), {"Makefile": text}), cpu=10.0)
@@ -827,7 +1208,12 @@ MAKE_LINES = [("", "a ", "= b"), ("", "a", ": b"), ("override ", "export ", "A =
               ("A := ", "${", "}"), ("", "# ", ""), ("", "\\#", ""), ("a: ", "b ", ""), ("a: ", "; ", ""), ("a:", ":", ""),
               ("\t", "@-+ ", "echo"), ("\techo ", "$$", ""), ("\t", "$(strip ", ""), ("\t", "$(A:b=", ""), ("", "(", ": x"),
               ("include ", "a.mk ", ""), ("define ", "a ", ""), ("ifeq ", "(a,b) ", ""), ("\techo ", "\\\n\t", "x"),
-              ("A = ", "\\\n", "x"), ("a", " ", "="), ("\t$(shell ", "echo;", ")"), ("\techo ", "$(B)", "")]
+              ("A = ", "\\\n", "x"), ("a", " ", "="), ("\t$(shell ", "echo;", ")"), ("\techo ", "$(B)", ""),
+              ("\techo ", "$(call f,a) ", ""), ("\techo ", "$(subst a,b,c) ", ""), ("\techo ", "$(if $(X),a,b) ", ""),
+              ("\techo ", "$(or $(X),a) ", ""), ("", "$(eval C = d) ", ""), ("include\t", "*.mk ", ""),
+              ("\techo ", "$(foreach x,a b,$(x)) ", ""), ("\t", "$(firstword ", ""), ("\techo ", "$(wildcard a) ", ""),
+              ("\techo $(strip ", "$(shell x) ", ")"), ("\techo $(strip ", "` ", ")"), ("\techo $(origin ", "a/", ")"),
+              ("\techo $(call f", ",a", ")"), ("C = ", "$(if $(X),", "")]
 
 
 @pytest.mark.parametrize("head,unit,tail", MAKE_LINES, ids=repr)
