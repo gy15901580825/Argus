@@ -95,7 +95,7 @@ def lex_js(text: str, clock: Clock) -> list[Token]:
 
 
 class Command:
-    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure")
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group")
 
     def __init__(self, start: int):
         self.words: list[str] = []
@@ -106,6 +106,7 @@ class Command:
         # In a subshell, a substitution, a group or function body, or under a condition (&&, ||, if, case,
         # a loop): the shell this script runs in may never make an assignment found here.
         self.unsure = False
+        self.group = (0, 0)  # How many ( ) subshells the command stands in, and a number for the innermost.
 
 
 Script = list[list[Command]]  # Pipelines in order.
@@ -122,13 +123,14 @@ _CLOSERS = {"fi", "done", "esac", "}"}
 class _Shell:
     def __init__(self, text: str, clock: Clock):
         self.text, self.size, self.pos, self.clock, self.steps = text, len(text), 0, clock, 0
+        self.groups = 0  # Subshells opened so far: each gets a number of its own.
 
     def script(self, closer: str, depth: int) -> Script:
         text, size = self.text, self.size
         pipelines: Script = []
         pipeline: list[Command] = []
         command: Command | None = None
-        redirect, parens, heredocs = "", 0, []
+        redirect, parens, heredocs = "", [], []
         blocks, chained = 0, False  # Open compound commands, and whether `&&` or `||` stands before the command.
 
         def end_command(end_pipeline: bool) -> None:
@@ -136,6 +138,7 @@ class _Shell:
             if command is not None:
                 first = command.words[0] if command.words else ""
                 command.unsure = bool(closer or parens or blocks or chained or first in _OPENERS)
+                command.group = (len(parens), parens[-1] if parens else 0)
                 blocks = blocks + 1 if first in _OPENERS else max(blocks - 1, 0) if first in _CLOSERS else blocks
                 pipeline.append(command)
                 command = None
@@ -168,12 +171,16 @@ class _Shell:
             elif ch == "#" and (pos == 0 or text[pos - 1] in " \t\n;(|&"):
                 found = text.find("\n", pos)
                 self.pos = size if found == -1 else found
-            elif ch == closer and (closer != ")" or parens == 0):
+            elif ch == closer and (closer != ")" or not parens):
                 self.pos = pos + 1
                 break
             elif ch in "()":
                 end_command(True)
-                parens = parens + 1 if ch == "(" else max(parens - 1, 0)
+                if ch == "(":
+                    self.groups += 1
+                    parens.append(self.groups)
+                elif parens:
+                    parens.pop()
                 self.pos = pos + 1
             elif ch == ";":
                 end_command(True)

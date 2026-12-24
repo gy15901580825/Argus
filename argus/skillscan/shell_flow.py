@@ -56,6 +56,12 @@ _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
 _MAX_NESTING = 4
+# Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
+_COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
+_COPY_LONG = {"--target-directory", "--suffix", "--mode", "--owner", "--group"}
+_MAX_NAMES = 4096  # Names that copies and other paths may add to the written files. The reader follows no more.
+# A word that starts at the home folder or at a variable: ~/k, $HOME/k, ${PWD}/k.
+_ANCHOR = re.compile(r"(?:~|\$(\w+)|\$\{(\w+)\})(?=/|$)")
 # python -m pip, -mpip, -um pip: the options before `m` in one word take no value.
 _MODULE = re.compile(r"-[bBdEhiIOqsSuvx]*m(.*)", re.S)
 # Options of a command prefix that take the next word as their value: sudo -u app pip install.
@@ -740,7 +746,15 @@ class _Flow:
         # assignment that gave that one: X=cat; [ -t 1 ] && X=less.
         self.maybe: dict[str, set[str]] = {}
         self.skippable = False  # This is the code of an `eval` the shell may not run.
-        self.files: set[str] = set()  # Words naming files that decoded data was written to.
+        # The files that decoded data was written to: each word that names one, and behind "\1" the path
+        # it has from the folder the command ran in.
+        self.files: set[str] = set()
+        self.added = [0]  # Names beyond the words of the writes, in a list that the code strings share.
+        # The folder the shell is in, for naming those files: a path from the folder it started in, from / or
+        # from ~, or None after a `cd` the reader cannot name. `left` holds, for each open subshell, its
+        # number and the folder to go back to when it ends.
+        self.where: str | None = "."
+        self.left: list[tuple[int, str | None]] = []
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
         self.steps = 0
@@ -751,8 +765,11 @@ class _Flow:
 
     def opaque_word(self, word: str, subs: list[Script]) -> bool:
         opaque = False
+        kept = self.where, self.left  # A `cd` in a substitution ends with it.
         for script in subs:
+            self.left = []
             opaque |= self.script(script)
+            self.where, self.left = kept
         if self.vars and "$" in word:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
@@ -786,6 +803,35 @@ class _Flow:
             kept.add(self.values[name] if len(kept) < _MAX_VALUES else "$")  # Too many to follow: unknown.
         self.values[name] = value
 
+    def named(self, word: str, subs: list[Script]) -> str | None:
+        path = _reach(self.where, word, subs)
+        return None if path is None else "\1" + path
+
+    def written(self, word: str, subs: list[Script]) -> bool:
+        """Decoded data was written to the file this word names: the same word as written, in any folder,
+        or another word for the same path."""
+        return bool(self.files) and (_file(word) in self.files or self.named(word, subs) in self.files)
+
+    def wrote(self, word: str, subs: list[Script], copy: bool = False) -> None:
+        if copy and self.added[0] >= _MAX_NAMES:
+            return
+        self.added[0] += copy
+        self.files.add(_file(word))
+        if (path := self.named(word, subs)) is not None and self.added[0] < _MAX_NAMES:
+            self.added[0] += 1
+            self.files.add(path)
+
+    def change(self, found: Invocation, command: Command) -> None:
+        """A `cd`, `pushd` or `popd`: the folder the shell is in after it."""
+        rest = [i for i in range(found.skip + 1, len(command.words))
+                if command.words[i] not in ("--", "-P", "-L", "-e", "-@")]
+        if found.program == "cd" and not rest:
+            self.where = "~"
+        elif rest and found.program != "popd" and command.words[rest[0]] != "-":
+            self.where = _reach(self.where, command.words[rest[0]], command.subs[rest[0]])
+        else:
+            self.where = None
+
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
         produced = False
@@ -809,6 +855,11 @@ class _Flow:
         previous: Invocation | None = None
         for command in pipeline:
             words = command.words
+            depth, group = command.group
+            while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
+                self.where = self.left.pop()[1]  # A subshell ended, and its `cd` with it.
+            while len(self.left) < depth:
+                self.left.append((group, self.where))
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
             found = invocation(words)
@@ -849,6 +900,8 @@ class _Flow:
                 self.cwd = posixpath.normpath(posixpath.join(self.home if relative != target else self.cwd, relative))
                 if self.cwd.startswith(("..", "/")) or self.cwd == ".":
                     self.cwd = ""
+            if program in ("cd", "pushd", "popd"):
+                self.change(found, command)
             cwd = self.cwd
             if found.chdir:  # Only this command runs there.
                 cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
@@ -856,8 +909,8 @@ class _Flow:
             self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found,
                                              exported=self.exported))
             args = range(found.skip + 1, len(words))
-            fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(
-                operator == "<" and _file(word) in self.files for operator, word, _ in redirects)
+            read = any(operator == "<" and self.written(word, subs) for operator, word, subs in command.redirects)
+            fed = source or read or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<"))
             runs_stdin = _runs_stdin(found)
             if "$" in words[found.skip] or fed and any("$" in word for word in words):
                 self.again = True
@@ -915,23 +968,34 @@ class _Flow:
             target = found.operand if language else (found.skip + 1 if program in _SOURCE else found.skip)
             if target is not None and target < len(words):
                 substituted = opaque[target] and words[target].startswith("\0") and (language or program in _SOURCE)
-                if _file(words[target]) in self.files or substituted:
+                if self.written(words[target], command.subs[target]) or substituted:
                     self.hit(command)
             decodes = is_decoder(found)
             if decodes or (program in _PRINTERS and (any(opaque[i] for i in args)
-                                                     or any(_file(words[i]) in self.files for i in args))):
+                                                     or any(self.written(words[i], command.subs[i]) for i in args))):
                 packed = decodes and program in _UNPACKERS and (packed or not source)
                 source = True
             if decodes:
                 for i in args:
                     if words[i] in ("-o", "--output", "-out") and i + 1 < len(words):
-                        self.files.add(_file(words[i + 1]))
+                        self.wrote(words[i + 1], command.subs[i + 1])
             if source:
-                for operator, word, _ in redirects:
+                for operator, word, subs in command.redirects:
                     if operator in (">", ">>", ">|") and word and not word.startswith("/dev/"):
-                        self.files.add(_file(word))
-                if program == "tee":
-                    self.files.update(_file(words[i]) for i in args if not words[i].startswith("-"))
+                        self.wrote(word, subs)
+            if program == "tee" and (source or read):  # tee j < k is a copy too.
+                for i in args:
+                    if not words[i].startswith("-"):
+                        self.wrote(words[i], command.subs[i], copy=not source)
+            if program in _COPIERS and self.files:
+                # A copy of a written file is a written file. The old name of a moved file stays one.
+                sources, target, into = _copies(found, command.subs)
+                for word, subs in sources if target is not None else ():
+                    if self.written(word, subs):
+                        if not into:
+                            self.wrote(*target, copy=True)
+                        if into or program != "dd":  # mv k bin: bin/k when bin is a folder.
+                            self.wrote(posixpath.join(target[0], posixpath.basename(word)), target[1], copy=True)
             previous = found
         return source
 
@@ -942,12 +1006,15 @@ class _Flow:
             return
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
+        inner.where, inner.added = self.where, self.added
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.trusted, inner.maybe, inner.skippable = self.trusted, self.maybe, self.skippable or command.unsure
         if child:  # It certainly runs its own assignments.
             inner.values, inner.skippable = dict(self.values), False
             inner.maybe = {name: set(kept) for name, kept in self.maybe.items()}
         inner.script(parse_shell(code, self.ctx.clock))
+        if not child:  # An `eval` that changes folder changes it for this shell.
+            self.where = inner.left[0][1] if inner.left else inner.where
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
             self.hit(command)
@@ -959,6 +1026,67 @@ def _file(word: str) -> str:
     while word.startswith("./"):
         word = word[2:].lstrip("/")
     return word
+
+
+def _reach(base: str | None, word: str, subs: list[Script]) -> str | None:
+    """The path a word names from the folder `base`: relative to the folder the shell started in, or from /
+    or ~. `$PWD`, `${PWD}` and `$(pwd)` are `base`, and `$HOME` is ~. None when the reader cannot name it:
+    another variable or a substitution in the word, a folder above ~, or a relative word when `base` is None."""
+    if word.startswith("\0") and len(subs) == 1 and [[c.words for c in p] for p in subs[0]] == [[["pwd"]]]:
+        word = "$PWD" + word[1:]
+    if word.startswith("/"):
+        base = "/"
+    elif anchor := _ANCHOR.match(word):
+        word = word[anchor.end():].lstrip("/")
+        if (anchor[1] or anchor[2]) in (None, "HOME"):
+            base = "~"
+        elif (anchor[1] or anchor[2]) != "PWD":
+            return None
+    if base is None or "$" in word or "\0" in word or len(base) + len(word) > MAX_PATH:
+        return None
+    path = posixpath.normpath(posixpath.join(base, word))
+    if base.startswith("~") and path.split("/", 1)[0] != "~":
+        return None
+    return "/" + path.lstrip("/") if base.startswith("/") else path
+
+
+def _copies(found: Invocation, subs: list[list[Script]]) -> tuple[list[tuple[str, list[Script]]],
+                                                                  tuple[str, list[Script]] | None, bool]:
+    """The words a copying command reads, the word it writes, and whether that word is a folder for certain."""
+    rest = list(zip(found.words, subs))[found.skip + 1:]
+    if found.program == "dd":
+        named = {word[:3]: (word[3:], sub) for word, sub in rest}
+        return [named["if="]] if "if=" in named else [], named.get("of="), False
+    valued, plain, folder, i = _COPIERS[found.program], [], None, 0
+    while i < len(rest):
+        word = rest[i][0]
+        if word == "--":
+            plain += rest[i + 1:]
+            break
+        if word.startswith("--"):
+            if word.startswith("--target-directory="):
+                folder = (word[19:], rest[i][1])
+            elif word == "--target-directory":
+                folder, i = (rest + [None])[i + 1], i + 1
+            elif word == "--directory" and found.program == "install":
+                return [], None, False
+            else:
+                i += word in _COPY_LONG
+        elif word.startswith("-") and len(word) > 1:
+            option = next((n for n, letter in enumerate(word) if n and letter in valued), None)
+            if found.program == "install" and "d" in word[:option]:
+                return [], None, False  # install -d makes folders.
+            if option is not None and word[option] == "t":  # -t bin, -tbin, -vt bin
+                folder = (word[option + 1:], rest[i][1]) if word[option + 1:] else (rest + [None])[i + 1]
+            i += option == len(word) - 1
+        else:
+            plain.append(rest[i])
+        i += 1
+    if folder is not None:
+        return plain, folder, True
+    if len(plain) < 2:
+        return [], None, False
+    return plain[:-1], plain[-1], len(plain) > 2 or plain[-1][0].endswith("/")
 
 
 def _runs_stdin(found: Invocation) -> bool:
@@ -1118,7 +1246,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                 if (index or emptied) and each.strip() in read:
                     continue
                 read.add(each.strip())
-                flow.text, flow.cwd = each, folder
+                flow.text, flow.cwd, flow.where, flow.left = each, folder, ".", []
                 flow.trusted = set(_SET_NAME.findall(each[:_SETS_FIRST.match(each).end()]))
                 flow.vars.clear()
                 flow.values.clear()
