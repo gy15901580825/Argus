@@ -179,6 +179,7 @@ class _Shell:
         tracking = self.fed  # A part may have piped input: see _Parts.
         closed = None  # Where the last subshell that ended starts. `ended` is then where its `)` ends.
         shut = 0  # The number of that subshell, when it has one.
+        piped = False  # ( ... ) | 2>/dev/null sh: a redirect opens the command after the pipe of that subshell.
 
         def track() -> None:
             nonlocal tracking, parts
@@ -265,7 +266,7 @@ class _Shell:
                         parts.entered.append(self.groups)
                 else:
                     end_command(True)
-                    closed = None
+                    closed, piped = None, False
                     if parens:
                         parens.pop()
                         closed = starts.pop()
@@ -298,6 +299,8 @@ class _Shell:
                 chained = text.startswith("&", pos + 1)
                 self.pos = pos + (2 if text.startswith("&", pos + 1) else 1)
             elif ch in "<>&0123456789" and (operator := _REDIRECT.match(text, pos)):
+                if closed is not None and command is None and (taken := _TAKES.match(text, ended)):
+                    piped = bool(taken[1]) and taken.end() == pos
                 redirect, self.pos = operator[0].lstrip("0123456789"), operator.end()
                 if not tracking:
                     track()  # A file written here may be the input of a later part.
@@ -310,7 +313,9 @@ class _Shell:
                     command = Command(pos)
                     if closed is not None:
                         # ( ... ) | sh, and ( ... ) > k: the command reads or holds the output of the subshell.
-                        if (taken := _TAKES.match(text, ended)) and taken.end() == pos and (taken[1] or redirect):
+                        if piped:
+                            command.mark, piped = (closed, "", None, (), None), False
+                        elif (taken := _TAKES.match(text, ended)) and taken.end() == pos and (taken[1] or redirect):
                             command.mark = (closed, "", None, (), None)
                             if shut > 0 and redirect:  # ( ... ) < k: the redirects of the subshell.
                                 self.feeds[shut] = command

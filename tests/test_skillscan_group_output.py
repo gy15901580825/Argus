@@ -414,6 +414,63 @@ def test_redirect_word_of_a_part_is_read_once(monkeypatch):
         assert shallow <= 3 * plain
 
 
+# A redirect written before the name of the command that takes the output of a subshell.
+REDIRECT_FIRST = {
+    "error output": ("(" + D + ") | 2>/dev/null sh", P + "2>/dev/null sh"),
+    "output": ("(" + D + ") | >/dev/null sh", P + ">/dev/null sh"),
+    "copy of a descriptor": ("(" + D + ") | 2>&1 sh", P + "2>&1 sh"),
+    "input from another file": ("(" + D + ") | <in.txt sh", P + "<in.txt sh"),
+    "several": ("(" + D + ") | 2>/dev/null >out.log <in.txt bash -s", P + "2>/dev/null >out.log <in.txt bash -s"),
+    "shell in a subshell": ("(" + D + ") | ( 2>/dev/null sh )", P + "( 2>/dev/null sh )"),
+    "shell in two subshells": ("(" + D + ") | ( ( >/dev/null sh ) )", P + "( ( >/dev/null sh ) )"),
+    "both outputs piped": ("(" + D + ") |& 2>/dev/null sh", P + "2>/dev/null sh"),
+    "nested subshells": ("( (" + D + ") ) | 2>/dev/null bash", P + "2>/dev/null bash"),
+    "sudo": ("(" + D + ") | 2>/dev/null sudo sh", P + "2>/dev/null sudo sh"),
+    "xargs": ("(" + D + ") | 2>/dev/null xargs sh -c", P + "2>/dev/null xargs sh -c"),
+    "through cat": ("(" + D + ") | 2>/dev/null cat | sh", P + "2>/dev/null cat | sh"),
+    "written file": (K + "(cat k) | 2>/dev/null sh", K + "cat k | 2>/dev/null sh"),
+    "redirect of the subshell": (K + "( cat ) < k | 2>/dev/null sh", K + "cat < k | 2>/dev/null sh"),
+    "after a comment line": ("(" + D + ") | # note\n2>/dev/null sh", D + " | # note\n2>/dev/null sh"),
+}
+REDIRECT_FIRST_CLEAN = [
+    "(" + D + ") | 2>/dev/null jq .",
+    "(ls) | 2>/dev/null sort",
+    "(" + D + ") | >out.bin cat",
+    "(" + D + ") | 2>/dev/null tee out.bin | wc -c",
+    "(cat setup.sh) | 2>/dev/null sh",
+    "(" + D + "); 2>/dev/null sh",
+    "(" + D + ") 2>/dev/null; sh",
+    "(" + D + ") | 2>/dev/null; sh",
+    "(" + D + ") || 2>/dev/null sh",
+    "(" + D + ") 2>/dev/null >out.bin",
+    K + "( wc -c ) < k | 2>/dev/null sh",
+]
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", REDIRECT_FIRST)
+def test_redirect_before_the_name_has_the_finding_of_the_plain_form(tmp_path, name, where):
+    part, plain = REDIRECT_FIRST[name]
+    if "\n" in part and where == "recipe":
+        pytest.skip("a recipe line is one line")
+    expected = levels(place(tmp_path / "plain", plain, where))
+    assert expected == {"skill_install_dropper": "critical"}
+    assert levels(place(tmp_path / "part", part, where)) == expected
+
+
+@pytest.mark.parametrize("where", PLACES)
+def test_redirect_before_a_name_that_a_variable_gives(tmp_path, where):
+    expected = levels(place(tmp_path / "plain", P + "2>/dev/null $TOOL", where))
+    assert expected and "critical" not in expected.values()
+    assert levels(place(tmp_path / "part", "(" + D + ") | 2>/dev/null $TOOL", where)) == expected
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("command", REDIRECT_FIRST_CLEAN)
+def test_redirect_before_the_name_of_a_reader_is_clean(tmp_path, command, where):
+    assert shape(place(tmp_path, command, where)) == {}
+
+
 def test_lines_of_a_script(tmp_path):
     def run(*lines: str) -> dict:
         files = {"SKILL.md": fence("bash run.sh"), "run.sh": "\n".join(lines) + "\n"}
