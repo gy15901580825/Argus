@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from argus.skillscan.flow_common import AnalysisTimeout, Clock, Context, FileResult
+from argus.skillscan import static_analysis
+from argus.skillscan.flow_common import FILE_WORK, AnalysisTimeout, Clock, Context, FileResult
 from argus.skillscan.make_flow import (MAKE_COMMAND, MAKE_LIMIT, MAKE_SHELL, MAKE_SINK, MAKE_SINK_ARGUMENTS,
                                        MAKE_UNDEFINED, MAKE_UNEXPANDED, analyse_make)
 from argus.skillscan.scan import scan_skill
@@ -75,6 +76,24 @@ def findings(src, subpath: str | None = None, cpu: float = 30.0) -> dict[str, di
 def flow(found: dict[str, dict]) -> dict[str, str]:
     """The levels without the text rule, which reads a line as text wherever it stands in a file."""
     return {rule: f["severity"] for rule, f in found.items() if rule != "skill_requested_dangerous_action"}
+
+
+# CPU seconds: the deadline of one file. The steps of the work limit are the bound, the same on every machine.
+# This one only catches work that the steps do not count.
+BACKSTOP = 10.0
+
+
+@pytest.fixture
+def most_work(monkeypatch) -> list[int]:
+    """Holds the most steps of the work limit that one file took in the scans of the test."""
+    most = [0]
+
+    class Counting(Clock):
+        def spend(self, steps: int) -> None:
+            most[0] = max(most[0], FILE_WORK - self.left + steps)
+            super().spend(steps)
+    monkeypatch.setattr(static_analysis, "Clock", Counting)
+    return most
 
 
 def chains(found: dict[str, dict], severity: str = "critical") -> list[list[str]]:
@@ -938,11 +957,12 @@ def test_tool_nothing_sets_before_many_conditional_flags_is_medium(tmp_path, rec
     assert flow(found) == {"skill_unread_code": "medium"}
 
 
-def test_recipe_lines_with_many_conditional_flags_are_bounded(tmp_path):
+def test_recipe_lines_with_many_conditional_flags_are_bounded(tmp_path, most_work):
     text = "".join(f"ifdef A{n}\nCFLAGS += -x{n}\nendif\n" for n in range(40)) + "install:\n" + "".join(
         f"\t$(CC) $(CFLAGS) -c a{n}.c\n" for n in range(200))
-    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=5.0)
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=BACKSTOP)
     assert flow(found) == {"skill_unread_code": "medium"}
+    assert most_work[0] < FILE_WORK * 2 // 3
 
 
 def test_rule_made_from_one_text_for_many_files_is_bounded(tmp_path):
@@ -1154,10 +1174,11 @@ def test_more_bundled_files_among_conditional_words_than_are_read_is_high(tmp_pa
     assert unread(findings(skill(tmp_path, fence("make install"), files))) == [(["SKILL.md", "Makefile"], MAKE_COMMAND)]
 
 
-def test_interpreter_before_many_conditional_words_is_bounded(tmp_path):
+def test_interpreter_before_many_conditional_words_is_bounded(tmp_path, most_work):
     text = "".join(f"ifdef A{n}\nARGS += x{n}\nendif\n" for n in range(40)) + "install:\n" + "\t$(PYTHON) $(ARGS) gen.py\n" * 150
-    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text, "gen.py": "print(1)\n"}), cpu=5.0)
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text, "gen.py": "print(1)\n"}), cpu=BACKSTOP)
     assert flow(found) == {"skill_unread_code": "medium"}
+    assert most_work[0] < FILE_WORK // 100
 
 
 def test_conditional_on_a_variable_the_command_sets_is_not_decided(tmp_path):
@@ -1233,8 +1254,10 @@ LIMITS = {
 
 @pytest.mark.parametrize("case", LIMITS)
 def test_expansion_past_a_limit_is_high_and_bounded(tmp_path, case):
+    # The limits of the Makefile reader are counts of its own, so each case ends at the same place on every
+    # machine and gives this reason. Past the deadline of the file the reason is another one.
     files = {"Makefile": LIMITS[case], "a.mk": "include b.mk\n", "b.mk": "include a.mk\n"}
-    found = findings(skill(tmp_path, fence("make install"), files), cpu=5.0)
+    found = findings(skill(tmp_path, fence("make install"), files), cpu=BACKSTOP)
     assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
 
 
@@ -1690,12 +1713,12 @@ def test_two_thousand_pip_commands(tmp_path):
     assert chains(found) == [["SKILL.md", "last/setup.py"]]
 
 
-def growth(run, make, small: int) -> float:
-    """CPU time of `run` on an input of eight times `small`, over its time on `small`: about 8 when the cost
-    grows with the input and about 64 when it grows with the square. The least of three runs each. A loaded
-    machine can slow every run of one size, so a ratio past the bound is measured again, up to three times:
-    a cost that grows with the square is past the bound each time."""
-    inputs = [make(small), make(8 * small)]
+def growth(run, make, small: int, times: int = 8, bound: float | None = None) -> float:
+    """CPU time of `run` on an input of `times` times `small`, over its time on `small`: about 8 for eight
+    times when the cost grows with the input and about 64 when it grows with the square. The least of three
+    runs each. A loaded machine can slow every run of one size, so a ratio past the bound is measured again,
+    up to three times: a cost that grows with the square is past the bound each time."""
+    inputs = [make(small), make(times * small)]
     for _ in range(3):
         least = [float("inf"), float("inf")]
         for _ in range(3):
@@ -1704,12 +1727,15 @@ def growth(run, make, small: int) -> float:
                 run(inputs[which])
                 least[which] = min(least[which], time.process_time() - started)
         ratio = least[1] / max(least[0], 0.001)
-        if ratio < GROWS_WITH_THE_INPUT:
+        if ratio < (bound or GROWS_WITH_THE_INPUT):
             break
     return ratio
 
 
 GROWS_WITH_THE_INPUT = 22  # Between 8 and 64, as far from one as from the other.
+# For a line 32 times as long: between 32 and 1024, as far from one as from the other. It is the loose bound
+# on CPU time. The steps the reader counts are the close one.
+LINE_TIMES, GROWS_WITH_THE_LINE = 32, 180
 # A head, a unit repeated to the wanted length, and a tail: one line of a Makefile. Each unit is a part that one
 # pattern or one loop of the reader reads again and again.
 MAKE_LINES = [("", "a ", "= b"), ("", "a", ": b"), ("override ", "export ", "A = b"), ("A = ", "$(", ""), ("A := ", "$(B) ", ""),
@@ -1732,7 +1758,19 @@ def test_makefile_reader_cost_grows_with_the_length_of_a_line(head, unit, tail):
     def run(text: str) -> None:
         analyse_make("Makefile", text, "install", Context({"Makefile"}, {"Makefile": text}.get, Clock(60)))
 
-    assert growth(run, make, 20_000) < GROWS_WITH_THE_INPUT
+    def steps(text: str) -> int:
+        """The steps the reader counts for the text, of its own and of the work limit of the file. They are
+        the same on every machine. A part that one pattern reads in one pass adds none. A line that takes
+        more than the work limit ends there, which fails the test."""
+        clock = Clock(60)
+        ctx = Context({"Makefile"}, {"Makefile": text}.get, clock)
+        analyse_make("Makefile", text, "install", ctx)
+        reader = next(value for value in ctx.makefiles.values() if not isinstance(value, int))
+        return reader.steps + FILE_WORK - clock.left
+
+    # A longer line can have a reading or two more, so twice the steps for each character is within the bound.
+    assert steps(make(LINE_TIMES * 5_000)) <= 2 * LINE_TIMES * steps(make(5_000))
+    assert growth(run, make, 5_000, LINE_TIMES, GROWS_WITH_THE_LINE) < GROWS_WITH_THE_LINE
 
 
 COMMAND_WORDS = [("pip install ", ". ", ""), ("pip install ", "-e . ", ""), ("pip install .", "[", ""),

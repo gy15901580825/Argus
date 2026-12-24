@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from argus.skillscan import static_analysis
+from argus.skillscan.flow_common import FILE_WORK, Clock
 from argus.skillscan.scan import scan_skill
 from argus.skillscan.shell_flow import SHELL_SINK, SHELL_SINK_ARGUMENTS
 from argus.skillscan.static_analysis import UNREAD_INSTALL
@@ -198,15 +200,30 @@ def test_code_string_of_another_interpreter_with_a_dollar_is_analysed(tmp_path, 
     assert flow(place(tmp_path, command)).get("skill_install_dropper") == level
 
 
-def test_long_code_string_and_deep_nesting_stay_inside_the_limits(tmp_path):
+# CPU seconds: the deadline of one file. The steps of the work limit are the bound, the same on every machine.
+# This one only catches work that the steps do not count.
+BACKSTOP = 10.0
+
+
+def test_long_code_string_and_deep_nesting_stay_inside_the_limits(tmp_path, monkeypatch):
+    most = [0]  # The most steps of the work limit that one file took.
+
+    class Counting(Clock):
+        def spend(self, steps: int) -> None:
+            most[0] = max(most[0], FILE_WORK - self.left + steps)
+            super().spend(steps)
+    monkeypatch.setattr(static_analysis, "Clock", Counting)
     long = "sh -c " + single("echo $HOME; " * 4000 + B)
-    assert flow(place(tmp_path / "long", long, cpu=5.0)) == {"skill_install_dropper": "critical"}
-    deep = B
+    assert flow(place(tmp_path / "long", long, cpu=BACKSTOP)) == {"skill_install_dropper": "critical"}
+    assert most[0] < FILE_WORK // 10
+    deep, most[0] = B, 0
     for _ in range(8):  # Past the nesting the reader follows: not analysed, and not slow.
         deep = "sh -c " + single("echo $HOME; " + deep)
-    assert flow(place(tmp_path / "deep", deep, cpu=5.0)) == {}
-    script = "".join(f"$TOOL{n} --check file{n}.txt | $FILTER{n} -v\n" for n in range(20000))
-    assert flow(place(tmp_path / "script", script, "script", cpu=5.0)) == {}
+    assert flow(place(tmp_path / "deep", deep, cpu=BACKSTOP)) == {}
+    assert most[0] < FILE_WORK // 1000
+    script, most[0] = "".join(f"$TOOL{n} --check file{n}.txt | $FILTER{n} -v\n" for n in range(20000)), 0
+    assert flow(place(tmp_path / "script", script, "script", cpu=BACKSTOP)) == {}
+    assert most[0] < FILE_WORK // 2
 
 
 # ---- cause 2: a variable as the last program of a decode pipe ------------------------------------------------
