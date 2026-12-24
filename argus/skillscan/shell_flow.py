@@ -205,9 +205,10 @@ def invocation(words: list[str], skip: int = 0) -> Invocation | None:
             if code_flag(language, flag):
                 shell = language == "shell"
                 i += 2 if shell and _SHELL_VALUED.fullmatch(word) else 1
-                # A shell takes more options after -c and before the code: sh -c -e '...', bash -c -- '...'.
-                while shell and i < size and len(words[i]) > 1 and words[i][0] in "-+":
-                    option = words[i]
+                # A shell takes more options after -c and before the code: sh -c -e '...', bash -c -- '...',
+                # sh -c - '...'. An option that make may put there is one too, whatever the reader made of it.
+                while shell and i < size and (option := words[i].replace(UNEVALUATED, ""))[:1] in ("-", "+", "") \
+                        and (option or words[i]):
                     i += 2 if _SHELL_VALUED.fullmatch(option) or option in values else 1
                     if option == "--":
                         break
@@ -732,6 +733,7 @@ class _Flow:
         self.unnamed = 0    # 2 or 1 when decoded data went to a program that a variable names and nothing sets.
         self.again = False  # A variable stands where emptying it may change what runs: `$X sh`, `base64 -d | sh $X`.
         self.trusted: set[str] | None = None  # In a recipe: the variables the line sets before anything else.
+        self.unsure: set[str] = set()  # Variables whose last assignment the shell may not have made.
         self.files: set[str] = set()  # Words naming files that decoded data was written to.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -749,14 +751,16 @@ class _Flow:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
 
-    def valued(self, words: list[str], skip: int) -> tuple[bool, Invocation | None]:
-        """The command with the value an earlier assignment gave each variable in its name. False when one of
-        them has no plain value the reader saw."""
-        plain = True
+    def valued(self, words: list[str], skip: int) -> tuple[bool, bool, Invocation | None]:
+        """The command with the value an earlier assignment gave each variable in its name. Whether each of
+        them has a plain value the reader saw, and whether the shell made each of those assignments for
+        certain."""
+        plain = sure = True
 
         def value(use: re.Match) -> str:
-            nonlocal plain
+            nonlocal plain, sure
             name = use[1] or use[2]
+            sure = sure and name not in self.unsure
             got = self.values.get(name) if self.trusted is None or name in self.trusted else None
             if got is None or "$" in got or "\0" in got or (
                     use[3] not in ("-", "=") and use[0] not in ("$" + name, "${" + name + "}")):
@@ -765,8 +769,11 @@ class _Flow:
             return got
         name = _SHELL_USE.sub(value, words[skip])
         if not plain or "$" in name:
-            return False, None
-        return True, invocation(name.split() + words[skip + 1:])
+            return False, False, None
+        return True, sure, invocation(name.split() + words[skip + 1:])
+
+    def assigned(self, name: str, command: Command) -> None:
+        (self.unsure.add if command.unsure else self.unsure.discard)(name)
 
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
@@ -802,6 +809,7 @@ class _Flow:
                     (self.vars.add if tainted else self.vars.discard)(name)
                     if _ENVIRONMENT.match(word) and len(self.values) < 4096:
                         self.values[name] = word.split("=", 1)[1]
+                        self.assigned(name, command)
                         if name in self.exported:
                             self.exported[name] = self.values[name]
                 previous = None
@@ -814,6 +822,7 @@ class _Flow:
                         self.vars.add(word.split("=", 1)[0])
                     if _ENVIRONMENT.match(word) and len(self.values) < 4096:
                         self.values[word.split("=", 1)[0]] = word.split("=", 1)[1]
+                        self.assigned(word.split("=", 1)[0], command)
                     if program == "export" and len(self.exported) < 4096:
                         if _ENVIRONMENT.match(word):
                             self.exported[word.split("=", 1)[0]] = word.split("=", 1)[1]
@@ -853,11 +862,10 @@ class _Flow:
                     if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
                         self.deps.append(EntryPoint(path, language))
             elif fed and _VARIABLE_NAME.search(name := words[found.skip].rsplit("/", 1)[-1]):
-                known, named = self.valued(words, found.skip)
-                if known:  # X=sh on an earlier line, then P | $X: the command is the one the value names.
-                    if named is not None and _runs_stdin(named):
-                        self.hit(command)
-                else:
+                known, sure, named = self.valued(words, found.skip)
+                if known and named is not None and _runs_stdin(named):
+                    self.hit(command)  # X=sh on an earlier line, then P | $X: the command the value names.
+                elif not sure:  # No value, or a harmless one from an assignment the shell may have skipped.
                     # P | $TOOL, where nothing the scan read sets TOOL. With nothing after it but options, text
                     # that was decoded is what the program runs or reads. A word after it is more often a
                     # subcommand, and unpacked data with any argument is more often an archive. ${PAGER:-cat}
@@ -880,7 +888,7 @@ class _Flow:
                 elif language == "shell":
                     # The lexer gives '$X', "$X" and "\$X" as the same word, so a variable in the string is one
                     # whose value the reader may not know. The rest of the string is still the code.
-                    self.nested(code, command)
+                    self.nested(code, command, child=True)
                 elif "\0" not in code:
                     self.inline(language, code, command)
             elif found.flagged and found.xargs and fed:
@@ -914,14 +922,17 @@ class _Flow:
             previous = found
         return source
 
-    def nested(self, code: str, command: Command) -> None:
-        """A literal `sh -c` or `eval` string is more shell, analysed with the same variables."""
+    def nested(self, code: str, command: Command, child: bool = False) -> None:
+        """A literal `sh -c` or `eval` string is more shell, analysed with the same variables. A `child` is
+        a shell of its own: what it assigns is gone when it ends."""
         if self.nesting >= _MAX_NESTING or not code.strip():
             return
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
-        inner.trusted = self.trusted
+        inner.trusted, inner.unsure = self.trusted, self.unsure
+        if child:
+            inner.values, inner.unsure = dict(self.values), set(self.unsure)
         inner.script(parse_shell(code, self.ctx.clock))
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:

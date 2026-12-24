@@ -76,7 +76,7 @@ _HEADING = re.compile(r"\s{0,3}#{1,6}\s")
 _HOOK = re.compile(r"\s*+(?:-\s*+)?[\"']?(?:command|install|post_?install|setup|run)[\"']?\s*+:\s*+(.*+)")
 _KEY = re.compile(r"\s*+(?:-\s*+)?[\"']?[\w .-]{1,64}[\"']?\s*+:(?:\s++(.*+)|$)")
 _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
-_PROMPT = re.compile(r"\s*+[$%>]\s++")
+_PROMPT = re.compile(r"^\s*+[$%>]\s++")  # At the start of a line only: `echo a > b` keeps its redirect.
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env",
           # The rest matter in prose when they name a bundled archive.

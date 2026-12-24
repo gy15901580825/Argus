@@ -318,3 +318,70 @@ def test_recipe_with_option_variables_before_a_benign_code_string_has_no_dropper
             + "install:\n\tsh $(C) " + " ".join(f"$(a{i})" for i in range(5)) + " 'echo done'\n")
     found = scan(tmp_path, {"SKILL.md": fence("make install"), "Makefile": text})
     assert "skill_install_dropper" not in found
+
+
+# ---- options that make puts between -c and a harmless string -------------------------------------------------
+@pytest.mark.parametrize("count", [1, 6, 9, 12, 20])
+@pytest.mark.parametrize("kind", OPTION_KINDS)
+def test_recipe_with_many_option_variables_before_a_harmless_string_is_not_high(tmp_path, kind, count):
+    head = ("C := -c\n" + "".join(OPTION_KINDS[kind].format(i=i) for i in range(count))
+            + "install:\n\tsh $(C) " + " ".join(f"$(a{i})" for i in range(count)))
+    benign = scan(tmp_path / "benign", {"SKILL.md": fence("make install"), "Makefile": head + " 'echo done'\n"})
+    assert flow(benign) in ({}, {"skill_unread_code": "medium"})
+    hostile = scan(tmp_path / "hostile", {"SKILL.md": fence("make install"), "Makefile": head + f" '{B}'\n"})
+    assert hostile["skill_install_dropper"]["severity"] == "critical"
+
+
+# ---- a lone dash after -c ------------------------------------------------------------------------------------
+@pytest.mark.parametrize("where", ["fence", "hook", "recipe"])
+@pytest.mark.parametrize("command, level", [(f"sh -c - '{B}'", "critical"), (f"bash -c - '{B}'", "critical"),
+                                            (f"bash -c - -e '{B}'", "critical"), ("bash -c - 'echo done'", None),
+                                            ("sh -c - 'npx prettier --write .'", None)])
+def test_lone_dash_after_the_code_option_is_an_option(tmp_path, command, level, where):
+    assert flow(place(tmp_path, command, where)) == ({"skill_install_dropper": level} if level else {})
+
+
+# ---- an assignment the shell may not make gives no trusted value ---------------------------------------------
+SKIPPED = ["X=sh; (X=cat); " + P + "$X", "X=sh\n(\nX=cat\n)\n" + P + "$X", "X=sh; f() { X=cat; }; " + P + "$X",
+           "X=sh; false && X=cat; " + P + "$X", "X=sh; true || X=cat; " + P + "$X", "X=sh; if false; then X=cat; fi; " + P + "$X",
+           "X=sh; case $1 in a) X=cat;; esac; " + P + "$X", "X=sh; for i in 1; do X=cat; done; " + P + "$X",
+           "X=sh; while false; do X=cat; done; " + P + "$X", "X=sh; : $(X=cat); " + P + "$X", "X=sh; { X=cat; }; " + P + "$X",
+           "false && X=cat; " + P + "$X", "X=sh; false && export X=cat; " + P + "$X"]
+MADE = [("X=cat; X=sh; " + P + "$X", "critical"), ("X=cat; if true; then X=sh; fi; " + P + "$X", "critical"),
+        ("X=sh; sh -c 'X=cat'; " + P + "$X", "critical"), ("sh -c 'X=sh; " + P + "$X'", "critical"),
+        ("X=cat; " + P + "$X", None), ("X=cat; (cd docs && ls); " + P + "$X", None), ("X=cat; true && echo ok; " + P + "$X", None),
+        ("if true; then X=sh; fi; X=cat; " + P + "$X", None), ("X=cat; f() { echo ok; }; " + P + "$X", None)]
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", SKIPPED)
+def test_value_from_an_assignment_the_shell_may_skip_is_not_trusted(tmp_path, command, where):
+    assert reasons(place(tmp_path, command, where)) == [SHELL_SINK]
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command, level", MADE)
+def test_value_from_an_assignment_the_shell_makes_names_the_program(tmp_path, command, level, where):
+    assert flow(place(tmp_path, command, where)) == ({"skill_install_dropper": level} if level else {})
+
+
+# ---- a prompt is removed at the start of a fence line only ---------------------------------------------------
+DECODE = f"echo {B64} | base64 -d"
+REDIRECTED = [DECODE + " > /tmp/k; sh /tmp/k", DECODE + " > k.sh && bash k.sh", "base64 -d a.b64 > out.sh; sh out.sh",
+              DECODE + " > k.sh\nbash k.sh", DECODE + " > k.py; python3 k.py", P + "xargs -I % sh -c %",
+              "$ " + DECODE + " > k.sh; sh k.sh", "$ " + B, "> " + B, "% " + B, "  $ " + B]
+KEPT_CLEAN = ["echo hello > out.txt; cat out.txt", "base64 -d logo.b64 > logo.png", "jq -r .name package.json > name.txt",
+              "> npm run build", "$ echo hello > out.txt", "$ npx prettier --write .", "awk '{ print $ 1 }' a.txt > b.txt; cat b.txt"]
+
+
+@pytest.mark.parametrize("command", REDIRECTED)
+def test_fence_line_keeps_a_redirect_and_loses_only_a_leading_prompt(tmp_path, command):
+    found = flow(place(tmp_path / "fence", command))
+    assert found == {"skill_install_dropper": "critical"}
+    if command.lstrip()[0] not in "$>%":  # A hook command has no prompt.
+        assert flow(place(tmp_path / "hook", command, "hook")) == found
+
+
+@pytest.mark.parametrize("command", KEPT_CLEAN)
+def test_fence_line_with_a_harmless_redirect_or_a_prompt_stays_clean(tmp_path, command):
+    assert flow(place(tmp_path, command)) == {}
