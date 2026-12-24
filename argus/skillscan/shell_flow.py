@@ -56,6 +56,7 @@ _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
 _MAX_NESTING = 4
+_PIPELINE_WORK = 64  # Steps of the file's work limit for one pipeline: about what the lexer takes in the same time.
 _SPACE = re.compile(r"\s")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
@@ -873,6 +874,7 @@ class _Flow:
             self.made = None
         for index, pipeline in enumerate(script):
             self.steps += 1
+            self.ctx.clock.spend(_PIPELINE_WORK)
             if not self.steps & 255:
                 self.ctx.clock.check()
             wrote = self.pipeline(pipeline)
@@ -1365,22 +1367,40 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
     flow, result = _Flow(path, "", ctx, folder), FileResult()
     line, read = 0, {""}
     bundled: dict[str, bool] = {}
+    # One rule for many targets gives the same rows once for each target. What a row gives that depends on its
+    # text alone is worked out once: whether the name of a command is unevaluated, and its readings, each as
+    # it stands and with the unset variables empty. `done` holds what the flow held when it last read a text,
+    # and what it found: a text read again with nothing new written finds the same.
+    names: dict[str, bool] = {}
+    readings: dict[str, tuple[list[tuple[str, str]], bool]] = {}
+    done: dict[str, tuple[tuple, list[tuple[int, str]]]] = {}
     for number, text in rows:
-        texts = [text]
-        if UNEVALUATED in text:
-            if not result.unread and any(UNEVALUATED in name for name in command_names(text, ctx)):
+        if UNEVALUATED in text and not result.unread:
+            if text not in names:
+                names[text] = any(UNEVALUATED in name for name in command_names(text, ctx))
+            if names[text]:
                 result.unread = unevaluated
-            more, over = _without_merged(text, bundled, ctx, folder)
-            if over:  # What the interpreter runs is among texts that were not read.
-                result.unread = result.unread or unevaluated
-            texts = [text.replace(UNEVALUATED, ""), *more]
+        if text not in readings:
+            texts, over = [text], False
+            if UNEVALUATED in text:
+                more, over = _without_merged(text, bundled, ctx, folder)
+                texts = [text.replace(UNEVALUATED, ""), *more]
+            readings[text] = [(each, _without_unset(each, known) if "$" in each else each) for each in texts], over
+        pairs, over = readings[text]
+        if over:  # What the interpreter runs is among texts that were not read.
+            result.unread = result.unread or unevaluated
         if number != line:  # The readings of one line share much: each text is read once.
             line, read = number, {""}
-        for index, text in enumerate(texts):
-            for emptied, each in enumerate((text, _without_unset(text, known) if "$" in text else text)):
+        for index, pair in enumerate(pairs):
+            for emptied, each in enumerate(pair):
                 if (index or emptied) and each.strip() in read:
                     continue
                 read.add(each.strip())
+                held = None if flow.maybe else (len(flow.files), flow.unnamed, flow.again)
+                if held is not None and each in done and done[each][0] == held:
+                    flow.hits += done[each][1]
+                    continue
+                found = len(flow.hits)
                 flow.text, flow.cwd, flow.where, flow.left = each, folder, ".", []
                 flow.trusted = set(_SET_NAME.findall(each[:_SETS_FIRST.match(each).end()]))
                 flow.vars.clear()
@@ -1390,6 +1410,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                 flow.inputs.clear()
                 flow.held.clear()
                 flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
+                done[each] = held, flow.hits[found:]
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
     result.deps = flow.deps

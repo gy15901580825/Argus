@@ -48,16 +48,34 @@ _HOST = re.compile(
 _NOT_HOST_SUFFIX = SCRIPT_EXTENSIONS + (".json", ".md", ".txt", ".html", ".css", ".yaml", ".yml", ".toml", ".dat")
 
 
+FILE_WORK = 8_000_000  # Steps of the shell and Makefile readers for one file. See Clock.
+LOOKUP_WORK = 16  # Steps of that limit for one path looked up among the bundled files.
+
+
 class AnalysisTimeout(Exception):
     """A file's analysis passed its deadline."""
 
 
-class Clock:
-    """A CPU-time deadline, so a busy machine does not turn a readable file into an unread one."""
-    def __init__(self, seconds: float):
-        self.end = time.process_time() + seconds
+class WorkLimit(AnalysisTimeout):
+    """A file's analysis reached its work limit."""
 
-    def check(self) -> None:
+
+class Clock:
+    """The limits of one file's analysis. The work limit counts steps of the shell reader, path lookups and
+    the readings of recipe lines, where a short file can ask for much work. A count is the same on every
+    machine, so a file reaches it on each or on none. The CPU-time deadline stands above it, for the work
+    the count does not see."""
+    def __init__(self, seconds: float, work: int = FILE_WORK):
+        self.end = time.process_time() + seconds
+        self.left = work
+
+    def spend(self, steps: int) -> None:
+        self.left -= steps
+        if self.left < 0:  # And at each later step: a reader that goes on after the limit ends here too.
+            raise WorkLimit
+
+    def check(self, steps: int = 0) -> None:
+        self.spend(steps)
         if time.process_time() > self.end:
             raise AnalysisTimeout
 
@@ -188,6 +206,8 @@ class Context:
         relative path is looked for in `folders` only, not in the skill root after them."""
         if not word or "\n" in word:
             return None
+        # Counted here and checked at the next step of a reader, where the limit is handled.
+        self.clock.left -= LOOKUP_WORK
         if len(word) > MAX_PATH:
             self.long_path = self.long_path or is_long_path(word)
             return None

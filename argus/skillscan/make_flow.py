@@ -394,6 +394,9 @@ class _Makefile:
         self.entered = 0                   # The line of the first Makefile that includes the file being read.
         self.active: list[str] = []
         self.deciders: dict[str, int] = {}  # What decides a choice, numbered.
+        # The readings of each expanded recipe line, with the work they took. Emptied when the ways a choice
+        # can fall change. One rule for many targets gives the same line once for each target.
+        self.lines: dict[str, tuple[list[str], bool, int]] = {}
         if "SHELL" in fixed:
             shell = _shell(fixed["SHELL"])
             self.noshell, self.vague = shell is False, shell is None
@@ -458,7 +461,9 @@ class _Makefile:
         if len(set(texts)) == 1:
             return texts[0]
         number = self.deciders.setdefault(decider, len(self.deciders))
-        self.alternatives[number] = max(self.alternatives.get(number, 0), len(texts))
+        if self.alternatives.get(number, 0) < len(texts):
+            self.alternatives[number] = len(texts)
+            self.lines.clear()
         return _EITHER[0] + str(number) + _EITHER[3] + _EITHER[1].join(texts) + _EITHER[2]
 
     def branch(self, taken: str, other: str) -> str:
@@ -493,13 +498,18 @@ class _Makefile:
         names = max(1, min(most, _NAME_ROOM // len(text)))
         most = max(1, min(most, _MAX_FEW, _READING_ROOM // len(text)))
         ways = {number: self.alternatives.get(number, 2) for number in every}
+
+        def render(taken: dict[int, int], marks: int = 1) -> str:
+            # A reading costs what its pieces cost, however short it comes out: the work limit of the file counts them.
+            self.ctx.clock.spend(len(parts) >> 2)
+            return _render(nodes, {**inside, **taken}, marks)
         first: dict[int, None] = {}
         while math.prod(ways.values()) > most:
             # A choice inside another text of a choice in a name only shows once that text is taken.
             more: dict[int, None] = {}
             for taken in itertools.product(*(range(ways[number]) for number in first)):
                 self.tick(len(text) >> 6)
-                named = _render(nodes, {**inside, **dict(zip(first, taken))}, 2)
+                named = render(dict(zip(first, taken)), 2)
                 # In a recipe line. In text for `eval` the name of a variable or of what `call` calls comes first.
                 for name in command_names(named, self.ctx) if recipe else _REFERENCE.findall(named):
                     more.update((ord(mark) - _DECIDER, None) for mark in _DECIDED.findall(name))
@@ -513,7 +523,7 @@ class _Makefile:
                 count *= ways.get(number, 2)
         found: dict[str, None] = {}
         for taken in itertools.product(*(range(ways[number]) for number in chosen)):
-            reading = _render(nodes, {**inside, **dict(zip(chosen, taken))})
+            reading = render(dict(zip(chosen, taken)))
             self.tick(len(reading) >> 6)
             found.setdefault(reading)
         left = [(number, way) for number in every if number not in chosen for way in range(1, ways[number])]
@@ -525,14 +535,14 @@ class _Makefile:
             # What make runs when nothing outside the skill sets a variable. The other choices stay open.
             usual = {number: self.usual[number] for number in every if number in self.usual}
             for taken in itertools.product(*(range(ways[number]) for number in named)) if usual else ():
-                reading = _render(nodes, {**inside, **usual, **dict(zip(named, taken))})
+                reading = render({**usual, **dict(zip(named, taken))})
                 self.tick(len(reading) >> 6)
                 found.setdefault(reading)
             if math.prod(ways[number] for number in named) * len(left) * len(text) > _FLIP_ROOM:
                 named = []
             for taken in itertools.product(*(range(ways[number]) for number in named)):
                 for number, way in left:
-                    reading = _render(nodes, {**inside, **dict(zip(named, taken)), number: way})
+                    reading = render({**dict(zip(named, taken)), number: way})
                     self.tick(len(reading) >> 6)
                     found.setdefault(reading)
         return list(found), len(chosen) < len(every)
@@ -899,6 +909,7 @@ class _Makefile:
             raise _Limit
         state = self.flag, self.line, self.reading
         self.evals, self.reading = self.evals + 1, True
+        self.lines.clear()
         if _EITHER[0] in text:
             # Choices that each stand inside one line stay in the lines, which are read once.
             try:
@@ -1188,7 +1199,15 @@ class _Makefile:
                     self.flag = False
                     expanded = self.expand(text, automatic)
                     vague = vague or self.flag or UNEVALUATED in expanded
-                    variants, merged = self.readings(expanded)
+                    if expanded in self.lines:
+                        variants, merged, work = self.lines[expanded]
+                        self.work += work  # The same count as a line that is read again.
+                        if self.work > _MAX_WORK:
+                            raise _Limit
+                    else:
+                        work = self.work
+                        variants, merged = self.readings(expanded)
+                        self.lines[expanded] = variants, merged, self.work - work
                     vague = vague or merged
                     for variant in variants:
                         # A variable set with `define` holds several lines.

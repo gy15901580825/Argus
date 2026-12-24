@@ -17,7 +17,7 @@ import yaml
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
-                                         Context, EntryPoint, FileResult, extension_language,
+                                         Context, EntryPoint, FileResult, WorkLimit, extension_language,
                                          interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.make_flow import analyse_make
@@ -33,7 +33,10 @@ __all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_F
 # The largest single-file libraries skills bundle (minified renderers and parsers) are 1 to 3 MiB. The tokenizers
 # are linear, so 4 MiB stays inside the per-file deadline on ordinary code.
 STATIC_FILE_MAX = 4 * 1024 * 1024
-FILE_SECONDS = 10.0   # One file's analysis deadline. A file that passes it is reported as unread.
+# One file's analysis deadline, in CPU time. A file that passes it is reported as unread. The work limit of
+# flow_common.Clock ends the reading of commands first, unless the machine is several times slower than most.
+FILE_SECONDS = 10.0
+WORK_LIMIT = "Analysis work limit reached"  # The same count on every machine, so the same files reach it.
 TOTAL_SECONDS = 90.0  # All files of one skill.
 OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
@@ -565,6 +568,8 @@ class _Analysis:
                 if self.ctx.long_path and (file, "long_path") not in self.seen:
                     self.seen.add((file, "long_path"))
                     self.signals.append(Signal(file, None, "unread_code", LONG_PATH))
+            except WorkLimit:
+                result = FileResult(unread=WORK_LIMIT)
             except AnalysisTimeout:
                 result = FileResult(unread="Analysis deadline exceeded")
             except (RecursionError, MemoryError):
@@ -683,6 +688,8 @@ class _Analysis:
                 if found:
                     self.signals.append(Signal(file, None, "unread_instructions", reason,
                                                flags=("analysed", "command")))
+        except WorkLimit:
+            self.signals.append(Signal(file, None, "unread_instructions", WORK_LIMIT))
         except AnalysisTimeout:
             self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
         except (RecursionError, MemoryError):

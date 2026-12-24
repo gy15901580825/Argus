@@ -211,7 +211,7 @@ class _Shell:
         while self.pos < size:
             self.steps += 1
             if not self.steps & 4095:
-                self.clock.check()
+                self.clock.check(4096)
             pos = self.pos
             ch = text[pos]
             blank = _BLANK.match(text, pos)
@@ -447,4 +447,8 @@ class _Shell:
 def parse_shell(text: str, clock: Clock, fed: bool = False) -> Script:
     """Pipelines of simple commands. A command substitution in a word is "\\0" in its text and a script in subs.
     `fed` says the text is a code string whose input may be decoded data."""
-    return _Shell(text, clock, fed).script("", 0)
+    shell = _Shell(text, clock, fed)
+    try:
+        return shell.script("", 0)
+    finally:
+        clock.spend(shell.steps & 4095)  # The steps since the last check: most texts are shorter than one.
