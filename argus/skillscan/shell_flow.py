@@ -932,8 +932,10 @@ class _Flow:
                 previous = None
                 continue
             program, language = found.program, found.language
-            if words[found.skip] == "\0" and opaque[found.skip]:
-                self.hit(command)  # $(D) as the command: the shell runs the decoded text as a command line.
+            if words[found.skip] == "\0" and opaque[found.skip] and "env" not in map(_launcher, words[:found.skip]):
+                # $(D) as the command: the shell runs the decoded text as a command line. After `env` the
+                # text is more often a list of variables: env $(D | xargs) app.
+                self.hit(command)
             if program in ("export", "local", "declare", "readonly", "typeset"):
                 self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):

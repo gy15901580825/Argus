@@ -196,6 +196,8 @@ CLEAN = {
     "decoded text in a variable": "X=$(" + D + '); echo "$X" | jq .',
     "process substitution to diff": "diff <(" + D + ") expected.txt",
     "exported": "KEY=$(" + D + "); export KEY",
+    "variables for env": "env $(" + D + " | xargs) app",
+    "variables for export": "export $(" + D + " | xargs)",
     # Decoded data into a subshell or a code string that does not run it.
     "into a subshell, jq": P + "( jq . )",
     "into a code string, jq": P + "sh -c 'jq .'",
