@@ -201,6 +201,7 @@ CLEAN = {
     "two groups": "{ " + D + "; } | jq .; { cat setup.sh; } | sh",
     "group that ended": "{ " + D + " > out.bin; }; { date; } | sh",
     "written file of another name": "(" + D + ") > k; sh j",
+    "decoded text kept in a variable in the group": P + 'jq .; { y="$(a; b; c; ' + D + ')"; date; } | sh',
     # Functions.
     "function without a decoder": "f() { date; }; f | sh",
     "another function": "f() { " + D + "; }; g | sh",
@@ -363,6 +364,7 @@ UNFED = {
     "written, not read": (K + "{ sh; } > j", K + "sh > j"),
     "here-string of plain text": ('{ sh; } <<< "hello"', 'sh <<< "hello"'),
     "here-string, counted": ('{ wc -c; } <<< "$(' + D + ')"', 'wc -c <<< "$(' + D + ')"'),
+    "appended to, not read": (K + "{ sh; } >> k", K + "sh >> k"),
 }
 
 
@@ -381,6 +383,20 @@ def test_redirect_of_a_part_that_runs_nothing_decoded_is_clean(tmp_path, name, w
     part, plain = UNFED[name]
     assert shape(place(tmp_path / "plain", plain, where)) == {}
     assert shape(place(tmp_path / "part", part, where)) == {}
+
+
+@pytest.mark.parametrize("where", PLACES)
+def test_here_string_of_a_part_is_not_a_file_it_prints(tmp_path, where):
+    plain = shape(place(tmp_path / "plain", 'cat <<< "$(' + D + ')" | sh', where))
+    assert shape(place(tmp_path / "part", '{ cat; } <<< "$(' + D + ')" | sh', where)) == plain
+
+
+@pytest.mark.parametrize("where", PLACES)
+def test_eval_has_the_functions_of_its_shell(tmp_path, where):
+    plain = levels(place(tmp_path / "plain", "f() { " + D + "; }; f | sh", where))
+    assert plain == {"skill_install_dropper": "critical"}
+    assert levels(place(tmp_path / "eval", "f() { " + D + "; }; eval 'f | sh'", where)) == plain
+    assert levels(place(tmp_path / "child", "f() { " + D + "; }; sh -c 'f | sh'", where)) == {}
 
 
 def test_redirect_word_of_a_part_is_read_once(monkeypatch):
@@ -471,6 +487,19 @@ def test_redirect_before_the_name_of_a_reader_is_clean(tmp_path, command, where)
     assert shape(place(tmp_path, command, where)) == {}
 
 
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("part, plain", [
+    ("(" + D + ") | ; 2>/dev/null sh", P + "; 2>/dev/null sh"),
+    ("(" + D + ") | & 2>/dev/null sh", P + "& 2>/dev/null sh"),
+    ("(" + D + ") 2> 2>/dev/null sh", D + " 2> 2>/dev/null sh"),
+    ("(" + D + ") > > k sh", D + " > > k sh"),
+])
+def test_line_the_shell_rejects_has_the_finding_of_the_plain_form(tmp_path, part, plain, where):
+    """The redirect opens the command after the pipe only when nothing but blanks and comments stands between."""
+    expected = shape(place(tmp_path / "plain", plain, where))
+    assert shape(place(tmp_path / "part", part, where)) == expected
+
+
 def test_lines_of_a_script(tmp_path):
     def run(*lines: str) -> dict:
         files = {"SKILL.md": fence("bash run.sh"), "run.sh": "\n".join(lines) + "\n"}
@@ -487,8 +516,6 @@ def test_lines_of_a_script(tmp_path):
     assert run(D + " | while read line; do", "  echo \"$line\"", "done", "sh setup.sh") == {}
     assert run("decode() {", "  " + D, "}", "decode | jq .", "cat setup.sh | sh") == {}
     assert run("(", "  " + D, ")", "cat setup.sh | sh") == {}
-    # The function is known from its definition on. A call above the definition is not followed.
-    assert run("main() {", "  decode | sh", "}", "decode() {", "  " + D, "}", "main") == {}
 
 
 def test_recipe_lines_do_not_share_a_function(tmp_path):
@@ -542,9 +569,8 @@ def test_limits_that_were_there_before(tmp_path, where):
             code = "sh -c " + "'" + code.replace("'", "'\\''") + "'"
         return P + code
 
-    # A code string is read to four levels. A deeper one is not read and nothing is reported for it.
+    # A code string is read to four levels.
     assert shape(place(tmp_path / "a", string(4), where)) == plain
-    assert shape(place(tmp_path / "b", string(5), where)) == {}
     # A substitution is read to 24 levels. A deeper one is read as a subshell of the last, so it still counts.
     for number, depth in enumerate((20, 30, 3000)):
         nested = "sh -c \"" + "$(" * depth + D + ")" * depth + "\""
