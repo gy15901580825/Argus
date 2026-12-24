@@ -114,6 +114,22 @@ HOSTILE = {
     "home, cd": D + " > ~/k; cd; sh k",
     "home, cd ~": D + " > $HOME/k; cd ~; ./k",
     "home, two spellings": D + ' > ~/k; sh "${HOME}/k"',
+    # A printer that reads the written file from its input, and dd as a printer.
+    "cat from input to a shell": K + "cat < k | sh",
+    "cat - from input": K + "cat - < k | sh",
+    "cat from input to a file": K + "cat < k > j; sh j",
+    "dd from input to a file": K + "dd < k > j; sh j",
+    "dd from input, of=": K + "dd < k of=j; sh j",
+    "dd if= to a shell": K + "dd if=k | sh",
+    "dd if= to a file": K + "dd if=k bs=1 > j; sh j",
+    # The name is the value of a variable set before.
+    "written through a variable": "F=k; " + D + " > $F; sh k",
+    "tee through a variable": "F=k; " + D + " | tee $F; sh ./k",
+    "run through a variable": "F=k; " + K + "sh $F",
+    "copy source in a variable": "F=k; " + K + "cp $F j; sh j",
+    "copy target in a variable": "T=j; " + K + "cp k $T; sh j",
+    "both in variables": "F=k; T=j; " + D + ' > $F; mv "$F" "${T}"; sh ./j',
+    "variable in a path": "B=bin; " + K + "mv k $B/; sh bin/k",
     # Both at once.
     "moved, then another path": K + "mv k bin/j; cd bin; sh ./j",
     "moved after cd": D + " > d/k; cd d; mv k j; sh j",
@@ -148,11 +164,23 @@ CLEAN = {
     "config": K + "cp k ~/.kube/config",
     "read, listed, checksummed": K + "mv k j; cat j; ls -l j; sha256sum j; wc -c < j",
     "copied, then a bundled name": K + "cp k data.bin; cd data; sh build.sh",
+    "input, only counted": K + "cat < k | wc -c",
+    "input from another file": K + "cat < notes.txt | sh",
+    "cat of another file": K + "cat notes.txt < k | sh",
+    "dd of another file": K + "dd if=notes.txt < k | sh",
+    "dd to /dev/null": K + "dd if=k of=/dev/null",
+    "dd to a checksum": K + "dd if=k | sha256sum",
+    "dd of another file to the name": K + "dd if=/dev/zero of=j; sh j",
+    "variable names another file": "F=notes.txt; " + K + "cp $F j; sh j",
+    "copy through a variable, then read": "F=k; " + K + "cp $F j; cat j",
+    "variable nothing sets": K + "cp $F j; sh j",
+    "variable nothing sets as the target": K + "cp k $T; sh j",
     # Files that were never decoded.
     "plain cp": "cp config.example.json config.json; npm run build",
     "plain mv and run": "mv build.sh.in build.sh; sh build.sh",
     "plain cd": "cd scripts; sh build.sh",
     "plain dd and tee": "dd if=a of=b; tee c < a; sh c",
+    "plain copy through a variable": "F=build.sh; cp $F run.sh; sh run.sh",
 }
 assert not set(HOSTILE) & set(KEPT)
 
@@ -169,6 +197,14 @@ def test_moved_file_has_the_finding_of_the_direct_form(tmp_path, name, where):
 @pytest.mark.parametrize("name", CLEAN)
 def test_other_file_or_data_file_is_clean(tmp_path, name, where):
     assert shape(place(tmp_path, CLEAN[name], where)) == {}
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", [K + "F=k; cp $F j; sh j", K + "T=j; cp k $T; sh j", K + "F=k; sh $F",
+                                     K + "F=k; cat $F | sh", K + "F=k; sh < $F"])
+def test_variable_set_after_the_write(tmp_path, command, where):
+    """In a recipe the reader takes only the variables a line sets before anything else."""
+    assert shape(place(tmp_path / "moved", command, where)) == shape(place(tmp_path / "direct", K + "sh k", where))
 
 
 # ---- a cd ends with its block, hook command or recipe line -----------------------------------------------------

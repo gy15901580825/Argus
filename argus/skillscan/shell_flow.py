@@ -56,6 +56,7 @@ _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
 _MAX_NESTING = 4
+_SPACE = re.compile(r"\s")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
 _COPY_LONG = {"--target-directory", "--suffix", "--mode", "--owner", "--group"}
@@ -778,10 +779,10 @@ class _Flow:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
 
-    def valued(self, words: list[str], skip: int) -> Iterator[Invocation | None]:
-        """The command with each value that earlier assignments may have given the variables in its name.
-        None stands for a value the reader cannot name."""
-        uses = list(_SHELL_USE.finditer(words[skip]))
+    def values_of(self, word: str) -> list[str] | None:
+        """The word with each value that earlier assignments may have given its variables. `$` stands for a
+        value the reader cannot name. None when the word has no variable, or too many values."""
+        uses = list(_SHELL_USE.finditer(word))
         choices = []
         for use in uses:
             name = use[1] or use[2]
@@ -790,12 +791,21 @@ class _Flow:
             got = {self.values[name], *self.maybe.get(name, ())} if known and simple and name in self.values else {"$"}
             choices.append(sorted(got))
         if not uses or math.prod(map(len, choices)) > _MAX_VALUES:
-            yield None
-            return
-        for chosen in itertools.product(*choices):
-            name, values = words[skip], iter(chosen)
-            name = _SHELL_USE.sub(lambda use: next(values), name)
-            yield None if "$" in name or "\0" in name else invocation(name.split() + words[skip + 1:])
+            return None
+        return [_SHELL_USE.sub(lambda use, values=iter(chosen): next(values), word)
+                for chosen in itertools.product(*choices)]
+
+    def valued(self, words: list[str], skip: int) -> Iterator[Invocation | None]:
+        """The command with each value that earlier assignments may have given the variables in its name.
+        None stands for a value the reader cannot name."""
+        for name in self.values_of(words[skip]) or [None]:
+            yield None if name is None or "$" in name or "\0" in name else invocation(name.split() + words[skip + 1:])
+
+    def readings(self, word: str) -> list[str]:
+        """A word that names a file, as written and with each known value of its variables."""
+        if "$" not in word:
+            return [word]
+        return [word] + [name for name in self.values_of(word) or () if "$" not in name and not _SPACE.search(name)]
 
     def assign(self, name: str, value: str, command: Command) -> None:
         if name not in self.values and len(self.values) >= 4096:
@@ -814,15 +824,17 @@ class _Flow:
     def written(self, word: str, subs: list[Script]) -> bool:
         """Decoded data was written to the file this word names: the same word as written, in any folder,
         or another word for the same path."""
-        return bool(self.files) and (_file(word) in self.files or self.named(word, subs) in self.files)
+        return bool(self.files) and any(_file(each) in self.files or self.named(each, subs) in self.files
+                                        for each in self.readings(word))
 
     def wrote(self, word: str, subs: list[Script], copy: bool = False) -> None:
         if not copy:
             self.files.add(_file(word))
-        for name in (_file(word) if copy else None, self.named(word, subs)):
-            if name is not None and name not in self.files and self.added[0] + len(name) + 64 <= _MAX_NAMES:
-                self.added[0] += len(name) + 64
-                self.files.add(name)
+        for each in self.readings(word):
+            for name in (_file(each), self.named(each, subs)):
+                if name is not None and name not in self.files and self.added[0] + len(name) + 64 <= _MAX_NAMES:
+                    self.added[0] += len(name) + 64
+                    self.files.add(name)
 
     def change(self, found: Invocation, command: Command) -> None:
         """A `cd`, `pushd` or `popd`: the folder the shell is in after it."""
@@ -974,8 +986,16 @@ class _Flow:
                 if self.written(words[target], command.subs[target]) or substituted:
                     self.hit(command)
             decodes = is_decoder(found)
-            if decodes or (program in _PRINTERS and (any(opaque[i] for i in args)
-                                                     or any(self.written(words[i], command.subs[i]) for i in args))):
+            copied: tuple[list, tuple | None, bool] = ([], None, False)
+            if program in _COPIERS and self.files:
+                copied = _copies(found, command.subs)
+            # cat < k and dd < k print the file, and so does dd if=k with no of=.
+            printed = read and (program == "dd" and not any(words[i].startswith("if=") for i in args)
+                                or program == "cat" and all(words[i].startswith("-") for i in args))
+            printed = printed or program == "dd" and any(self.written(*each) for each in copied[0])
+            if decodes or printed and (program == "cat" or copied[1] is None) or (
+                    program in _PRINTERS and (any(opaque[i] for i in args)
+                                              or any(self.written(words[i], command.subs[i]) for i in args))):
                 packed = decodes and program in _UNPACKERS and (packed or not source)
                 source = True
             if decodes:
@@ -990,10 +1010,12 @@ class _Flow:
                 for i in args:
                     if not words[i].startswith("-"):
                         self.wrote(words[i], command.subs[i], copy=not source)
-            if program in _COPIERS and self.files:
+            if copied[1] is not None:
                 # A copy of a written file is a written file. The old name of a moved file stays one.
-                sources, target, into = _copies(found, command.subs)
-                for word, subs in sources if target is not None else ():
+                sources, target, into = copied
+                if program == "dd" and printed and not sources:  # dd < k of=j
+                    self.wrote(*target, copy=True)
+                for word, subs in sources:
                     if len(target[0]) + len(word) < _MAX_NAME and self.written(word, subs):
                         if not into:
                             self.wrote(*target, copy=True)
