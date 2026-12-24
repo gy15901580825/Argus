@@ -95,7 +95,7 @@ def lex_js(text: str, clock: Clock) -> list[Token]:
 
 
 class Command:
-    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group")
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "body", "defines")
 
     def __init__(self, start: int):
         self.words: list[str] = []
@@ -107,6 +107,12 @@ class Command:
         # a loop): the shell this script runs in may never make an assignment found here.
         self.unsure = False
         self.group = (0, 0)  # How many ( ) subshells the command stands in, and a number for the innermost.
+        # The command takes the output of a group, a subshell or a compound command: it is the `}`, `fi`, `done`
+        # or `esac` that ends one, or it stands after `) |` or holds the redirects after `)`. `body` is the
+        # index, in the command's script, of the pipeline that part starts in. When the part is the body of a
+        # function, `defines` is the name, and nothing is written until the function is called.
+        self.body: int | None = None
+        self.defines = ""
 
 
 Script = list[list[Command]]  # Pipelines in order.
@@ -118,6 +124,8 @@ _REDIRECT = re.compile(r"\d*(?:>>|>\||>&|&>>?|<<<|<<-?|<&|<>|>|<)(?!\()")
 _MAX_DEPTH = 24
 _OPENERS = {"if", "while", "until", "for", "select", "case", "{"}
 _CLOSERS = {"fi", "done", "esac", "}"}
+_KEYWORDS = {"then", "do", "else", "elif", "!", "time"}  # Words that an opener may follow in one command.
+_DEFINES = re.compile(r"\([ \t]*+\)")  # The `()` of a function definition.
 
 
 class _Shell:
@@ -132,11 +140,30 @@ class _Shell:
         command: Command | None = None
         redirect, parens, heredocs = "", [], []
         blocks, chained = 0, False  # Open compound commands, and whether `&&` or `||` stands before the command.
+        # For each open compound command and each open subshell: the index of the pipeline it starts in, and
+        # the name of the function it is the body of.
+        opened: list[tuple[int, str]] = []
+        starts: list[tuple[int, str]] = []
+        closed = piped = None  # Where the subshell that has just ended starts, and the same after its `|`.
+        function = ""  # The name of a function definition whose body comes next.
 
-        def end_command(end_pipeline: bool) -> None:
-            nonlocal command, pipeline, blocks
+        def end_command(end_pipeline: bool, defines: bool = False) -> None:
+            nonlocal command, pipeline, blocks, function
             if command is not None:
                 first = command.words[0] if command.words else ""
+                named, function = function, ""
+                if first in _CLOSERS:
+                    if opened:
+                        command.body, command.defines = opened.pop()
+                else:
+                    for word in command.words:  # { {, if {, then while: each opener in front of the command.
+                        if word in _OPENERS:
+                            opened.append((len(pipelines), named))
+                            named = ""
+                        if word not in _KEYWORDS and word not in ("{", "if", "while", "until"):
+                            break
+                    if defines or first == "function" and len(command.words) == 2:
+                        function = command.words[-1]
                 command.unsure = bool(closer or parens or blocks or chained or first in _OPENERS)
                 command.group = (len(parens), parens[-1] if parens else 0)
                 blocks = blocks + 1 if first in _OPENERS else max(blocks - 1, 0) if first in _CLOSERS else blocks
@@ -153,10 +180,11 @@ class _Shell:
             pos = self.pos
             ch = text[pos]
             blank = _BLANK.match(text, pos)
+            after, closed = closed, None  # Only blanks and a redirect may stand between `)` and what takes its output.
             if blank:
-                self.pos = blank.end()
+                self.pos, closed = blank.end(), after
             elif ch == "\\" and text.startswith("\n", pos + 1):
-                self.pos = pos + 2
+                self.pos, closed = pos + 2, after
             elif ch == "\n":
                 if command is not None or not pipeline:  # After `|` the pipeline goes on in the next line.
                     end_command(True)
@@ -174,35 +202,59 @@ class _Shell:
             elif ch == closer and (closer != ")" or not parens):
                 self.pos = pos + 1
                 break
+            elif ch == "(" and command is not None and command.words and not command.redirects and (
+                    defined := _DEFINES.match(text, pos)) and not command.subs[-1] and (
+                    command.words[:-1] == ["function"]
+                    or all(word == "{" or word in _KEYWORDS for word in command.words[:-1])):
+                end_command(True, defines=True)  # f() and function f(): the next group or subshell is the body.
+                self.pos = defined.end()
             elif ch in "()":
-                end_command(True)
                 if ch == "(":
+                    if command is not None or not pipeline:  # After `|` the pipeline goes on into the subshell.
+                        end_command(True)
                     self.groups += 1
                     parens.append(self.groups)
-                elif parens:
-                    parens.pop()
+                    starts.append((len(pipelines), function))
+                    function = ""
+                else:
+                    end_command(True)
+                    piped = None
+                    if parens:
+                        parens.pop()
+                        closed, name = starts.pop()
+                        if name:  # The body of a function: a command without words holds where it starts.
+                            command = Command(pos)
+                            command.body, command.defines, closed = closed, name, None
+                            end_command(True)
                 self.pos = pos + 1
             elif ch == ";":
                 end_command(True)
-                chained = False
+                chained, piped = False, None
                 self.pos = pos + 1
             elif ch == "|":
                 end_command(text.startswith("|", pos + 1))
                 chained = chained or text.startswith("|", pos + 1)
+                piped = after if not text.startswith("|", pos + 1) and not pipeline else None
                 self.pos = pos + (2 if text[pos + 1:pos + 2] in ("|", "&") else 1)
             elif ch == "&" and not text.startswith(">", pos + 1):
                 end_command(True)
-                chained = text.startswith("&", pos + 1)
+                chained, piped = text.startswith("&", pos + 1), None
                 self.pos = pos + (2 if text.startswith("&", pos + 1) else 1)
             elif ch in "<>&0123456789" and (operator := _REDIRECT.match(text, pos)):
-                redirect, self.pos = operator[0].lstrip("0123456789"), operator.end()
+                redirect, self.pos, closed = operator[0].lstrip("0123456789"), operator.end(), after
             else:
                 word, subs = self.word(depth, closer)
                 if self.pos == pos:
                     self.pos = pos + 1
                     continue
+                if command is not None and word == "{" and command.words[:1] == ["function"] and len(
+                        command.words) == 2 and not redirect:
+                    end_command(True)  # function f { ...; }
                 if command is None:
                     command = Command(pos)
+                    # ( ... ) | sh, and ( ... ) > k: the command reads or holds the output of the subshell.
+                    command.body = piped if piped is not None else after if redirect else None
+                    piped = None
                 if redirect:
                     command.redirects.append((redirect, word, subs))
                     if redirect.startswith("<<") and redirect != "<<<" and word:
