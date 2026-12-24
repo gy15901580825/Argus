@@ -59,7 +59,11 @@ _MAX_NESTING = 4
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
 _COPY_LONG = {"--target-directory", "--suffix", "--mode", "--owner", "--group"}
-_MAX_NAMES = 4096  # Names that copies and other paths may add to the written files. The reader follows no more.
+# The names that copies and other paths add to the written files may take this many characters, at 64 more
+# than its length for each name. The reader follows no name past that, and no copy to a longer word than
+# a path can be.
+_MAX_NAMES = 1 << 24
+_MAX_NAME = 4096
 # A word that starts at the home folder or at a variable: ~/k, $HOME/k, ${PWD}/k.
 _ANCHOR = re.compile(r"(?:~|\$(\w+)|\$\{(\w+)\})(?=/|$)")
 # python -m pip, -mpip, -um pip: the options before `m` in one word take no value.
@@ -749,7 +753,7 @@ class _Flow:
         # The files that decoded data was written to: each word that names one, and behind "\1" the path
         # it has from the folder the command ran in.
         self.files: set[str] = set()
-        self.added = [0]  # Names beyond the words of the writes, in a list that the code strings share.
+        self.added = [0]  # What the names beyond the words of the writes take, in a list the code strings share.
         # The folder the shell is in, for naming those files: a path from the folder it started in, from / or
         # from ~, or None after a `cd` the reader cannot name. `left` holds, for each open subshell, its
         # number and the folder to go back to when it ends.
@@ -813,13 +817,12 @@ class _Flow:
         return bool(self.files) and (_file(word) in self.files or self.named(word, subs) in self.files)
 
     def wrote(self, word: str, subs: list[Script], copy: bool = False) -> None:
-        if copy and self.added[0] >= _MAX_NAMES:
-            return
-        self.added[0] += copy
-        self.files.add(_file(word))
-        if (path := self.named(word, subs)) is not None and self.added[0] < _MAX_NAMES:
-            self.added[0] += 1
-            self.files.add(path)
+        if not copy:
+            self.files.add(_file(word))
+        for name in (_file(word) if copy else None, self.named(word, subs)):
+            if name is not None and name not in self.files and self.added[0] + len(name) + 64 <= _MAX_NAMES:
+                self.added[0] += len(name) + 64
+                self.files.add(name)
 
     def change(self, found: Invocation, command: Command) -> None:
         """A `cd`, `pushd` or `popd`: the folder the shell is in after it."""
@@ -827,7 +830,7 @@ class _Flow:
                 if command.words[i] not in ("--", "-P", "-L", "-e", "-@")]
         if found.program == "cd" and not rest:
             self.where = "~"
-        elif rest and found.program != "popd" and command.words[rest[0]] != "-":
+        elif rest and found.program != "popd" and command.words[rest[0]] not in ("-", ""):
             self.where = _reach(self.where, command.words[rest[0]], command.subs[rest[0]])
         else:
             self.where = None
@@ -991,7 +994,7 @@ class _Flow:
                 # A copy of a written file is a written file. The old name of a moved file stays one.
                 sources, target, into = _copies(found, command.subs)
                 for word, subs in sources if target is not None else ():
-                    if self.written(word, subs):
+                    if len(target[0]) + len(word) < _MAX_NAME and self.written(word, subs):
                         if not into:
                             self.wrote(*target, copy=True)
                         if into or program != "dd":  # mv k bin: bin/k when bin is a folder.
@@ -1059,7 +1062,7 @@ def _copies(found: Invocation, subs: list[list[Script]]) -> tuple[list[tuple[str
         return [named["if="]] if "if=" in named else [], named.get("of="), False
     valued, plain, folder, i = _COPIERS[found.program], [], None, 0
     while i < len(rest):
-        word = rest[i][0]
+        word, following = rest[i][0], rest[i + 1] if i + 1 < len(rest) else None
         if word == "--":
             plain += rest[i + 1:]
             break
@@ -1067,7 +1070,7 @@ def _copies(found: Invocation, subs: list[list[Script]]) -> tuple[list[tuple[str
             if word.startswith("--target-directory="):
                 folder = (word[19:], rest[i][1])
             elif word == "--target-directory":
-                folder, i = (rest + [None])[i + 1], i + 1
+                folder, i = following, i + 1
             elif word == "--directory" and found.program == "install":
                 return [], None, False
             else:
@@ -1077,7 +1080,7 @@ def _copies(found: Invocation, subs: list[list[Script]]) -> tuple[list[tuple[str
             if found.program == "install" and "d" in word[:option]:
                 return [], None, False  # install -d makes folders.
             if option is not None and word[option] == "t":  # -t bin, -tbin, -vt bin
-                folder = (word[option + 1:], rest[i][1]) if word[option + 1:] else (rest + [None])[i + 1]
+                folder = (word[option + 1:], rest[i][1]) if word[option + 1:] else following
             i += option == len(word) - 1
         else:
             plain.append(rest[i])

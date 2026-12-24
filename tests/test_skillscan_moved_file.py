@@ -134,6 +134,8 @@ CLEAN = {
     "cd ended with its code string": D + " > d/k; sh -c 'cd d'; sh k",
     "cd ended with its substitution": D + " > d/k; X=$(cd d; pwd); sh k",
     "cd to a variable": D + ' > d/k; cd "$V"; sh k',
+    "cd to a variable, then a named folder": D + ' > d/k; cd "$V"; cd d; sh k',
+    "$PWD after cd to a variable": K + 'cd "$V"; sh $PWD/k',
     "cd to a substitution": D + ' > d/k; cd "$(mktemp -d)"; sh k',
     "cd -": D + " > d/k; cd d; cd -; sh k",
     "popd": D + " > d/k; pushd d; popd; sh k",
@@ -205,18 +207,32 @@ def test_script_lines(tmp_path):
 # ---- bounds --------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("where", ["fence", "script"])
 def test_many_moves_and_folders_stay_inside_the_deadline(tmp_path, where):
-    moves = "; ".join(f"mv k{i} k{i + 1}" for i in range(500))
-    assert shape(place(tmp_path / "a", f"{D} > k0; {moves}; sh k500", where, cpu=10))["skill_install_dropper"][0] \
-        == "critical"
-    # Past the limit on names the reader stops following, and the scan stays fast. Each line is under 64 KiB.
+    direct = shape(place(tmp_path / "direct", K + "sh k", where))
+    assert direct["skill_install_dropper"][0] == "critical"
+    # Each line is under the 64 KiB that a fenced block is read to.
     moves = "; ".join(f"mv k{i} k{i + 1}" for i in range(3000))
-    place(tmp_path / "b", f"{D} > k0; {moves}; sh k3000", where, cpu=10)
+    assert shape(place(tmp_path / "a", f"{D} > k0; {moves}; sh k3000", where, cpu=10)) == direct
     copies = "; ".join(f"cp k j{i}" for i in range(4000))
-    assert shape(place(tmp_path / "c", f"{K}{copies}; sh k", where, cpu=10))["skill_install_dropper"][0] == "critical"
+    assert shape(place(tmp_path / "b", f"{K}{copies}; sh j3999", where, cpu=10)) == direct
+    many = " ".join(["k"] * 10000)
+    assert shape(place(tmp_path / "c", f"{K}cp {many} bin/; sh bin/k", where, cpu=10)) == direct
     # A folder name past the path limit is one the reader cannot name. An absolute cd names it again.
     deep = "; ".join(["cd " + "a" * 40] * 1200)
-    assert shape(place(tmp_path / "d", f"{D} > /tmp/k; {deep}; cd /tmp; sh k", where, cpu=10)) \
-        == shape(place(tmp_path / "e", f"{D} > /tmp/k; cd /tmp; sh k", where))
-    assert shape(place(tmp_path / "f", f"{D} > d/k; {deep}; cd d; sh k", where, cpu=10)) == {}
+    assert shape(place(tmp_path / "d", f"{D} > /tmp/k; {deep}; cd /tmp; sh k", where, cpu=10)) == direct
+    assert shape(place(tmp_path / "e", f"{D} > d/k; {deep}; cd d; sh k", where, cpu=10)) == {}
     nested = "(" * 3000 + "cd d; sh k" + ")" * 3000
-    place(tmp_path / "g", f"{D} > d/k; {nested}", where, cpu=10)
+    assert shape(place(tmp_path / "f", f"{D} > d/k; {nested}", where, cpu=10)) == direct
+
+
+def test_names_past_the_limits_are_not_followed(tmp_path, monkeypatch):
+    long = "a/" * 2048 + "j"
+    files = {"SKILL.md": fence("bash run.sh"), "run.sh": f"{K}mv k {long}; sh {long}\n"}
+    # The existing rule for a path of more than 1,024 characters reports the script as partly unread.
+    found = scan(tmp_path / "long", files)
+    assert {rule: f["severity"] for rule, f in found.items()} == {"skill_unread_code": "medium"}
+    monkeypatch.setattr("argus.skillscan.shell_flow._MAX_NAMES", 300)
+    assert shape(place(tmp_path / "under", K + "mv k j; sh j", "script"))["skill_install_dropper"][0] == "critical"
+    assert shape(place(tmp_path / "over", K + "mv k j; mv j m; mv m n; sh n", "script")) == {}
+    # The word a file was written with is kept whatever the limit, as before.
+    assert shape(place(tmp_path / "word", K + "mv k j; mv j m; mv m n; sh k", "script"))["skill_install_dropper"][0] \
+        == "critical"
