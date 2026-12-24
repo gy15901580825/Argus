@@ -881,8 +881,6 @@ class _Flow:
             self.steps += 1
             if not self.steps & 255:
                 self.ctx.clock.check()
-            elif self.ctx.clock.left < 0:
-                raise WorkLimit
             wrote = self.pipeline(pipeline)
             if wrote:
                 produced = True
@@ -919,6 +917,8 @@ class _Flow:
         for command in pipeline:
             words = command.words
             mark = command.mark
+            if self.ctx.clock.left < 0:  # Here and not once a pipeline: one pipeline can be most of a file.
+                raise WorkLimit
             self.ctx.clock.left -= (_FOLLOWED_WORK + _WORD_WORK * len(words) + _REDIRECT_WORK * len(command.redirects)
                                     + (_PART_WORK if mark is not None else 0))
             depth, group = command.group

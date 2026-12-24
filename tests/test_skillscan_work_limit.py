@@ -10,6 +10,7 @@ import pytest
 
 from argus.skillscan import flow_common, static_analysis
 from argus.skillscan.flow_common import FILE_WORK, AnalysisTimeout, Clock, Context, WorkLimit
+from argus.skillscan.lexers import parse_shell
 from argus.skillscan.make_flow import MAKE_UNEXPANDED, analyse_make
 from argus.skillscan.scan import scan_skill
 from argus.skillscan.shell_flow import analyse_shell
@@ -182,6 +183,24 @@ def test_file_past_the_work_limit_is_high_and_says_so(tmp_path, name):
     started = time.process_time()
     assert report(skill(tmp_path, files)) == [(rule, "high", [(file, WORK_LIMIT)])]
     assert time.process_time() - started < 30.0
+
+
+def test_one_pipeline_past_the_work_limit_ends_at_the_limit():
+    """Lexing the pipeline stays under the limit and following it passes it. The count ends the file at a
+    command inside the pipeline, not after the last one."""
+    limit = FILE_WORK // 20
+
+    def lexed(text: str) -> int:
+        clock = Clock(60, limit)
+        parse_shell(text, clock)
+        return limit - clock.left
+    one = "a b c d e f g h i j k l m n o p q r s t u v w x y z < in | "
+    text = one * (limit * 95 // lexed(one * 100 + "cat\n")) + "cat\n"
+    assert lexed(text) < limit
+    clock = Clock(60, limit)
+    with pytest.raises(WorkLimit):
+        analyse_shell("run.sh", text, Context({"run.sh"}, {"run.sh": text}.get, clock))
+    assert -1000 < clock.left < 0
 
 
 def test_makefile_built_to_be_slow_ends_at_the_work_limit(tmp_path):
