@@ -95,7 +95,7 @@ def lex_js(text: str, clock: Clock) -> list[Token]:
 
 
 class Command:
-    __slots__ = ("words", "subs", "redirects", "start", "heredoc")
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure")
 
     def __init__(self, start: int):
         self.words: list[str] = []
@@ -103,6 +103,9 @@ class Command:
         self.redirects: list[tuple[str, str, list]] = []
         self.start = start
         self.heredoc = ""
+        # In a subshell, a substitution, a group or function body, or under a condition (&&, ||, if, case,
+        # a loop): the shell this script runs in may never make an assignment found here.
+        self.unsure = False
 
 
 Script = list[list[Command]]  # Pipelines in order.
@@ -112,6 +115,8 @@ _IN_QUOTES = re.compile(r"[^\"\\$`]++")
 _VARIABLE = re.compile(r"\$(?:\w++|[@*#?$!-]|\{[^}\n]{0,256}\}?)")
 _REDIRECT = re.compile(r"\d*(?:>>|>\||>&|&>>?|<<<|<<-?|<&|<>|>|<)(?!\()")
 _MAX_DEPTH = 24
+_OPENERS = {"if", "while", "until", "for", "select", "case", "{"}
+_CLOSERS = {"fi", "done", "esac", "}"}
 
 
 class _Shell:
@@ -124,10 +129,14 @@ class _Shell:
         pipeline: list[Command] = []
         command: Command | None = None
         redirect, parens, heredocs = "", 0, []
+        blocks, chained = 0, False  # Open compound commands, and whether `&&` or `||` stands before the command.
 
         def end_command(end_pipeline: bool) -> None:
-            nonlocal command, pipeline
+            nonlocal command, pipeline, blocks
             if command is not None:
+                first = command.words[0] if command.words else ""
+                command.unsure = bool(closer or parens or blocks or chained or first in _OPENERS)
+                blocks = blocks + 1 if first in _OPENERS else max(blocks - 1, 0) if first in _CLOSERS else blocks
                 pipeline.append(command)
                 command = None
             if end_pipeline and pipeline:
@@ -148,6 +157,7 @@ class _Shell:
             elif ch == "\n":
                 if command is not None or not pipeline:  # After `|` the pipeline goes on in the next line.
                     end_command(True)
+                    chained = False
                 for owner, delimiter in heredocs:
                     found = text.find("\n" + delimiter, self.pos)
                     stop = size if found == -1 else found
@@ -162,17 +172,20 @@ class _Shell:
                 self.pos = pos + 1
                 break
             elif ch in "()":
-                parens = parens + 1 if ch == "(" else max(parens - 1, 0)
                 end_command(True)
+                parens = parens + 1 if ch == "(" else max(parens - 1, 0)
                 self.pos = pos + 1
             elif ch == ";":
                 end_command(True)
+                chained = False
                 self.pos = pos + 1
             elif ch == "|":
                 end_command(text.startswith("|", pos + 1))
+                chained = chained or text.startswith("|", pos + 1)
                 self.pos = pos + (2 if text[pos + 1:pos + 2] in ("|", "&") else 1)
             elif ch == "&" and not text.startswith(">", pos + 1):
                 end_command(True)
+                chained = text.startswith("&", pos + 1)
                 self.pos = pos + (2 if text.startswith("&", pos + 1) else 1)
             elif ch in "<>&0123456789" and (operator := _REDIRECT.match(text, pos)):
                 redirect, self.pos = operator[0].lstrip("0123456789"), operator.end()

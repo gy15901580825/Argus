@@ -17,7 +17,7 @@ import yaml
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
-                                         Context, EntryPoint, FileResult, code_flag, extension_language,
+                                         Context, EntryPoint, FileResult, extension_language,
                                          interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.make_flow import analyse_make
@@ -76,7 +76,7 @@ _HEADING = re.compile(r"\s{0,3}#{1,6}\s")
 _HOOK = re.compile(r"\s*+(?:-\s*+)?[\"']?(?:command|install|post_?install|setup|run)[\"']?\s*+:\s*+(.*+)")
 _KEY = re.compile(r"\s*+(?:-\s*+)?[\"']?[\w .-]{1,64}[\"']?\s*+:(?:\s++(.*+)|$)")
 _BREAK = re.compile(r"(?<=[.!?])\s++|\n(?=\s*+(?:[-*+]|\d++[.)])\s)")
-_PROMPT = re.compile(r"\s*+[$%>]\s++")
+_PROMPT = re.compile(r"^\s*+[$%>]\s++")  # At the start of a line only: `echo a > b` keeps its redirect.
 _PATH_TOKEN = re.compile(r"[\w.~${}/-]++")
 _TOOLS = {"npm", "pnpm", "yarn", "npx", "bunx", "pnpx", "uv", "uvx", "pipx", "source", "sudo", "env",
           # The rest matter in prose when they name a bundled archive.
@@ -277,8 +277,16 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             marker = line.lstrip()[:3]
             block, first = [], i + 1
             i += 1
+            prompted = False  # The command this line continues began with a prompt, so `> ` is one too.
             while i < count and not lines[i].lstrip().startswith(marker):
-                block.append(_PROMPT.sub("", lines[i], count=1) if len(lines[i]) < 65536 else "")
+                # After a line that ends in a backslash, `> file` is a redirect of that command, not a prompt.
+                continued = bool(block) and block[-1].endswith("\\")
+                line = lines[i] if len(lines[i]) < 65536 else ""
+                if continued and not prompted:
+                    block.append(line)
+                else:
+                    block.append(_PROMPT.sub("", line, count=1))
+                    prompted = continued if continued else block[-1] != line
                 i += 1
             yield _Command(first + 1, "\n".join(block), lead or heading, bool(_RUN_VERB.search(lead)))
         elif not line.strip():
@@ -355,17 +363,6 @@ def _server_commands(servers: _Pairs) -> Iterable[tuple[str, str]]:
                             if size > _MAX_COMMAND:  # Reported as a command too long to analyse.
                                 break
                     yield " ".join(words), command
-                    # No shell reads the arguments, so a `$` in a code string is text. The shell reader does
-                    # not analyse a quoted code string with a `$` in it, so the code is also given as input.
-                    texts = [item for item in items[:256] if isinstance(item, str)]
-                    language = interpreter_language(command)
-                    for flag, code in zip(texts, texts[1:]):
-                        if language and code_flag(language, flag) and "$" in code and len(code) <= _MAX_COMMAND:
-                            end = "ARGUS_CODE"
-                            while end in code:
-                                end += "_"
-                            yield f"{shlex.quote(command)} <<'{end}'\n{code}\n{end}", command
-                            break
 
 
 def _hook_values(root, servers: bool = False) -> Iterable[tuple[str, object, object]]:
@@ -647,7 +644,7 @@ class _Analysis:
                         or document and (self.ctx.unlisted(entry.file) in (LINKED_FOLDER, UNREADABLE)
                                          or self.reasons.get(entry.file) == UNREADABLE)
                         or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
-                if not result.deps and not result.hits:
+                if not result.deps and not result.hits and not result.unread and not result.partial:
                     continue
                 flags = tuple(flag for flag, found in (
                     ("urgent", _URGENCY.search(command.sentence)),
@@ -663,6 +660,18 @@ class _Analysis:
                         self.seen.add((file, command.line + row, entry))
                         self.signals.append(Signal(file, command.line + row, "install_directive", shown, entry,
                                                    prefix, None, flags))
+                if result.unread and (file, command.line, "unread_code") not in self.seen:
+                    # Decoded data piped to a program the scan cannot name: unread code this command runs.
+                    self.seen.add((file, command.line, "unread_code"))
+                    directive = Signal(file, command.line, "install_directive", excerpt,
+                                       EntryPoint(file, "markdown"), prefix, None, flags)
+                    self.signals.append(Signal(file, command.line, "unread_code", result.unread, None, prefix,
+                                               directive))
+                for reason in result.partial:
+                    if (file, reason) not in self.seen:
+                        self.seen.add((file, reason))
+                        self.signals.append(Signal(file, None, "unread_instructions", reason,
+                                                   flags=("analysed", "command")))
                 for line, kind in dict.fromkeys(result.hits):
                     if kind in _FLOW_KINDS and (file, command.line + line - 1, kind) not in self.seen:
                         self.seen.add((file, command.line + line - 1, kind))
