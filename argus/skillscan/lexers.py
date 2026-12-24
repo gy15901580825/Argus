@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from argus.skillscan.flow_common import Clock
+from argus.skillscan.flow_common import WORK, Clock
 
 _JS = re.compile(
     r"(?P<ws>[ \t\f\v\ufeff\xa0]++)"
@@ -122,11 +122,14 @@ class Command:
 
 Script = list[list[Command]]  # Pipelines in order.
 _BARE = re.compile(r"[^\s\"'`$\\|&;()<>]++")
+_ENDS_WORD = ("", " ", "\t", "\n")
 _BLANK = re.compile(r"[ \t\r]++")
 _IN_QUOTES = re.compile(r"[^\"\\$`]++")
 _VARIABLE = re.compile(r"\$(?:\w++|[@*#?$!-]|\{[^}\n]{0,256}\}?)")
 _REDIRECT = re.compile(r"\d*(?:>>|>\||>&|&>>?|<<<|<<-?|<&|<>|>|<)(?!\()")
 _MAX_DEPTH = 24
+_CHARACTER_WORK, _TOKEN_WORK, _COMMAND_WORK, _EXPANSION_WORK, _SCRIPT_WORK = (
+    WORK["character"], WORK["token"], WORK["command"], WORK["expansion"], WORK["script"])
 _OPENERS = {"if", "while", "until", "for", "select", "case", "{"}
 _CLOSERS = {"fi", "done", "esac", "}"}
 _KEYWORDS = {"then", "do", "else", "elif", "!", "time"}  # Words that an opener may follow in one command.
@@ -163,12 +166,14 @@ class _Parts:
 class _Shell:
     def __init__(self, text: str, clock: Clock, fed: bool = False):
         self.text, self.size, self.pos, self.clock, self.steps = text, len(text), 0, clock, 0
+        self.work = len(text) * _CHARACTER_WORK  # Steps of the file's work limit not yet counted, beyond the tokens.
         self.fed = fed  # The text may read decoded data from its start: a piped code string, a written file.
         self.feeds: dict[int, Command] = {}  # See Command.mark.
         self.groups = 0  # Subshells opened so far: each gets a number of its own.
 
     def script(self, closer: str, depth: int) -> Script:
         text, size = self.text, self.size
+        self.work += _SCRIPT_WORK
         pipelines: Script = []
         pipeline: list[Command] = []
         command: Command | None = None
@@ -211,7 +216,8 @@ class _Shell:
         while self.pos < size:
             self.steps += 1
             if not self.steps & 4095:
-                self.clock.check(4096)
+                self.clock.check(4096 * _TOKEN_WORK + self.work)
+                self.work = 0
             pos = self.pos
             ch = text[pos]
             blank = _BLANK.match(text, pos)
@@ -279,6 +285,7 @@ class _Shell:
                             if parts.bodies and (name := parts.bodies.pop(len(parens) + 1, "")):
                                 # The body of a function: a command without words holds where it starts.
                                 command = Command(pos)
+                                self.work += _COMMAND_WORK
                                 command.mark, closed = (closed, name, None, (), None), None
                                 end_command(True)
                             elif not (parts.opened or parts.nest or parts.function or parts.bodies):
@@ -305,12 +312,17 @@ class _Shell:
                 if not tracking:
                     track()  # A file written here may be the input of a later part.
             else:
-                word, subs = self.word(depth, closer)
-                if self.pos == pos:
-                    self.pos = pos + 1
-                    continue
+                bare = _BARE.match(text, pos)
+                if bare and text[bare.end():bare.end() + 1] in _ENDS_WORD:
+                    word, subs, self.pos = bare[0], [], bare.end()  # What `word` gives for a plain word, sooner.
+                else:
+                    word, subs = self.word(depth, closer)
+                    if self.pos == pos:
+                        self.pos = pos + 1
+                        continue
                 if command is None:
                     command = Command(pos)
+                    self.work += _COMMAND_WORK
                     if closed is not None:
                         # ( ... ) | sh, and ( ... ) > k: the command reads or holds the output of the subshell.
                         if piped:
@@ -427,6 +439,7 @@ class _Shell:
 
     def dollar(self, parts: list[str], subs: list[Script], depth: int) -> None:
         text, pos = self.text, self.pos
+        self.work += _EXPANSION_WORK
         ch = text[pos]
         if ch == "`" or text.startswith("(", pos + 1):
             if depth >= _MAX_DEPTH:
@@ -448,7 +461,8 @@ def parse_shell(text: str, clock: Clock, fed: bool = False) -> Script:
     """Pipelines of simple commands. A command substitution in a word is "\\0" in its text and a script in subs.
     `fed` says the text is a code string whose input may be decoded data."""
     shell = _Shell(text, clock, fed)
-    try:
-        return shell.script("", 0)
-    finally:
-        clock.spend(shell.steps & 4095)  # The steps since the last check: most texts are shorter than one.
+    script = shell.script("", 0)
+    # What is not counted since the last check: most texts are shorter than one. The limit shows at the
+    # next step of the reader that asked.
+    clock.left -= (shell.steps & 4095) * _TOKEN_WORK + shell.work
+    return script

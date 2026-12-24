@@ -11,10 +11,11 @@ import fnmatch
 import posixpath
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Iterator
 
-from argus.skillscan.flow_common import (DECODED, MAX_PATH, Context, EntryPoint, FileResult, code_flag,
-                                         command_verdict, interpreter_language, unread_folders)
+from argus.skillscan.flow_common import (DECODED, MAX_PATH, WORK, Context, EntryPoint, FileResult, WorkLimit,
+                                         code_flag, command_verdict, interpreter_language, unread_folders)
 from argus.skillscan.lexers import Command, Script, parse_shell
 
 _PREFIXES = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "builtin", "then", "do", "else", "{", "!",
@@ -56,8 +57,10 @@ _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
 _MAX_NESTING = 4
-# Steps of the file's work limit for one command and for one word of it: about what the lexer takes in the same time.
-_COMMAND_WORK, _WORD_WORK = 56, 2
+_MAX_LINE_HITS = 8  # Hits that one flow keeps: of a script, or of one recipe line.
+_WORD_WORK, _REDIRECT_WORK, _PROGRAM_WORK, _UNSET_WORK = WORK["word"], WORK["redirect"], WORK["program"], WORK["unset"]
+_LINE_WORK, _FOLLOWED_WORK, _INNER_WORK = WORK["line"], WORK["followed"], WORK["inner"]
+_PART_WORK = WORK["part"]
 _SPACE = re.compile(r"\s")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
@@ -491,6 +494,7 @@ def _manifest_entries(words: list[str], folders: tuple[str, ...], ctx: Context,
     """Bundled files an install or build command takes its instructions from: a requirements or constraints
     file it names, and the manifest and lock file of its working folder. Only a requirements file is read,
     and only for the files it includes. The others count when the scan could not read them."""
+    ctx.clock.left -= _PROGRAM_WORK
     program, args = found.program.removesuffix(".exe"), words[found.skip + 1:]
     before = {_launcher(word) for word in words[:found.skip + 1]}
     if found.module is not None:  # python -m pip
@@ -780,7 +784,7 @@ class _Flow:
         self.steps = 0
 
     def hit(self, command: Command) -> None:
-        if len(self.hits) < 8:
+        if len(self.hits) < _MAX_LINE_HITS:
             self.hits.append((self.text.count("\n", 0, command.start) + 1, "decode_exec"))
 
     def opaque_word(self, word: str, subs: list[Script]) -> bool:
@@ -875,9 +879,10 @@ class _Flow:
             self.made = None
         for index, pipeline in enumerate(script):
             self.steps += 1
-            self.ctx.clock.spend(sum(_COMMAND_WORK + _WORD_WORK * len(command.words) for command in pipeline))
             if not self.steps & 255:
                 self.ctx.clock.check()
+            elif self.ctx.clock.left < 0:
+                raise WorkLimit
             wrote = self.pipeline(pipeline)
             if wrote:
                 produced = True
@@ -913,10 +918,12 @@ class _Flow:
         previous: Invocation | None = None
         for command in pipeline:
             words = command.words
+            mark = command.mark
+            self.ctx.clock.left -= (_FOLLOWED_WORK + _WORD_WORK * len(words) + _REDIRECT_WORK * len(command.redirects)
+                                    + (_PART_WORK if mark is not None else 0))
             depth, group = command.group
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
                 self.where = self.left.pop()[1]  # A subshell ended, and its `cd` with it.
-            mark = command.mark
             given = 0  # 3 or 4: the command reads decoded data through a redirect of the part it stands in.
             if mark is None:
                 if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
@@ -1140,6 +1147,7 @@ class _Flow:
         of the command, which each command of the string reads unless a pipe gives it another."""
         if self.nesting >= _MAX_NESTING or not code.strip():
             return
+        self.ctx.clock.left -= _INNER_WORK
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.where, inner.added, inner.stdin = self.where, self.added, stdin
@@ -1244,14 +1252,18 @@ def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None,
     script unlikely."""
     home = posixpath.dirname(path) if folder is None else folder
     flow = _Flow(path, text, ctx, home, bare=bare)
-    flow.script(parse_shell(text, ctx.clock))
-    hits = flow.hits
-    if flow.again and (emptied := _without_unset(text, set())) != text:
-        # Also as the shell runs it when nothing outside the skill sets the variables: P | $X sh is P | sh.
-        # Only the flows of this reading count. The files it runs are those of the text as written.
-        other = _Flow(path, emptied, ctx, home, bare=bare)
-        other.script(parse_shell(emptied, ctx.clock))
-        hits = list(dict.fromkeys(hits + other.hits))[:8]
+    try:
+        flow.script(parse_shell(text, ctx.clock))
+        hits = flow.hits
+        if flow.again and (emptied := _without_unset(text, set())) != text:
+            # Also as the shell runs it when nothing outside the skill sets the variables: P | $X sh is P | sh.
+            # Only the flows of this reading count. The files it runs are those of the text as written.
+            other = _Flow(path, emptied, ctx, home, bare=bare)
+            other.script(parse_shell(emptied, ctx.clock))
+            hits = list(dict.fromkeys(hits + other.hits))[:_MAX_LINE_HITS]
+    except WorkLimit as limit:  # What was found before the limit still counts.
+        limit.found = FileResult(hits=list(flow.hits), deps=flow.deps)
+        raise
     return FileResult(hits=hits, deps=flow.deps, unread=SHELL_SINK if flow.unnamed == 2 else "",
                       partial=[SHELL_SINK_ARGUMENTS] if flow.unnamed == 1 else [])
 
@@ -1368,52 +1380,73 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
     flow, result = _Flow(path, "", ctx, folder), FileResult()
     line, read = 0, {""}
     bundled: dict[str, bool] = {}
-    # One rule for many targets gives the same rows once for each target. What a row gives that depends on its
-    # text alone is worked out once: whether the name of a command is unevaluated, and its readings, each as
-    # it stands and with the unset variables empty. `done` holds what the flow held when it last read a text,
-    # and what it found: a text read again with nothing new written finds the same.
+    # One rule for many targets gives the same rows once for each target. For a text that comes more than
+    # once, what depends on the text alone is worked out once: whether the name of a command is unevaluated,
+    # and its readings, each as it stands and with the unset variables empty. `done` holds, for a reading of
+    # such a text, what the flow held when it last read it and the hits it found. Between the lines of a
+    # recipe the flow keeps only the files that decoded data was written to, which are added and never taken
+    # away, and `unnamed` and `again`, which only rise. So a reading that comes again while those are the
+    # same finds the same. Not while `maybe` holds a value: that is not followed here.
+    repeated = {text for text, count in Counter(text for _, text in rows).items() if count > 1}
     names: dict[str, bool] = {}
     readings: dict[str, tuple[list[tuple[str, str]], bool]] = {}
     done: dict[str, tuple[tuple, list[tuple[int, str]]]] = {}
-    for number, text in rows:
-        if UNEVALUATED in text and not result.unread:
-            if text not in names:
-                names[text] = any(UNEVALUATED in name for name in command_names(text, ctx))
-            if names[text]:
-                result.unread = unevaluated
-        if text not in readings:
-            texts, over = [text], False
-            if UNEVALUATED in text:
-                more, over = _without_merged(text, bundled, ctx, folder)
-                texts = [text.replace(UNEVALUATED, ""), *more]
-            readings[text] = [(each, _without_unset(each, known) if "$" in each else each) for each in texts], over
-        pairs, over = readings[text]
-        if over:  # What the interpreter runs is among texts that were not read.
-            result.unread = result.unread or unevaluated
-        if number != line:  # The readings of one line share much: each text is read once.
-            line, read = number, {""}
-        for index, pair in enumerate(pairs):
-            for emptied, each in enumerate(pair):
-                if (index or emptied) and each.strip() in read:
-                    continue
-                read.add(each.strip())
-                held = None if flow.maybe else (len(flow.files), flow.unnamed, flow.again)
-                if held is not None and each in done and done[each][0] == held:
-                    flow.hits += done[each][1]
-                    continue
-                found = len(flow.hits)
-                flow.text, flow.cwd, flow.where, flow.left = each, folder, ".", []
-                flow.trusted = set(_SET_NAME.findall(each[:_SETS_FIRST.match(each).end()]))
-                flow.vars.clear()
-                flow.values.clear()
-                flow.exported.clear()
-                flow.functions.clear()
-                flow.inputs.clear()
-                flow.held.clear()
-                flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
-                done[each] = held, flow.hits[found:]
+    try:
+        for number, text in rows:
+            again = text in repeated
+            if UNEVALUATED in text and not result.unread:
+                named = names.get(text) if again else None
+                if named is None:
+                    named = any(UNEVALUATED in name for name in command_names(text, ctx))
+                    if again:
+                        names[text] = named
+                if named:
+                    result.unread = unevaluated
+            reading = readings.get(text) if again else None
+            if reading is None:
+                texts, over = [text], False
+                if UNEVALUATED in text:
+                    more, over = _without_merged(text, bundled, ctx, folder)
+                    texts = [text.replace(UNEVALUATED, ""), *more]
+                if "$" in text:
+                    ctx.clock.left -= _UNSET_WORK * len(texts)
+                reading = [(each, _without_unset(each, known) if "$" in each else each) for each in texts], over
+                if again:
+                    readings[text] = reading
+            pairs, over = reading
+            if over:  # What the interpreter runs is among texts that were not read.
+                result.unread = result.unread or unevaluated
+            if number != line:  # The readings of one line share much: each text is read once.
+                line, read = number, {""}
+            for index, pair in enumerate(pairs):
+                for emptied, each in enumerate(pair):
+                    if (index or emptied) and each.strip() in read:
+                        continue
+                    read.add(each.strip())
+                    held = (len(flow.files), flow.unnamed, flow.again) if again and not flow.maybe else None
+                    if held is not None and (last := done.get(each)) is not None and last[0] == held:
+                        flow.hits = (flow.hits + last[1])[:_MAX_LINE_HITS]
+                        continue
+                    found = len(flow.hits)
+                    ctx.clock.left -= _LINE_WORK
+                    flow.text, flow.cwd, flow.where, flow.left = each, folder, ".", []
+                    flow.trusted = set(_SET_NAME.findall(each[:_SETS_FIRST.match(each).end()]))
+                    flow.vars.clear()
+                    flow.values.clear()
+                    flow.exported.clear()
+                    flow.functions.clear()
+                    flow.inputs.clear()
+                    flow.held.clear()
+                    flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
+                    if held is not None and len(flow.hits) < _MAX_LINE_HITS:  # At the most, one may be missing.
+                        done[each] = held, flow.hits[found:]
+            result.hits += [(number, kind) for _, kind in flow.hits]
+            flow.hits.clear()
+    except WorkLimit as limit:  # What was found before the limit still counts.
         result.hits += [(number, kind) for _, kind in flow.hits]
-        flow.hits.clear()
+        result.deps = flow.deps
+        limit.found = result
+        raise
     result.deps = flow.deps
     result.unread = result.unread or (unnamed if flow.unnamed == 2 else "")
     result.partial = [unsure] if flow.unnamed == 1 else []

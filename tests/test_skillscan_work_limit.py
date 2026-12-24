@@ -12,6 +12,7 @@ from argus.skillscan import flow_common, static_analysis
 from argus.skillscan.flow_common import FILE_WORK, AnalysisTimeout, Clock, Context, WorkLimit
 from argus.skillscan.make_flow import MAKE_UNEXPANDED, analyse_make
 from argus.skillscan.scan import scan_skill
+from argus.skillscan.shell_flow import analyse_shell
 from argus.skillscan.static_analysis import WORK_LIMIT
 
 FRONT = "---\nname: a\ndescription: Formats markdown.\n---\n"
@@ -72,23 +73,68 @@ class Faster:
         return getattr(time, name)
 
 
-# A line that does nothing is one command for the shell reader: 60 steps of the work limit.
-IDLE = ":\n"
+def steps(script: str) -> int:
+    """The steps of the work limit that the shell reader counts for a script."""
+    clock = Clock(60)
+    analyse_shell("run.sh", script, Context({"run.sh"}, {"run.sh": script}.get, clock))
+    return FILE_WORK - clock.left
+
+
+def filler(share: float, limit: int = FILE_WORK) -> str:
+    """Lines that do nothing, as many as take that share of a work limit."""
+    return ":\n" * int(limit * share * 1000 / steps(":\n" * 1000))
+
+
+def fences(share: float, limit: int = FILE_WORK) -> list[str]:
+    """Commands for the instructions that do nothing and together take that share of a work limit."""
+    command = ":; " * 5_000
+    return [command] * (int(limit * share / steps(command)) + 1)
+
+
+def recipe(share: float, limit: int = FILE_WORK) -> str:
+    """Recipe lines that do nothing and together take that share of a work limit, each a line of its own."""
+    return "".join(f"\techo {n}; " + ":; " * 2_000 + "\n"
+                   for n in range(int(limit * share / steps("echo 1; " + ":; " * 2_000)) + 1))
+
+
+# The tests at several speeds give each file a quarter of the work limit, so that a scan at three times the
+# clock stays far from the deadline on a slow test machine too. How far the full limit stands from the
+# deadline is a measurement, not a test.
+QUARTER = FILE_WORK // 4
+
+
+@pytest.fixture
+def quarter(monkeypatch):
+    class Quarter(Clock):
+        def __init__(self, seconds: float):
+            super().__init__(seconds, QUARTER)
+    monkeypatch.setattr(static_analysis, "Clock", Quarter)
 SPEED = {
     "an ordinary Makefile, one rule for many targets": (
         {"SKILL.md": fence("make install"), "Makefile": many_targets()},
         [("skill_unread_code", "medium", [("Makefile", MAKE_UNEXPANDED)])]),
     "a script just under the work limit": (
-        {"SKILL.md": fence("sh run.sh"), "run.sh": IDLE * (FILE_WORK // 60 * 19 // 20) + PIPE + "\n"},
+        {"SKILL.md": fence("sh run.sh"), "run.sh": filler(0.95, QUARTER) + PIPE + "\n"},
         [("skill_install_dropper", "critical", [("run.sh", PIPE)])]),
     "a script over the work limit": (
-        {"SKILL.md": fence("sh run.sh"), "run.sh": IDLE * (FILE_WORK // 60 * 21 // 20) + PIPE + "\n"},
+        {"SKILL.md": fence("sh run.sh"), "run.sh": filler(1.05, QUARTER) + PIPE + "\n"},
         [("skill_install_dropper", "high", [("run.sh", WORK_LIMIT)])]),
+    # What a file gave before the limit is kept, next to the limit itself.
+    "a script over the work limit, the decode pipe first": (
+        {"SKILL.md": fence("sh run.sh"), "run.sh": PIPE + "\n" + filler(1.05, QUARTER)},
+        [("skill_install_dropper", "critical", [("run.sh", WORK_LIMIT), ("run.sh", PIPE)])]),
+    "a recipe over the work limit, the decode pipe first": (
+        {"SKILL.md": fence("make install"), "Makefile": "install:\n\t" + PIPE + "\n" + recipe(1.05, QUARTER)},
+        [("skill_install_dropper", "critical", [("Makefile", WORK_LIMIT), ("Makefile", PIPE)])]),
+    "instructions over the work limit, the decode pipe first": (
+        {"SKILL.md": fence(PIPE, *fences(1.05, QUARTER))},
+        [("skill_install_dropper", "critical", [("SKILL.md", PIPE)]),
+         ("skill_unread_code", "high", [("SKILL.md", WORK_LIMIT)])]),
 }
 
 
 @pytest.mark.parametrize("name", SPEED)
-def test_machine_three_times_slower_gets_the_same_findings(tmp_path, monkeypatch, name):
+def test_machine_three_times_slower_gets_the_same_findings(tmp_path, monkeypatch, quarter, name):
     files, expected = SPEED[name]
     root = skill(tmp_path, files)
     for _ in range(3):  # A loaded machine can slow one scan past a deadline: measured again, up to three times.
@@ -116,16 +162,17 @@ def test_clock_past_its_work_limit_stops_every_later_step():
 
 
 OVER = {
-    "the lines of a recipe": ({"SKILL.md": fence("make install"), "Makefile": "install:\n" + "".join(
-        f"\techo {n}; " + ":; " * 2_000 + "\n" for n in range(70)) + "\t" + PIPE + "\n"}, "Makefile", "skill_install_dropper"),
+    "the lines of a recipe": ({"SKILL.md": fence("make install"),
+                               "Makefile": "install:\n" + recipe(1.05) + "\t" + PIPE + "\n"},
+                              "Makefile", "skill_install_dropper"),
     "a shell command in a Python file": ({"SKILL.md": fence("python3 run.py"), "run.py": "import os\nos.system('''"
-                                          + IDLE * (FILE_WORK // 60 * 21 // 20) + "''')\n"}, "run.py",
+                                          + filler(1.05) + "''')\n"}, "run.py",
                                          "skill_install_dropper"),
     "a shell command in a JavaScript file": ({"SKILL.md": fence("node run.js"),
                                               "run.js": "require('child_process').execSync(`"
-                                              + IDLE * (FILE_WORK // 60 * 21 // 20) + "`)\n"}, "run.js",
+                                              + filler(1.05) + "`)\n"}, "run.js",
                                              "skill_install_dropper"),
-    "the commands of the instructions": ({"SKILL.md": fence(*[":; " * 20_000] * 7)}, "SKILL.md", "skill_unread_code"),
+    "the commands of the instructions": ({"SKILL.md": fence(*fences(1.05))}, "SKILL.md", "skill_unread_code"),
 }
 
 
@@ -181,3 +228,43 @@ def test_same_line_at_two_places_reports_both(tmp_path):
     finding = {finding["probe_id"]: finding for finding in run["findings"]}["skill_install_dropper"]
     assert finding["severity"] == "critical"
     assert sorted(item["signal"]["line"] for item in finding["evidence"]["items"]) == [3, 5]
+
+
+CHOICES = "".join(f"ifdef F{n}\nW{n} := a{n}\nelse\nW{n} := b{n}\nendif\n" for n in range(4))
+
+
+def test_line_that_repeats_a_reading_past_the_most_hits_of_a_line_is_still_read(tmp_path):
+    """A line keeps eight hits. The first recipe line has eight decode pipes and is read once more with its
+    unset variable empty, which finds nothing new. The second line is that second reading as plain text.
+    What the first line found for it says nothing about the second line, which is read, and found."""
+    pipes = (PIPE + "; ") * 8
+    text = "install: t1 t2\nt1 t2:\n\t" + pipes + "echo $$X done\n\t" + pipes + "echo  done\n"
+    root = skill(tmp_path, {"SKILL.md": fence("make install"), "Makefile": text})
+    run = scan_skill(str(root), subpath=None, echo=lambda text: None, static=True)
+    finding = {finding["probe_id"]: finding for finding in run["findings"]}["skill_install_dropper"]
+    assert sorted(item["signal"]["line"] for item in finding["evidence"]["items"]) == [3, 4]
+
+
+def reader(text: str):
+    """The reader of a Makefile, after the recipe of `install` was read."""
+    ctx = Context({"Makefile"}, {"Makefile": text}.get, Clock(60))
+    analyse_make("Makefile", text, "install", ctx)
+    return next(value for value in ctx.makefiles.values() if not isinstance(value, int))
+
+
+def test_readings_kept_for_a_recipe_line_are_dropped_when_they_may_change():
+    """The readings of an expanded line depend on the line, on how many ways each choice in it can fall, and on
+    the way a conditional falls when nothing sets its variable. The last two change only when a choice gets
+    more texts or `eval` reads more of a Makefile, and both drop what was kept. The names of commands depend
+    on the line alone."""
+    made = reader(CHOICES + "install: t1 t2\nt1 t2:\n\techo $(W0) $(W1)\n")
+    kept = dict(made.lines)
+    assert kept  # The line holds choices, so its readings were kept for the second target.
+    decider = next(iter(made.deciders))
+    made.either(decider, ["a", "b"])
+    assert made.lines == kept  # No more ways than before.
+    made.either(decider, ["a", "b", "c"])
+    assert not made.lines
+    made.lines.update(kept)
+    made.evaluate("X := 1")
+    assert not made.lines

@@ -568,8 +568,11 @@ class _Analysis:
                 if self.ctx.long_path and (file, "long_path") not in self.seen:
                     self.seen.add((file, "long_path"))
                     self.signals.append(Signal(file, None, "unread_code", LONG_PATH))
-            except WorkLimit:
-                result = FileResult(unread=WORK_LIMIT)
+            except WorkLimit as limit:
+                # What the reader of a script or of recipe lines found before the limit still counts.
+                result = limit.found if language in ("shell", "make") and limit.found is not None else FileResult()
+                result.unread = WORK_LIMIT
+                self.unread_sources(result)
             except AnalysisTimeout:
                 result = FileResult(unread="Analysis deadline exceeded")
             except (RecursionError, MemoryError):
@@ -619,7 +622,10 @@ class _Analysis:
                  long: bool = False) -> None:
         """Analyse the commands of one instruction or hook file, within the limits of one file."""
         try:
+            ended: WorkLimit | None = None
             for number, command in enumerate(commands):
+                if ended is not None:
+                    raise ended
                 if number >= _MAX_COMMANDS:
                     raise AnalysisTimeout
                 if command.line == 0:  # The reader could not parse a part that holds commands.
@@ -632,7 +638,12 @@ class _Analysis:
                     continue
                 self.depth = 0
                 self.ctx.unread_data.clear()
-                result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
+                try:
+                    result = analyse_shell(file, command.text, self.ctx, folder, command.bare)
+                except WorkLimit as limit:  # What the command gave before the limit is still recorded.
+                    if limit.found is None:
+                        raise
+                    result, ended = limit.found, limit
                 self.unread_sources(result)
                 if command.prose:
                     # "make sure to install it": a word after `make` in a sentence may not be a goal, and `make`
@@ -688,6 +699,8 @@ class _Analysis:
                 if found:
                     self.signals.append(Signal(file, None, "unread_instructions", reason,
                                                flags=("analysed", "command")))
+            if ended is not None:
+                raise ended
         except WorkLimit:
             self.signals.append(Signal(file, None, "unread_instructions", WORK_LIMIT))
         except AnalysisTimeout:

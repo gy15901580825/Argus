@@ -80,20 +80,26 @@ def flow(found: dict[str, dict]) -> dict[str, str]:
 
 # CPU seconds: the deadline of one file. The steps of the work limit are the bound, the same on every machine.
 # This one only catches work that the steps do not count.
-BACKSTOP = 10.0
+BACKSTOP = 10.0  # The deadline of one file. The tests that use it bound the cost by counted steps.
+BOUND_FLAGS, BOUND_WORDS = 83_000_000, 460_000  # A quarter above what the two files take: 66,196,640 and 368,001.
 
 
 @pytest.fixture
-def most_work(monkeypatch) -> list[int]:
-    """Holds the most steps of the work limit that one file took in the scans of the test."""
-    most = [0]
+def clocks(monkeypatch) -> list[Clock]:
+    """The clock of each file that the scans of the test analyse."""
+    made: list[Clock] = []
 
-    class Counting(Clock):
-        def spend(self, steps: int) -> None:
-            most[0] = max(most[0], FILE_WORK - self.left + steps)
-            super().spend(steps)
-    monkeypatch.setattr(static_analysis, "Clock", Counting)
-    return most
+    class Kept(Clock):
+        def __init__(self, seconds: float):
+            super().__init__(seconds)
+            made.append(self)
+    monkeypatch.setattr(static_analysis, "Clock", Kept)
+    return made
+
+
+def most_work(clocks: list[Clock]) -> int:
+    """The most steps of the work limit that one file took. The same on every machine."""
+    return max(FILE_WORK - clock.left for clock in clocks)
 
 
 def chains(found: dict[str, dict], severity: str = "critical") -> list[list[str]]:
@@ -957,12 +963,12 @@ def test_tool_nothing_sets_before_many_conditional_flags_is_medium(tmp_path, rec
     assert flow(found) == {"skill_unread_code": "medium"}
 
 
-def test_recipe_lines_with_many_conditional_flags_are_bounded(tmp_path, most_work):
+def test_recipe_lines_with_many_conditional_flags_are_bounded(tmp_path, clocks):
     text = "".join(f"ifdef A{n}\nCFLAGS += -x{n}\nendif\n" for n in range(40)) + "install:\n" + "".join(
         f"\t$(CC) $(CFLAGS) -c a{n}.c\n" for n in range(200))
     found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=BACKSTOP)
     assert flow(found) == {"skill_unread_code": "medium"}
-    assert most_work[0] < FILE_WORK * 4 // 5
+    assert most_work(clocks) < BOUND_FLAGS
 
 
 def test_rule_made_from_one_text_for_many_files_is_bounded(tmp_path):
@@ -1174,11 +1180,11 @@ def test_more_bundled_files_among_conditional_words_than_are_read_is_high(tmp_pa
     assert unread(findings(skill(tmp_path, fence("make install"), files))) == [(["SKILL.md", "Makefile"], MAKE_COMMAND)]
 
 
-def test_interpreter_before_many_conditional_words_is_bounded(tmp_path, most_work):
+def test_interpreter_before_many_conditional_words_is_bounded(tmp_path, clocks):
     text = "".join(f"ifdef A{n}\nARGS += x{n}\nendif\n" for n in range(40)) + "install:\n" + "\t$(PYTHON) $(ARGS) gen.py\n" * 150
     found = findings(skill(tmp_path, fence("make install"), {"Makefile": text, "gen.py": "print(1)\n"}), cpu=BACKSTOP)
     assert flow(found) == {"skill_unread_code": "medium"}
-    assert most_work[0] < FILE_WORK // 100
+    assert most_work(clocks) < BOUND_WORDS
 
 
 def test_conditional_on_a_variable_the_command_sets_is_not_decided(tmp_path):
@@ -1254,10 +1260,8 @@ LIMITS = {
 
 @pytest.mark.parametrize("case", LIMITS)
 def test_expansion_past_a_limit_is_high_and_bounded(tmp_path, case):
-    # The limits of the Makefile reader are counts of its own, so each case ends at the same place on every
-    # machine and gives this reason. Past the deadline of the file the reason is another one.
     files = {"Makefile": LIMITS[case], "a.mk": "include b.mk\n", "b.mk": "include a.mk\n"}
-    found = findings(skill(tmp_path, fence("make install"), files), cpu=BACKSTOP)
+    found = findings(skill(tmp_path, fence("make install"), files), cpu=5.0)
     assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
 
 
