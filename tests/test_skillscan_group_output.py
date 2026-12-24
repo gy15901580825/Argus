@@ -383,6 +383,37 @@ def test_redirect_of_a_part_that_runs_nothing_decoded_is_clean(tmp_path, name, w
     assert shape(place(tmp_path / "part", part, where)) == {}
 
 
+def test_redirect_word_of_a_part_is_read_once(monkeypatch):
+    """Parts whose redirects hold each other through substitutions: the words read grow with the depth,
+    and the one decode pipe is reported once."""
+    from argus.skillscan import shell_flow
+    from argus.skillscan.flow_common import Clock, Context
+
+    count = [0]
+    real = shell_flow._Flow.opaque_word
+
+    def counted(self, word, subs):
+        count[0] += 1
+        return real(self, word, subs)
+
+    monkeypatch.setattr(shell_flow._Flow, "opaque_word", counted)
+
+    def readings(before: str, after: str, depth: int) -> int:
+        text = D
+        for _ in range(depth):
+            text = before + text + after
+        count[0] = 0
+        result = shell_flow.analyse_shell("s.sh", text, Context({"s.sh"}, {"s.sh": text}.get, Clock(30)))
+        assert result.hits == [(1, "decode_exec")]
+        return count[0]
+
+    for before, after in [('{ sh; } <<< "$(', ')"'), ("( sh ) < <(", ")"), ('if true; then sh; fi <<< "$(', ')"')]:
+        plain = readings('sh <<< "$(', ')"', 10)
+        shallow, deep = readings(before, after, 10), readings(before, after, 20)
+        assert deep - shallow <= 2 * (shallow - readings(before, after, 5)) + 4
+        assert shallow <= 3 * plain
+
+
 def test_lines_of_a_script(tmp_path):
     def run(*lines: str) -> dict:
         files = {"SKILL.md": fence("bash run.sh"), "run.sh": "\n".join(lines) + "\n"}

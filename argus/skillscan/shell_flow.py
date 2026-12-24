@@ -769,6 +769,9 @@ class _Flow:
         # each with 2, or 1 when the data is only unpacked. 3 and 4 when the input is a redirect of the part:
         # 3 from a file that decoded data was written to, { sh; } < k, and 4 from a word that holds decoded data.
         self.inputs: dict[int, int] = {}
+        # For a command that holds the redirects of a part, whether each word holds decoded data: worked out
+        # where the part opens and used once more when the command comes up, so that no word is read twice.
+        self.held: dict[Command, list[bool]] = {}
         self.stdin = 0  # The text is the code of a shell whose input is decoded data: 2, or 1 when only unpacked.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -949,7 +952,11 @@ class _Flow:
             while len(self.left) < depth:
                 self.left.append((group, self.where))
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
-            redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
+            if self.held and (tainted := self.held.pop(command, None)) is not None:
+                redirects = [(operator, word, each) for (operator, word, _), each in zip(command.redirects, tainted)]
+            else:
+                redirects = [(operator, word, self.opaque_word(word, subs))
+                             for operator, word, subs in command.redirects]
             found = invocation(words)
             self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
             if words[:1] == ["for"] and len(words) > 1 and _ENVIRONMENT.match(words[1] + "="):
@@ -1110,10 +1117,11 @@ class _Flow:
         """A redirect of a group, a subshell or a compound command gives it decoded data as input: 3 from a
         file that decoded data was written to, 4 from a word that holds decoded data, or 0."""
         kind = 0
-        for operator, word, subs in holder.redirects:
+        tainted = self.held[holder] = [self.opaque_word(word, subs) for _, word, subs in holder.redirects]
+        for (operator, word, subs), each in zip(holder.redirects, tainted):
             if operator == "<" and self.written(word, subs):
                 return 3
-            if operator in ("<<<", "<") and self.opaque_word(word, subs):
+            if each and operator in ("<<<", "<"):
                 kind = 4
         return kind
 
@@ -1380,6 +1388,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                 flow.exported.clear()
                 flow.functions.clear()
                 flow.inputs.clear()
+                flow.held.clear()
                 flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
