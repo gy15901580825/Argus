@@ -17,7 +17,7 @@ import yaml
 
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
-                                         Context, EntryPoint, FileResult, code_flag, extension_language,
+                                         Context, EntryPoint, FileResult, extension_language,
                                          interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.make_flow import analyse_make
@@ -355,17 +355,6 @@ def _server_commands(servers: _Pairs) -> Iterable[tuple[str, str]]:
                             if size > _MAX_COMMAND:  # Reported as a command too long to analyse.
                                 break
                     yield " ".join(words), command
-                    # No shell reads the arguments, so a `$` in a code string is text. The shell reader does
-                    # not analyse a quoted code string with a `$` in it, so the code is also given as input.
-                    texts = [item for item in items[:256] if isinstance(item, str)]
-                    language = interpreter_language(command)
-                    for flag, code in zip(texts, texts[1:]):
-                        if language and code_flag(language, flag) and "$" in code and len(code) <= _MAX_COMMAND:
-                            end = "ARGUS_CODE"
-                            while end in code:
-                                end += "_"
-                            yield f"{shlex.quote(command)} <<'{end}'\n{code}\n{end}", command
-                            break
 
 
 def _hook_values(root, servers: bool = False) -> Iterable[tuple[str, object, object]]:
@@ -647,7 +636,7 @@ class _Analysis:
                         or document and (self.ctx.unlisted(entry.file) in (LINKED_FOLDER, UNREADABLE)
                                          or self.reasons.get(entry.file) == UNREADABLE)
                         or name.lower() == ".git" and self.ctx.unlisted(entry.file))]
-                if not result.deps and not result.hits:
+                if not result.deps and not result.hits and not result.unread and not result.partial:
                     continue
                 flags = tuple(flag for flag, found in (
                     ("urgent", _URGENCY.search(command.sentence)),
@@ -663,6 +652,18 @@ class _Analysis:
                         self.seen.add((file, command.line + row, entry))
                         self.signals.append(Signal(file, command.line + row, "install_directive", shown, entry,
                                                    prefix, None, flags))
+                if result.unread and (file, command.line, "unread_code") not in self.seen:
+                    # Decoded data piped to a program the scan cannot name: unread code this command runs.
+                    self.seen.add((file, command.line, "unread_code"))
+                    directive = Signal(file, command.line, "install_directive", excerpt,
+                                       EntryPoint(file, "markdown"), prefix, None, flags)
+                    self.signals.append(Signal(file, command.line, "unread_code", result.unread, None, prefix,
+                                               directive))
+                for reason in result.partial:
+                    if (file, reason) not in self.seen:
+                        self.seen.add((file, reason))
+                        self.signals.append(Signal(file, None, "unread_instructions", reason,
+                                                   flags=("analysed", "command")))
                 for line, kind in dict.fromkeys(result.hits):
                     if kind in _FLOW_KINDS and (file, command.line + line - 1, kind) not in self.seen:
                         self.seen.add((file, command.line + line - 1, kind))

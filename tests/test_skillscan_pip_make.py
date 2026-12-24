@@ -15,7 +15,7 @@ from argus.skillscan.flow_common import AnalysisTimeout, Clock, Context, FileRes
 from argus.skillscan.make_flow import (MAKE_COMMAND, MAKE_LIMIT, MAKE_SHELL, MAKE_SINK, MAKE_SINK_ARGUMENTS,
                                        MAKE_UNDEFINED, MAKE_UNEXPANDED, analyse_make)
 from argus.skillscan.scan import scan_skill
-from argus.skillscan.shell_flow import analyse_requirements, command_entries
+from argus.skillscan.shell_flow import SHELL_SINK, analyse_requirements, command_entries
 from argus.skillscan.static_analysis import (GIT_CONTENT, LINKED_FOLDER, OVERSIZED_CODE, STATIC_FILE_MAX,
                                              UNREAD_INSTALL)
 
@@ -1078,14 +1078,21 @@ def test_variable_that_is_set_or_runs_nothing_decoded_is_not_reported(tmp_path, 
 
 
 @pytest.mark.parametrize("command, text", [
-    ("make install", "install:\n\tX=true; " + HEAD + "$$X sh\n"),
     ("make install", "export X := true\ninstall:\n\t" + HEAD + "$$X sh\n"),
     ("X=true make install", "install:\n\t" + HEAD + "$$X sh\n"), ("make install X=true", "install:\n\t" + HEAD + "$$X sh\n"),
-    ("make install", ".ONESHELL:\ninstall:\n\tX=true\n\t" + HEAD + "$$X sh\n"),
     ("make install", "install:\n\t" + HEAD + "$${X:-true} sh\n"), ("make install", "install:\n\tzcat a.tgz | $$TAR xf -\n"),
-    ("make install", "install:\n\tA=1; X=true && " + HEAD + "$$X sh\n"), ("make install", "install:\n\t" + HEAD + "$${X:?unset} sh\n")])
+    ("make install", "install:\n\t" + HEAD + "$${X:?unset} sh\n")])
 def test_shell_variable_that_is_set_is_not_read_as_empty(tmp_path, command, text):
     assert flow(findings(skill(tmp_path, fence(command), {"Makefile": text}))) == {"skill_unread_code": "medium"}
+
+
+@pytest.mark.parametrize("text, level", [
+    ("install:\n\tX=true; " + HEAD + "$$X sh\n", None), (".ONESHELL:\ninstall:\n\tX=true\n\t" + HEAD + "$$X sh\n", None),
+    ("install:\n\tA=1; X=true && " + HEAD + "$$X sh\n", None), ("install:\n\tX=cat; " + HEAD + "$$X\n", None),
+    ("install:\n\tX=sh; " + HEAD + "$$X\n", "critical"), ("install:\n\tX=bash; " + HEAD + "$$X -s\n", "critical")])
+def test_shell_variable_with_a_plain_value_from_the_same_line_names_the_program(tmp_path, text, level):
+    found = flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text})))
+    assert found == ({"skill_install_dropper": level} if level else {})
 
 
 # ---- more conditional words on a line than are read one by one -----------------------------------------------
@@ -1192,8 +1199,8 @@ def test_variable_as_a_command_name_that_is_set_or_not_fed_decoded_data_is_not_r
     assert flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text}))) == {}
 
 
-def test_variable_as_the_sink_in_skill_md_is_outside_the_recipe_rule(tmp_path):
-    assert flow(findings(skill(tmp_path, fence(HEAD + "$X")))) == {}
+def test_variable_as_the_sink_in_skill_md_follows_the_recipe_rule(tmp_path):
+    assert unread(findings(skill(tmp_path, fence(HEAD + "$X")))) == [(["SKILL.md"], SHELL_SINK)]
 
 
 LIMITS = {

@@ -11,8 +11,8 @@ import re
 import tomllib
 from collections.abc import Iterator
 
-from argus.skillscan.flow_common import (MAX_PATH, Context, EntryPoint, FileResult, code_flag,
-                                         interpreter_language, unread_folders)
+from argus.skillscan.flow_common import (DECODED, MAX_PATH, Context, EntryPoint, FileResult, code_flag,
+                                         command_verdict, interpreter_language, unread_folders)
 from argus.skillscan.lexers import Command, Script, parse_shell
 
 _PREFIXES = {"sudo", "env", "exec", "command", "nohup", "time", "nice", "builtin", "then", "do", "else", "{", "!",
@@ -43,6 +43,12 @@ _FLAG_DECODE = {"base64", "gbase64", "base32", "basenc", "gzip", "bzip2", "xz", 
 # They unpack data. What they feed a program the scan cannot name is more often an archive than a script.
 _UNPACKERS = (_ALWAYS_DECODE - {"uudecode"}) | {"gzip", "bzip2", "xz", "zstd", "lzma", "pigz", "unzip"}
 _PRINTERS = {"echo", "printf", "print", "cat"}
+# Programs that show or filter their input and never run it: the word of `| ${PAGER:-cat}`.
+_READERS = {"cat", "less", "more", "most", "bat", "head", "tail", "tee", "jq", "wc", "sort", "grep"}
+# A shell option that takes the next word as its value, also last in a group: -o pipefail, -euo pipefail.
+_SHELL_VALUED = re.compile(r"[-+][A-Za-z]*[oO]")
+SHELL_SINK = "A command pipes decoded data to a program named by a variable that nothing sets"
+SHELL_SINK_ARGUMENTS = "A command pipes decoded data, with arguments, to a program named by a variable that nothing sets"
 _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
@@ -74,7 +80,7 @@ _RUN_FLAGS_ONLY = {"-n": {"conda", "mamba", "micromamba"}, "-w": {"uv", "uvx", "
 class Invocation:
     """What one simple command asks an interpreter or tool to do. Indices point into the command's words."""
     __slots__ = ("words", "skip", "program", "language", "code", "encoded", "operand", "module", "module_name",
-                 "stdin", "requires", "chdir", "tool", "xargs")
+                 "stdin", "requires", "chdir", "tool", "xargs", "flagged", "replace")
 
     def __init__(self, words: list[str], skip: int):
         self.words, self.skip = words, skip
@@ -85,6 +91,8 @@ class Invocation:
         self.chdir = ""        # The folder a prefix runs the command in: env -C deps, sudo -D deps.
         self.tool = None       # Index of the program a tool runner runs: uvx pip, pipx run --spec pip pip.
         self.xargs = False     # xargs gives the program its piped input as arguments, not as stdin.
+        self.flagged = False   # A code option was given. Its code word may be missing: xargs sh -c.
+        self.replace = ""      # The word xargs puts each input item in place of: xargs -I{} sh -c '{}'.
         self.encoded = self.stdin = False
         self.requires: list[int] = []
 
@@ -117,7 +125,7 @@ def _launcher(word: str) -> str:
 
 
 def invocation(words: list[str], skip: int = 0) -> Invocation | None:
-    size, chdir, tool, runner, xargs, string = len(words), "", None, None, False, False
+    size, chdir, tool, runner, xargs, string, replace = len(words), "", None, None, False, False, ""
     while skip < size:  # One pass: each prefix or runner moves on to the command it runs. Nothing recurses.
         word = words[skip]
         name = _launcher(word)
@@ -135,6 +143,9 @@ def invocation(words: list[str], skip: int = 0) -> Invocation | None:
                     chdir = words[skip + 1] if skip + 1 < size else ""
                 elif option.startswith(("--chdir=", short)):
                     chdir = option[8 if option.startswith("--") else 2:]
+                elif name == "xargs" and option.startswith(("-I", "-J", "-i", "--replace")):
+                    replace = (option[10:] if option.startswith("--replace=") else "{}" if option.startswith("--")
+                               else option[2:] or ("{}" if option == "-i" else "".join(words[skip + 1:skip + 2])))
                 skip += 2 if valued else 1
             skip += _PREFIX_WORDS.get(name, 0)
             # watch 'pip install -r x' and flock build.lock -c '...' hand one string to a shell.
@@ -159,7 +170,7 @@ def invocation(words: list[str], skip: int = 0) -> Invocation | None:
     if skip >= size or not words[skip]:
         return None
     found = Invocation(words, skip)
-    found.chdir, found.tool, found.xargs = chdir, tool, xargs
+    found.chdir, found.tool, found.xargs, found.replace = chdir, tool, xargs, replace
     program, language = found.program, found.language
     i = skip + 1
     if string:  # The word is a command line, not a program name.
@@ -192,7 +203,16 @@ def invocation(words: list[str], skip: int = 0) -> Invocation | None:
         elif word.startswith(("-", "+")) and len(word) > 1:
             flag = word.lower() if language == "powershell" else word
             if code_flag(language, flag):
-                found.code = i + 1 if i + 1 < size else None
+                shell = language == "shell"
+                i += 2 if shell and _SHELL_VALUED.fullmatch(word) else 1
+                # A shell takes more options after -c and before the code: sh -c -e '...', bash -c -- '...'.
+                while shell and i < size and len(words[i]) > 1 and words[i][0] in "-+":
+                    option = words[i]
+                    i += 2 if _SHELL_VALUED.fullmatch(option) or option in values else 1
+                    if option == "--":
+                        break
+                found.flagged = True
+                found.code = i if i < size else None
                 found.encoded = language == "powershell" and flag in ("-encodedcommand", "-enc", "-ec", "-e")
                 break
             if language == "python" and (module := _MODULE.fullmatch(word)):
@@ -204,7 +224,7 @@ def invocation(words: list[str], skip: int = 0) -> Invocation | None:
             elif flag in ("-file", "-f") and language in ("powershell", "php"):
                 found.operand = i + 1 if i + 1 < size else None
                 break
-            elif flag in values and "=" not in word:
+            elif (flag in values or language == "shell" and _SHELL_VALUED.fullmatch(word)) and "=" not in word:
                 if language == "js" and word in ("-r", "--require", "--import", "--loader") and i + 1 < size:
                     found.requires.append(i + 1)
                 i += 1
@@ -709,7 +729,8 @@ class _Flow:
         self.vars: set[str] = set()   # Variables that hold decoded data.
         self.values: dict[str, str] = {}    # What an assignment on a line of its own gave a variable.
         self.exported: dict[str, str] = {}  # The variables the shell exported, for a build command it runs.
-        self.unnamed: int | None = None     # In a recipe: 2 or 1 when decoded data went to a program a variable names.
+        self.unnamed = 0    # 2 or 1 when decoded data went to a program that a variable names and nothing sets.
+        self.again = False  # A variable stands where emptying it may change what runs: `$X sh`, `base64 -d | sh $X`.
         self.files: set[str] = set()  # Words naming files that decoded data was written to.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -726,6 +747,25 @@ class _Flow:
         if self.vars and "$" in word:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
+
+    def valued(self, words: list[str], skip: int) -> tuple[bool, Invocation | None]:
+        """The command with the value an earlier assignment gave each variable in its name. False when one of
+        them has no plain value the reader saw."""
+        plain = True
+
+        def value(use: re.Match) -> str:
+            nonlocal plain
+            name = use[1] or use[2]
+            got = self.values.get(name)
+            if got is None or "$" in got or "\0" in got or (
+                    use[3] not in ("-", "=") and use[0] not in ("$" + name, "${" + name + "}")):
+                plain = False
+                return ""
+            return got
+        name = _SHELL_USE.sub(value, words[skip])
+        if not plain or "$" in name:
+            return False, None
+        return True, invocation(name.split() + words[skip + 1:])
 
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
@@ -771,6 +811,8 @@ class _Flow:
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
+                    if _ENVIRONMENT.match(word) and len(self.values) < 4096:
+                        self.values[word.split("=", 1)[0]] = word.split("=", 1)[1]
                     if program == "export" and len(self.exported) < 4096:
                         if _ENVIRONMENT.match(word):
                             self.exported[word.split("=", 1)[0]] = word.split("=", 1)[1]
@@ -793,11 +835,9 @@ class _Flow:
             args = range(found.skip + 1, len(words))
             fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(
                 operator == "<" and word in self.files for operator, word, _ in redirects)
-            runs_stdin = (language is not None and found.code is None and found.operand is None and not found.xargs
-                          and found.module is None and program not in ("deno", "bun")) or (
-                found.operand is not None and words[found.operand] == "/dev/stdin") or (
-                program in _SOURCE and words[found.skip + 1:found.skip + 2] == ["/dev/stdin"]) or (
-                re.match(r"\$\{?SHELL\b", words[found.skip]) is not None)
+            runs_stdin = _runs_stdin(found)
+            if "$" in words[found.skip] or fed and any("$" in word for word in words):
+                self.again = True
             # Decoded data piped to a program whose name a command substitution works out: | $(echo sh).
             if runs_stdin or "\0" in words[found.skip].rsplit("/", 1)[-1]:
                 if fed:
@@ -811,23 +851,39 @@ class _Flow:
                 for operator, word, _ in redirects:
                     if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
                         self.deps.append(EntryPoint(path, language))
-            elif fed and self.unnamed is not None and _VARIABLE_NAME.search(words[found.skip].rsplit("/", 1)[-1]):
-                # P | $TOOL, where nothing the scan read sets TOOL. With nothing after it but options, text
-                # that was decoded is what the program runs or reads. A word after it is more often a
-                # subcommand, and unpacked data with any argument is more often an archive.
-                given = words[found.skip + 1:]
-                alone = not given or (not (source and packed) and all(word.startswith("-") for word in given))
-                self.unnamed = max(self.unnamed, 2 if alone else 1)
+            elif fed and _VARIABLE_NAME.search(name := words[found.skip].rsplit("/", 1)[-1]):
+                known, named = self.valued(words, found.skip)
+                if known:  # X=sh on an earlier line, then P | $X: the command is the one the value names.
+                    if named is not None and _runs_stdin(named):
+                        self.hit(command)
+                else:
+                    # P | $TOOL, where nothing the scan read sets TOOL. With nothing after it but options, text
+                    # that was decoded is what the program runs or reads. A word after it is more often a
+                    # subcommand, and unpacked data with any argument is more often an archive. ${PAGER:-cat}
+                    # shows the data unless something outside the skill sets PAGER.
+                    given = words[found.skip + 1:]
+                    use = _SHELL_USE.fullmatch(name)
+                    shown = use is not None and use[3] in ("-", "=") and _launcher(use[4]) in _READERS
+                    alone = not shown and (not given or (
+                        not (source and packed) and all(word.startswith("-") for word in given)))
+                    self.unnamed = max(self.unnamed, 2 if alone else 1)
             if found.code is not None:
+                code = words[found.code]
                 if found.encoded or opaque[found.code]:
                     self.hit(command)
-                elif language == "shell" and self.unnamed is not None and "\0" not in words[found.code]:
-                    self.nested(words[found.code], command)  # In a recipe, make has put in what it knows.
-                elif "$" not in words[found.code] and "\0" not in words[found.code]:
-                    if language == "shell":
-                        self.nested(words[found.code], command)
-                    else:
-                        self.inline(language, words[found.code], command)
+                elif fed and found.replace and found.replace in code and (
+                        command_verdict([part for text in code.split(found.replace)
+                                         for part in ((None, DECODED), (text, 0))][1:])
+                        if language == "shell" else code.strip() == found.replace):
+                    self.hit(command)  # P | xargs -I{} sh -c '{}': a decoded item is the code, or a command in it.
+                elif language == "shell":
+                    # The lexer gives '$X', "$X" and "\$X" as the same word, so a variable in the string is one
+                    # whose value the reader may not know. The rest of the string is still the code.
+                    self.nested(code, command)
+                elif "\0" not in code:
+                    self.inline(language, code, command)
+            elif found.flagged and found.xargs and fed:
+                self.hit(command)  # P | xargs sh -c: xargs gives the decoded text as the code.
             elif program == "eval":
                 if any(opaque[i] for i in args):
                     self.hit(command)
@@ -865,17 +921,39 @@ class _Flow:
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.script(parse_shell(code, self.ctx.clock))
-        self.unnamed = inner.unnamed
+        self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
             self.hit(command)
         self.deps.extend(inner.deps)
 
 
+def _runs_stdin(found: Invocation) -> bool:
+    """The command runs what it reads from its input."""
+    words, program = found.words, found.program
+    return (found.language is not None and found.code is None and found.operand is None and not found.xargs
+            and found.module is None and program not in ("deno", "bun")) or (
+        found.operand is not None and words[found.operand] == "/dev/stdin") or (
+        program in _SOURCE and words[found.skip + 1:found.skip + 2] == ["/dev/stdin"]) or (
+        re.match(r"\$\{?SHELL\b", words[found.skip]) is not None)
+
+
 def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None, bare: bool = True) -> FileResult:
-    """`bare` accepts a plain bundled path in command position as a file the command runs."""
-    flow = _Flow(path, text, ctx, posixpath.dirname(path) if folder is None else folder, bare=bare)
+    """`bare` accepts a plain bundled path in command position as a file the command runs. The result is
+    unread for the reason SHELL_SINK when decoded data is piped to a program that a variable names and
+    nothing sets, and partly unread for SHELL_SINK_ARGUMENTS when that program gets arguments that make a
+    script unlikely."""
+    home = posixpath.dirname(path) if folder is None else folder
+    flow = _Flow(path, text, ctx, home, bare=bare)
     flow.script(parse_shell(text, ctx.clock))
-    return FileResult(hits=flow.hits, deps=flow.deps)
+    hits = flow.hits
+    if flow.again and (emptied := _without_unset(text, set())) != text:
+        # Also as the shell runs it when nothing outside the skill sets the variables: P | $X sh is P | sh.
+        # Only the flows of this reading count. The files it runs are those of the text as written.
+        other = _Flow(path, emptied, ctx, home, bare=bare)
+        other.script(parse_shell(emptied, ctx.clock))
+        hits = list(dict.fromkeys(hits + other.hits))[:8]
+    return FileResult(hits=hits, deps=flow.deps, unread=SHELL_SINK if flow.unnamed == 2 else "",
+                      partial=[SHELL_SINK_ARGUMENTS] if flow.unnamed == 1 else [])
 
 
 MAKE_NEWLINE = "\ufdd1"  # A newline inside a word of a make command line.
@@ -920,27 +998,26 @@ def _interprets(word: str) -> bool:
 def _without_merged(text: str, bundled: dict[str, bool], ctx: Context, folder: str) -> tuple[list[str], bool]:
     """A recipe line with the texts left out that come from choices the reader did not read one by one:
     what a shell or an interpreter in the line gets when they are empty. And the same with one such text
-    kept, for each that names a bundled file, which is then read as the script. A text of options only
-    stays: it does not take the place of the script. Also whether there were more texts than are read."""
+    kept, for each that names a bundled file, which is then read as the script. Also whether there were
+    more texts than are read."""
     spans = list(_MERGED.finditer(text))
-    plain = [any(not word.startswith("-") for word in span[1].split()) for span in spans]
-    if True not in plain:
+    if not spans:
         return [], False
 
     def without(kept: int | None) -> str:
         out, at = [], 0
         for index, span in enumerate(spans):
-            out += [text[at:span.start()], " " if plain[index] and index != kept else span[1]]
+            out += [text[at:span.start()], " " if index != kept else span[1]]
             at = span.end()
         return "".join(out + [text[at:]]).replace(UNEVALUATED, "")
     found = [without(None)]
     if not any(_interprets(word) for word in set(_WORD.findall(found[0]))):
         return [], False
     for index, span in enumerate(spans):
-        for word in _WORD.findall(span[1])[:_MAX_MERGED] if plain[index] else ():
+        for word in _WORD.findall(span[1])[:_MAX_MERGED]:
             if word not in bundled:
                 bundled[word] = ctx.bundled(word, folder) is not None
-        if plain[index] and any(bundled[word] for word in _WORD.findall(span[1])[:_MAX_MERGED]):
+        if any(bundled[word] for word in _WORD.findall(span[1])[:_MAX_MERGED]):
             if len(found) > _MAX_MERGED:
                 return found, True
             found.append(without(index))
@@ -989,7 +1066,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
     `known` holds the variables the shell has for certain. A line with another shell variable that nothing
     in it sets is also read with that variable empty."""
     flow, result = _Flow(path, "", ctx, folder), FileResult()
-    flow.unnamed, line, read = 0, 0, {""}
+    line, read = 0, {""}
     bundled: dict[str, bool] = {}
     for number, text in rows:
         texts = [text]
@@ -1038,6 +1115,8 @@ def analyse_package(path: str, text: str, script: str | None, ctx: Context) -> F
             line = text.count("\n", 0, max(text.find(json.dumps(name)), 0)) + 1
             result.hits += [(line, kind) for _, kind in found.hits]
             result.deps += found.deps
+            result.unread = result.unread or found.unread
+            result.partial += [reason for reason in found.partial if reason not in result.partial]
     return result
 
 
