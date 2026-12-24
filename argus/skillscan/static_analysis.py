@@ -277,8 +277,16 @@ def _markdown_commands(text: str, clock: Clock) -> Iterable[_Command]:
             marker = line.lstrip()[:3]
             block, first = [], i + 1
             i += 1
+            prompted = False  # The command this line continues began with a prompt, so `> ` is one too.
             while i < count and not lines[i].lstrip().startswith(marker):
-                block.append(_PROMPT.sub("", lines[i], count=1) if len(lines[i]) < 65536 else "")
+                # After a line that ends in a backslash, `> file` is a redirect of that command, not a prompt.
+                continued = bool(block) and block[-1].endswith("\\")
+                line = lines[i] if len(lines[i]) < 65536 else ""
+                if continued and not prompted:
+                    block.append(line)
+                else:
+                    block.append(_PROMPT.sub("", line, count=1))
+                    prompted = continued if continued else block[-1] != line
                 i += 1
             yield _Command(first + 1, "\n".join(block), lead or heading, bool(_RUN_VERB.search(lead)))
         elif not line.strip():

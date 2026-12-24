@@ -4,7 +4,9 @@ does decoded data reach an interpreter."""
 from __future__ import annotations
 
 import functools
+import itertools
 import json
+import math
 import fnmatch
 import posixpath
 import re
@@ -44,6 +46,7 @@ _FLAG_DECODE = {"base64", "gbase64", "base32", "basenc", "gzip", "bzip2", "xz", 
 _UNPACKERS = (_ALWAYS_DECODE - {"uudecode"}) | {"gzip", "bzip2", "xz", "zstd", "lzma", "pigz", "unzip"}
 _PRINTERS = {"echo", "printf", "print", "cat"}
 # Programs that show or filter their input and never run it: the word of `| ${PAGER:-cat}`.
+_MAX_VALUES = 16  # Values one variable may hold, and readings of one command name.
 _READERS = {"cat", "less", "more", "most", "bat", "head", "tail", "tee", "jq", "wc", "sort", "grep"}
 # A shell option that takes the next word as its value, also last in a group: -o pipefail, -euo pipefail.
 _SHELL_VALUED = re.compile(r"[-+][A-Za-z]*[oO]")
@@ -733,7 +736,10 @@ class _Flow:
         self.unnamed = 0    # 2 or 1 when decoded data went to a program that a variable names and nothing sets.
         self.again = False  # A variable stands where emptying it may change what runs: `$X sh`, `base64 -d | sh $X`.
         self.trusted: set[str] | None = None  # In a recipe: the variables the line sets before anything else.
-        self.unsure: set[str] = set()  # Variables whose last assignment the shell may not have made.
+        # The values a variable may hold besides the one in `values`, when the shell may have skipped the
+        # assignment that gave that one: X=cat; [ -t 1 ] && X=less.
+        self.maybe: dict[str, set[str]] = {}
+        self.skippable = False  # This is the code of an `eval` the shell may not run.
         self.files: set[str] = set()  # Words naming files that decoded data was written to.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -751,29 +757,35 @@ class _Flow:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
 
-    def valued(self, words: list[str], skip: int) -> tuple[bool, bool, Invocation | None]:
-        """The command with the value an earlier assignment gave each variable in its name. Whether each of
-        them has a plain value the reader saw, and whether the shell made each of those assignments for
-        certain."""
-        plain = sure = True
-
-        def value(use: re.Match) -> str:
-            nonlocal plain, sure
+    def valued(self, words: list[str], skip: int) -> Iterator[Invocation | None]:
+        """The command with each value that earlier assignments may have given the variables in its name.
+        None stands for a value the reader cannot name."""
+        uses = list(_SHELL_USE.finditer(words[skip]))
+        choices = []
+        for use in uses:
             name = use[1] or use[2]
-            sure = sure and name not in self.unsure
-            got = self.values.get(name) if self.trusted is None or name in self.trusted else None
-            if got is None or "$" in got or "\0" in got or (
-                    use[3] not in ("-", "=") and use[0] not in ("$" + name, "${" + name + "}")):
-                plain = False
-                return ""
-            return got
-        name = _SHELL_USE.sub(value, words[skip])
-        if not plain or "$" in name:
-            return False, False, None
-        return True, sure, invocation(name.split() + words[skip + 1:])
+            known = self.trusted is None or name in self.trusted
+            simple = use[3] in ("-", "=") or use[0] in ("$" + name, "${" + name + "}")
+            got = {self.values[name], *self.maybe.get(name, ())} if known and simple and name in self.values else {"$"}
+            choices.append(sorted(got))
+        if not uses or math.prod(map(len, choices)) > _MAX_VALUES:
+            yield None
+            return
+        for chosen in itertools.product(*choices):
+            name, values = words[skip], iter(chosen)
+            name = _SHELL_USE.sub(lambda use: next(values), name)
+            yield None if "$" in name or "\0" in name else invocation(name.split() + words[skip + 1:])
 
-    def assigned(self, name: str, command: Command) -> None:
-        (self.unsure.add if command.unsure else self.unsure.discard)(name)
+    def assign(self, name: str, value: str, command: Command) -> None:
+        if len(self.values) >= 4096:
+            return
+        if (command.unsure or self.skippable) and name in self.values:
+            kept = self.maybe.setdefault(name, set())
+            if len(kept) < _MAX_VALUES:
+                kept.add(self.values[name])
+        else:
+            self.maybe.pop(name, None)
+        self.values[name] = value
 
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
@@ -802,14 +814,17 @@ class _Flow:
             redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
             found = invocation(words)
             self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
+            if words[:1] == ["for"] and len(words) > 1 and _ENVIRONMENT.match(words[1] + "="):
+                # for X in cat sh: X may hold each word, or what it held before when the list is empty.
+                for word in words[3:] if words[2:3] == ["in"] else ["$@"]:
+                    self.assign(words[1], word, command)
             if found is None:
                 # Only assignments: a variable keeps decoded data when its value does.
                 for word, tainted in zip(words, opaque):
                     name = word.split("=", 1)[0].rstrip("+")
                     (self.vars.add if tainted else self.vars.discard)(name)
                     if _ENVIRONMENT.match(word) and len(self.values) < 4096:
-                        self.values[name] = word.split("=", 1)[1]
-                        self.assigned(name, command)
+                        self.assign(name, word.split("=", 1)[1], command)
                         if name in self.exported:
                             self.exported[name] = self.values[name]
                 previous = None
@@ -821,8 +836,7 @@ class _Flow:
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
                     if _ENVIRONMENT.match(word) and len(self.values) < 4096:
-                        self.values[word.split("=", 1)[0]] = word.split("=", 1)[1]
-                        self.assigned(word.split("=", 1)[0], command)
+                        self.assign(*word.split("=", 1), command)
                     if program == "export" and len(self.exported) < 4096:
                         if _ENVIRONMENT.match(word):
                             self.exported[word.split("=", 1)[0]] = word.split("=", 1)[1]
@@ -844,7 +858,7 @@ class _Flow:
                                              exported=self.exported))
             args = range(found.skip + 1, len(words))
             fed = source or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<")) or any(
-                operator == "<" and word in self.files for operator, word, _ in redirects)
+                operator == "<" and _file(word) in self.files for operator, word, _ in redirects)
             runs_stdin = _runs_stdin(found)
             if "$" in words[found.skip] or fed and any("$" in word for word in words):
                 self.again = True
@@ -862,10 +876,10 @@ class _Flow:
                     if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
                         self.deps.append(EntryPoint(path, language))
             elif fed and _VARIABLE_NAME.search(name := words[found.skip].rsplit("/", 1)[-1]):
-                known, sure, named = self.valued(words, found.skip)
-                if known and named is not None and _runs_stdin(named):
-                    self.hit(command)  # X=sh on an earlier line, then P | $X: the command the value names.
-                elif not sure:  # No value, or a harmless one from an assignment the shell may have skipped.
+                named = list(self.valued(words, found.skip))
+                if any(each is not None and _runs_stdin(each) for each in named):
+                    self.hit(command)  # X=sh on an earlier line, then P | $X: the command a value names.
+                elif None in named:
                     # P | $TOOL, where nothing the scan read sets TOOL. With nothing after it but options, text
                     # that was decoded is what the program runs or reads. A word after it is more often a
                     # subcommand, and unpacked data with any argument is more often an archive. ${PAGER:-cat}
@@ -902,23 +916,23 @@ class _Flow:
             target = found.operand if language else (found.skip + 1 if program in _SOURCE else found.skip)
             if target is not None and target < len(words):
                 substituted = opaque[target] and words[target].startswith("\0") and (language or program in _SOURCE)
-                if words[target] in self.files or substituted:
+                if _file(words[target]) in self.files or substituted:
                     self.hit(command)
             decodes = is_decoder(found)
             if decodes or (program in _PRINTERS and (any(opaque[i] for i in args)
-                                                     or any(words[i] in self.files for i in args))):
+                                                     or any(_file(words[i]) in self.files for i in args))):
                 packed = decodes and program in _UNPACKERS and (packed or not source)
                 source = True
             if decodes:
                 for i in args:
                     if words[i] in ("-o", "--output", "-out") and i + 1 < len(words):
-                        self.files.add(words[i + 1])
+                        self.files.add(_file(words[i + 1]))
             if source:
                 for operator, word, _ in redirects:
                     if operator in (">", ">>", ">|") and word and not word.startswith("/dev/"):
-                        self.files.add(word)
+                        self.files.add(_file(word))
                 if program == "tee":
-                    self.files.update(words[i] for i in args if not words[i].startswith("-"))
+                    self.files.update(_file(words[i]) for i in args if not words[i].startswith("-"))
             previous = found
         return source
 
@@ -930,14 +944,21 @@ class _Flow:
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
-        inner.trusted, inner.unsure = self.trusted, self.unsure
+        inner.trusted, inner.maybe, inner.skippable = self.trusted, self.maybe, self.skippable or command.unsure
         if child:
-            inner.values, inner.unsure = dict(self.values), set(self.unsure)
+            inner.values, inner.maybe = dict(self.values), {name: set(kept) for name, kept in self.maybe.items()}
         inner.script(parse_shell(code, self.ctx.clock))
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
             self.hit(command)
         self.deps.extend(inner.deps)
+
+
+def _file(word: str) -> str:
+    """k, ./k and ././k name one file."""
+    while word.startswith("./"):
+        word = word[2:].lstrip("/")
+    return word
 
 
 def _runs_stdin(found: Invocation) -> bool:

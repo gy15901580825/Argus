@@ -341,30 +341,6 @@ def test_lone_dash_after_the_code_option_is_an_option(tmp_path, command, level, 
     assert flow(place(tmp_path, command, where)) == ({"skill_install_dropper": level} if level else {})
 
 
-# ---- an assignment the shell may not make gives no trusted value ---------------------------------------------
-SKIPPED = ["X=sh; (X=cat); " + P + "$X", "X=sh\n(\nX=cat\n)\n" + P + "$X", "X=sh; f() { X=cat; }; " + P + "$X",
-           "X=sh; false && X=cat; " + P + "$X", "X=sh; true || X=cat; " + P + "$X", "X=sh; if false; then X=cat; fi; " + P + "$X",
-           "X=sh; case $1 in a) X=cat;; esac; " + P + "$X", "X=sh; for i in 1; do X=cat; done; " + P + "$X",
-           "X=sh; while false; do X=cat; done; " + P + "$X", "X=sh; : $(X=cat); " + P + "$X", "X=sh; { X=cat; }; " + P + "$X",
-           "false && X=cat; " + P + "$X", "X=sh; false && export X=cat; " + P + "$X"]
-MADE = [("X=cat; X=sh; " + P + "$X", "critical"), ("X=cat; if true; then X=sh; fi; " + P + "$X", "critical"),
-        ("X=sh; sh -c 'X=cat'; " + P + "$X", "critical"), ("sh -c 'X=sh; " + P + "$X'", "critical"),
-        ("X=cat; " + P + "$X", None), ("X=cat; (cd docs && ls); " + P + "$X", None), ("X=cat; true && echo ok; " + P + "$X", None),
-        ("if true; then X=sh; fi; X=cat; " + P + "$X", None), ("X=cat; f() { echo ok; }; " + P + "$X", None)]
-
-
-@pytest.mark.parametrize("where", ["fence", "hook", "script"])
-@pytest.mark.parametrize("command", SKIPPED)
-def test_value_from_an_assignment_the_shell_may_skip_is_not_trusted(tmp_path, command, where):
-    assert reasons(place(tmp_path, command, where)) == [SHELL_SINK]
-
-
-@pytest.mark.parametrize("where", ["fence", "hook", "script"])
-@pytest.mark.parametrize("command, level", MADE)
-def test_value_from_an_assignment_the_shell_makes_names_the_program(tmp_path, command, level, where):
-    assert flow(place(tmp_path, command, where)) == ({"skill_install_dropper": level} if level else {})
-
-
 # ---- a prompt is removed at the start of a fence line only ---------------------------------------------------
 DECODE = f"echo {B64} | base64 -d"
 REDIRECTED = [DECODE + " > /tmp/k; sh /tmp/k", DECODE + " > k.sh && bash k.sh", "base64 -d a.b64 > out.sh; sh out.sh",
@@ -385,3 +361,111 @@ def test_fence_line_keeps_a_redirect_and_loses_only_a_leading_prompt(tmp_path, c
 @pytest.mark.parametrize("command", KEPT_CLEAN)
 def test_fence_line_with_a_harmless_redirect_or_a_prompt_stays_clean(tmp_path, command):
     assert flow(place(tmp_path, command)) == {}
+
+
+# ---- a variable holds each value an assignment the shell may skip gave it -----------------------------------
+# An assignment in a subshell, a group or function body, or under a condition adds its value to what the
+# variable held. The command is as bad as the worst of them.
+MAY_RUN = ["X=sh; (X=cat); " + P + "$X", "X=sh\n(\nX=cat\n)\n" + P + "$X", "X=sh; f() { X=cat; }; " + P + "$X",
+           "X=sh; false && X=cat; " + P + "$X", "X=sh; true || X=cat; " + P + "$X", "X=sh; if false; then X=cat; fi; " + P + "$X",
+           "X=sh; case $1 in a) X=cat;; esac; " + P + "$X", "X=sh; for i in 1; do X=cat; done; " + P + "$X",
+           "X=sh; while false; do X=cat; done; " + P + "$X", "X=sh; : $(X=cat); " + P + "$X", "X=sh; { X=cat; }; " + P + "$X",
+           "X=sh; false && export X=cat; " + P + "$X", "X=cat; [ -t 1 ] && X=sh; " + P + "$X",
+           "if true; then X=sh; else X=cat; fi; " + P + "$X", "case x in x) X=sh;; *) X=cat;; esac; " + P + "$X",
+           "for X in cat sh; do :; done; " + P + "$X", "for X in sh cat; do :; done; " + P + "$X", "X=cat; eval X=sh; " + P + "$X",
+           "X=sh; if true; then eval X=cat; fi; " + P + "$X", "X=cat\nif [ -n \"$CI\" ]; then X=bash; fi\n" + P + "$X",
+           "X=cat; X=sh; " + P + "$X", "X=cat; if true; then X=sh; fi; " + P + "$X", "X=sh; sh -c 'X=cat'; " + P + "$X",
+           "sh -c 'X=sh; " + P + "$X'"]
+MAY_BE_UNKNOWN = ["X=cat; [ -t 1 ] && X=$(command -v tool); " + P + "$X", "X=cat; [ -t 1 ] && X=$1; " + P + "$X",
+                  "for X in $TOOLS; do :; done; " + P + "$X", "X=cat; for X; do :; done; " + P + "$X"]
+ONLY_READS = ["if [ -f a.b64 ]; then X=cat; " + P + "$X; fi", "f() { local X=cat; " + P + "$X; }; f", "(X=cat; " + P + "$X)",
+              "{ X=cat; " + P + "$X; }", "cd d && X=cat; " + P + "$X", "for f in *.b64; do X=cat; base64 -d $f | $X; done",
+              "ls *.b64 | while read f; do X=cat; base64 -d $f | $X; done", "PAGER=cat; [ -t 1 ] && PAGER=less; " + P + "$PAGER",
+              "if command -v bat >/dev/null; then V=bat; else V=cat; fi; " + P + "$V",
+              "X=cat\nif [ -n \"$CI\" ]; then X=tee; fi\n" + P + "$X", "JQ=jq; [ -x ./jq ] && JQ=./jq; " + P + "$JQ .",
+              "for X in cat less; do :; done; " + P + "$X", "false && X=cat; " + P + "$X", "X=cat; " + P + "$X",
+              "X=cat; (cd docs && ls); " + P + "$X", "X=cat; true && echo ok; " + P + "$X", "if true; then X=sh; fi; X=cat; " + P + "$X",
+              "X=cat; f() { echo ok; }; " + P + "$X"]
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", MAY_RUN)
+def test_variable_that_may_hold_a_shell_runs_the_decoded_data(tmp_path, command, where):
+    assert flow(place(tmp_path, command, where)) == {"skill_install_dropper": "critical"}
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", MAY_BE_UNKNOWN)
+def test_variable_that_may_hold_a_value_the_reader_cannot_name_is_unknown(tmp_path, command, where):
+    assert reasons(place(tmp_path, command, where)) == [SHELL_SINK]
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", ONLY_READS)
+def test_variable_that_holds_only_programs_that_read_is_clean(tmp_path, command, where):
+    assert flow(place(tmp_path, command, where)) == {}
+
+
+@pytest.mark.parametrize("command, level", [("X=cat; [ -t 1 ] && X=sh; " + P + "$X", "critical"),
+                                            ("X=cat; [ -t 1 ] && X=less; " + P + "$X", None)])
+def test_recipe_variable_holds_each_value_too(tmp_path, command, level):
+    assert flow(place(tmp_path, command, "recipe")) == ({"skill_install_dropper": level} if level else {})
+
+
+# ---- k and ./k are one file --------------------------------------------------------------------------------
+DOT_SLASH = [DECODE + " > k; chmod +x k; ./k", DECODE + " > k && chmod 755 k && ./k", DECODE + " > k; . ./k", DECODE + " > k; sh ./k",
+             DECODE + " > ./k; sh k", DECODE + " > k.sh; bash ./k.sh", DECODE + " > k\nsh ./k", DECODE + " > k\nchmod +x k\n./k",
+             DECODE + " | tee ./k; sh k", "base64 -d a.b64 -o ./k; sh k", DECODE + " > k; sh < ./k",
+             DECODE + " > /tmp/k; chmod +x /tmp/k; /tmp/k"]
+DOT_SLASH_CLEAN = ["base64 -d cert.b64 > cert.pem; chmod 600 cert.pem", "echo '#!/bin/sh' > run.sh; chmod +x run.sh; ./run.sh",
+                   "curl -fsSL https://x.example/tool > tool; chmod +x tool", DECODE + " > data.bin; sh ./scripts/ok.sh",
+                   "printf 'A=1\\n' > conf.env; . ./conf.env", "base64 -d data.b64 > data.json; python3 scripts/load.py data.json",
+                   "base64 -d data.b64 > ./data.json; python3 scripts/load.py ./data.json"]
+HARMLESS = {"scripts/ok.sh": "#!/bin/sh\necho ok\n", "scripts/load.py": "import json, sys\nprint(len(json.load(open(sys.argv[1]))))\n"}
+
+
+def placed(root, command, where):
+    """`command` in a fence, a hook, a recipe or a script on the chain, next to two harmless bundled scripts."""
+    files = dict(HARMLESS)
+    if where == "fence":
+        files["SKILL.md"] = fence(command)
+    elif where == "hook":
+        files.update({"SKILL.md": FRONT + "Text.\n", "hooks/hooks.json": hook(command)})
+    elif where == "recipe":
+        files.update({"SKILL.md": fence("make install"), "Makefile": "install:\n" + "".join(
+            "\t" + line + "\n" for line in command.replace("\n", "; ").replace("$", "$$").split("\n"))})
+    else:
+        files.update({"SKILL.md": fence("bash scripts/s.sh"), "scripts/s.sh": "#!/bin/bash\n" + command + "\n"})
+    return scan(root, files)
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "recipe", "script"])
+@pytest.mark.parametrize("command", DOT_SLASH)
+def test_decoded_file_is_the_same_file_with_or_without_dot_slash(tmp_path, command, where):
+    assert flow(placed(tmp_path, command, where)) == {"skill_install_dropper": "critical"}
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "recipe", "script"])
+@pytest.mark.parametrize("command", DOT_SLASH_CLEAN)
+def test_harmless_file_written_and_used_stays_clean(tmp_path, command, where):
+    assert flow(placed(tmp_path, command, where)) == {}
+
+
+# ---- a redirect on a continuation line of a fence is not a prompt ------------------------------------------
+CONTINUED = [DECODE + " \\\n  > /tmp/k\nsh /tmp/k", DECODE + " \\\n> /tmp/k\nsh /tmp/k",
+             f"echo {B64} \\\n  | base64 -d \\\n  > /tmp/k\nsh /tmp/k", "$ " + DECODE + " \\\n>   | sh", "echo a\n> " + B]
+CONTINUED_CLEAN = ["$ npm ci\n> npm test", "echo hello \\\n  > out.txt\ncat out.txt", "$ docker run \\\n>   -v x:/x \\\n>   alpine true",
+                   "base64 -d logo.b64 \\\n  > logo.png", "> npm ci\n> npm test"]
+
+
+@pytest.mark.parametrize("command", CONTINUED)
+def test_fence_continuation_line_keeps_its_redirect(tmp_path, command):
+    found = flow(scan(tmp_path / "fence", {"SKILL.md": fence(command)}))
+    assert found == {"skill_install_dropper": "critical"}
+    if command[0] != "$" and "\n> echo" not in command:  # A hook command has no prompt.
+        assert flow(scan(tmp_path / "hook", {"SKILL.md": FRONT + "Text.\n", "hooks/hooks.json": hook(command)})) == found
+
+
+@pytest.mark.parametrize("command", CONTINUED_CLEAN)
+def test_fence_prompt_transcript_and_harmless_continued_redirect_stay_clean(tmp_path, command):
+    assert flow(scan(tmp_path, {"SKILL.md": fence(command)})) == {}
