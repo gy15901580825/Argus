@@ -760,6 +760,19 @@ class _Flow:
         # number and the folder to go back to when it ends.
         self.where: str | None = "."
         self.left: list[tuple[int, str | None]] = []
+        # What a function writes to its output when called, as `pipeline` returns it.
+        self.functions: dict[str, int] = {}
+        # For the script being read: the indices of its pipelines so far that wrote decoded data to their
+        # output, and of those that wrote more than unpacked data. None until there is one.
+        self.made: tuple[list[int], list[int]] | None = None
+        # The groups, subshells and compound commands whose input is decoded data, by the lexer's number,
+        # each with 2, or 1 when the data is only unpacked. 3 and 4 when the input is a redirect of the part:
+        # 3 from a file that decoded data was written to, { sh; } < k, and 4 from a word that holds decoded data.
+        self.inputs: dict[int, int] = {}
+        # For a command that holds the redirects of a part, whether each word holds decoded data: worked out
+        # where the part opens and used once more when the command comes up, so that no word is read twice.
+        self.held: dict[Command, list[bool]] = {}
+        self.stdin = 0  # The text is the code of a shell whose input is decoded data: 2, or 1 when only unpacked.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
         self.steps = 0
@@ -855,12 +868,31 @@ class _Flow:
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
         produced = False
-        for pipeline in script:
+        kept = self.made
+        if kept is not None:
+            self.made = None
+        for index, pipeline in enumerate(script):
             self.steps += 1
             if not self.steps & 255:
                 self.ctx.clock.check()
-            produced |= self.pipeline(pipeline)
+            wrote = self.pipeline(pipeline)
+            if wrote:
+                produced = True
+                if self.made is None:
+                    self.made = ([], [])
+                self.made[0].append(index)
+                if wrote > 1:
+                    self.made[1].append(index)
+        self.made = kept
         return produced
+
+    def group(self, start: int) -> int:
+        """What the pipelines of this script from `start` on wrote to their output, as `pipeline` returns it:
+        the output of a group, a subshell or a compound command that starts there and ends here."""
+        if self.made is None:
+            return 0
+        some, text = self.made
+        return 2 if text and text[-1] >= start else 1 if some and some[-1] >= start else 0
 
     def inline(self, language: str | None, code: str, command: Command) -> None:
         if language is None:
@@ -870,18 +902,61 @@ class _Flow:
             self.hit(command)
         self.deps.extend(result.deps)
 
-    def pipeline(self, pipeline: list[Command]) -> bool:
+    def pipeline(self, pipeline: list[Command]) -> int:
+        """Analyse one pipeline. 2 when it writes decoded data to its output, 1 when that data only comes
+        from programs that unpack, and 0 when it writes none of its own."""
         source = packed = False  # Decoded data comes down the pipe, and only from programs that unpack.
+        own = False  # A command of this pipeline put it there: not only the input of the shell.
         previous: Invocation | None = None
         for command in pipeline:
             words = command.words
             depth, group = command.group
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
                 self.where = self.left.pop()[1]  # A subshell ended, and its `cd` with it.
+            mark = command.mark
+            given = 0  # 3 or 4: the command reads decoded data through a redirect of the part it stands in.
+            if mark is None:
+                if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
+                    source, packed = True, self.stdin == 1
+            else:
+                body, defines, inlet, opens, feeds = mark
+                if body is not None:
+                    wrote = self.group(body)
+                    if defines:
+                        if defines in self.functions or len(self.functions) < 4096:
+                            self.functions[defines] = wrote
+                        # A definition writes nothing: the body does not count for a group around it.
+                        for made in self.made or ():
+                            while made and made[-1] >= body:
+                                made.pop()
+                    elif wrote:  # { D; } | sh, (D) | sh, if ...; fi | sh: the part's output is this command's.
+                        packed = wrote == 1 and (packed or not source)
+                        source = own = True
+                        if not words:  # (D) > k
+                            self.redirected(command)
+                elif command is pipeline[0] and (
+                        piped := self.stdin if inlet is None else self.inputs.get(inlet, 0)):
+                    # P { cd d; sh; }, P ( cd d; sh ): the first command of a pipeline reads the input of the
+                    # part it stands in. K { :; sh; } < k: it reads the file as with a redirect of its own.
+                    if piped > 2:
+                        given = piped
+                    else:
+                        source, packed = True, piped == 1
+                if opens:
+                    level = given or (0 if not source else 1 if packed else 2)
+                    for part in opens:  # The outermost first: an inner part has the input of the outer one.
+                        if feeds and (holder := feeds.get(part)) is not None and (kind := self.reads(holder)):
+                            level = given = kind
+                        if level and len(self.inputs) < 65536:
+                            self.inputs[part] = level
             while len(self.left) < depth:
                 self.left.append((group, self.where))
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
-            redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
+            if self.held and (tainted := self.held.pop(command, None)) is not None:
+                redirects = [(operator, word, each) for (operator, word, _), each in zip(command.redirects, tainted)]
+            else:
+                redirects = [(operator, word, self.opaque_word(word, subs))
+                             for operator, word, subs in command.redirects]
             found = invocation(words)
             self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
             if words[:1] == ["for"] and len(words) > 1 and _ENVIRONMENT.match(words[1] + "="):
@@ -900,6 +975,10 @@ class _Flow:
                 previous = None
                 continue
             program, language = found.program, found.language
+            if words[found.skip] == "\0" and opaque[found.skip] and "env" not in map(_launcher, words[:found.skip]):
+                # $(D) as the command: the shell runs the decoded text as a command line. After `env` the
+                # text is more often a list of variables: env $(D | xargs) app.
+                self.hit(command)
             if program in ("export", "local", "declare", "readonly", "typeset"):
                 self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
@@ -929,8 +1008,9 @@ class _Flow:
             self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found,
                                              exported=self.exported))
             args = range(found.skip + 1, len(words))
-            read = any(operator == "<" and self.written(word, subs) for operator, word, subs in command.redirects)
-            fed = source or read or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<"))
+            read = given == 3 or any(
+                operator == "<" and self.written(word, subs) for operator, word, subs in command.redirects)
+            fed = source or read or given or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<"))
             runs_stdin = _runs_stdin(found)
             if "$" in words[found.skip] or fed and any("$" in word for word in words):
                 self.again = True
@@ -974,7 +1054,8 @@ class _Flow:
                 elif language == "shell":
                     # The lexer gives '$X', "$X" and "\$X" as the same word, so a variable in the string is one
                     # whose value the reader may not know. The rest of the string is still the code.
-                    self.nested(code, command, child=True)
+                    piped = 0 if found.xargs or not fed else 1 if source and packed else 2
+                    self.nested(code, command, child=True, stdin=piped)
                 elif "\0" not in code:
                     self.inline(language, code, command)
             elif found.flagged and found.xargs and fed:
@@ -983,7 +1064,9 @@ class _Flow:
                 if any(opaque[i] for i in args):
                     self.hit(command)
                 else:
-                    self.nested(" ".join(words[i] for i in args), command)
+                    # eval 'sh' reads the input of the pipe. With a substitution, the scan cannot say who reads it.
+                    code = " ".join(words[i] for i in args)
+                    self.nested(code, command, stdin=0 if not fed or "\0" in code else 1 if source and packed else 2)
             # The file a command runs: an interpreter's script, a sourced file, or the program itself.
             target = found.operand if language else (found.skip + 1 if program in _SOURCE else found.skip)
             if target is not None and target < len(words):
@@ -991,6 +1074,9 @@ class _Flow:
                 if self.written(words[target], command.subs[target]) or substituted:
                     self.hit(command)
             decodes = is_decoder(found)
+            # f() { D; }; f | sh: the first command of a pipeline calls a function that writes decoded data.
+            if self.functions and command is pipeline[0] and (called := self.functions.get(words[found.skip], 0)):
+                packed, source, own = called == 1 and not source, True, True
             copied: tuple[list, tuple | None, bool] = ([], None, False)
             if program in _COPIERS and self.files:
                 copied = _copies(found, command.subs)
@@ -1002,15 +1088,13 @@ class _Flow:
                     program in _PRINTERS and (any(opaque[i] for i in args)
                                               or any(self.written(words[i], command.subs[i]) for i in args))):
                 packed = decodes and program in _UNPACKERS and (packed or not source)
-                source = True
+                source = own = True
             if decodes:
                 for i in args:
                     if words[i] in ("-o", "--output", "-out") and i + 1 < len(words):
                         self.wrote(words[i + 1], command.subs[i + 1])
             if source:
-                for operator, word, subs in command.redirects:
-                    if operator in (">", ">>", ">|") and word and not word.startswith("/dev/"):
-                        self.wrote(word, subs)
+                self.redirected(command)
             if program == "tee" and (source or read):  # tee j < k is a copy too.
                 for i in args:
                     if not words[i].startswith("-"):
@@ -1027,22 +1111,43 @@ class _Flow:
                         if into or program != "dd":  # mv k bin: bin/k when bin is a folder.
                             self.wrote(posixpath.join(target[0], posixpath.basename(word)), target[1], copy=True)
             previous = found
-        return source
+        return 0 if not own else 1 if packed else 2
 
-    def nested(self, code: str, command: Command, child: bool = False) -> None:
+    def reads(self, holder: Command) -> int:
+        """A redirect of a group, a subshell or a compound command gives it decoded data as input: 3 from a
+        file that decoded data was written to, 4 from a word that holds decoded data, or 0."""
+        kind = 0
+        tainted = self.held[holder] = [self.opaque_word(word, subs) for _, word, subs in holder.redirects]
+        for (operator, word, subs), each in zip(holder.redirects, tainted):
+            if operator == "<" and self.written(word, subs):
+                return 3
+            if each and operator in ("<<<", "<"):
+                kind = 4
+        return kind
+
+    def redirected(self, command: Command) -> None:
+        """The command writes decoded data to its output: the files that output is redirected to."""
+        for operator, word, subs in command.redirects:
+            if operator in (">", ">>", ">|") and word and not word.startswith("/dev/"):
+                self.wrote(word, subs)
+
+    def nested(self, code: str, command: Command, child: bool = False, stdin: int = 0) -> None:
         """A literal `sh -c` or `eval` string is more shell, analysed with the same variables. A `child` is
-        a shell of its own: what it assigns is gone when it ends."""
+        a shell of its own: what it assigns is gone when it ends. `stdin` says that decoded data is the input
+        of the command, which each command of the string reads unless a pipe gives it another."""
         if self.nesting >= _MAX_NESTING or not code.strip():
             return
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
-        inner.where, inner.added = self.where, self.added
+        inner.where, inner.added, inner.stdin = self.where, self.added, stdin
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.trusted, inner.maybe, inner.skippable = self.trusted, self.maybe, self.skippable or command.unsure
         if child:  # It certainly runs its own assignments.
             inner.values, inner.skippable = dict(self.values), False
             inner.maybe = {name: set(kept) for name, kept in self.maybe.items()}
-        inner.script(parse_shell(code, self.ctx.clock))
+        else:  # A shell of its own does not have the functions of this one.
+            inner.functions = self.functions
+        inner.script(parse_shell(code, self.ctx.clock, bool(stdin)))
         if not child:  # An `eval` that changes folder changes it for this shell.
             self.where = inner.left[0][1] if inner.left else inner.where
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
@@ -1281,7 +1386,10 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                 flow.vars.clear()
                 flow.values.clear()
                 flow.exported.clear()
-                flow.script(parse_shell(each, ctx.clock))
+                flow.functions.clear()
+                flow.inputs.clear()
+                flow.held.clear()
+                flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
     result.deps = flow.deps
