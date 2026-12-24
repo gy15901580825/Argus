@@ -757,14 +757,17 @@ class _Flow:
         self.added = [0]  # What the names beyond the words of the writes take, in a list the code strings share.
         # The folder the shell is in, for naming those files: a path from the folder it started in, from / or
         # from ~, or None after a `cd` the reader cannot name. `left` holds, for each open subshell, its
-        # number, the folder to go back to when it ends, and its input as `stdin` below gives it.
+        # number and the folder to go back to when it ends.
         self.where: str | None = "."
-        self.left: list[tuple[int, str | None, int]] = []
+        self.left: list[tuple[int, str | None]] = []
         # What a function writes to its output when called, as `pipeline` returns it.
         self.functions: dict[str, int] = {}
-        # For the script being read: how many of its pipelines so far wrote decoded data to their output,
-        # and how many of those wrote more than unpacked data.
-        self.made: list[tuple[int, int]] = [(0, 0)]
+        # For the script being read: the indices of its pipelines so far that wrote decoded data to their
+        # output, and of those that wrote more than unpacked data. None until there is one.
+        self.made: tuple[list[int], list[int]] | None = None
+        # The groups, subshells and compound commands whose input is decoded data, by the lexer's number,
+        # each with 2, or 1 when the data is only unpacked.
+        self.inputs: dict[int, int] = {}
         self.stdin = 0  # The text is the code of a shell whose input is decoded data: 2, or 1 when only unpacked.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -860,21 +863,32 @@ class _Flow:
 
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
-        kept, self.made = self.made, [(0, 0)]
-        for pipeline in script:
+        produced = False
+        kept = self.made
+        if kept is not None:
+            self.made = None
+        for index, pipeline in enumerate(script):
             self.steps += 1
             if not self.steps & 255:
                 self.ctx.clock.check()
             wrote = self.pipeline(pipeline)
-            self.made.append((self.made[-1][0] + (wrote > 0), self.made[-1][1] + (wrote > 1)))
-        produced, self.made = self.made[-1][0] > 0, kept
+            if wrote:
+                produced = True
+                if self.made is None:
+                    self.made = ([], [])
+                self.made[0].append(index)
+                if wrote > 1:
+                    self.made[1].append(index)
+        self.made = kept
         return produced
 
     def group(self, start: int) -> int:
         """What the pipelines of this script from `start` on wrote to their output, as `pipeline` returns it:
         the output of a group, a subshell or a compound command that starts there and ends here."""
-        (some, text), (now_some, now_text) = self.made[min(start, len(self.made) - 1)], self.made[-1]
-        return 2 if now_text > text else 1 if now_some > some else 0
+        if self.made is None:
+            return 0
+        some, text = self.made
+        return 2 if text and text[-1] >= start else 1 if some and some[-1] >= start else 0
 
     def inline(self, language: str | None, code: str, command: Command) -> None:
         if language is None:
@@ -895,23 +909,36 @@ class _Flow:
             depth, group = command.group
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
                 self.where = self.left.pop()[1]  # A subshell ended, and its `cd` with it.
-            if command.body is not None:
-                wrote = self.group(command.body)
-                if command.defines:
-                    if command.defines in self.functions or len(self.functions) < 4096:
-                        self.functions[command.defines] = wrote
-                    # A definition writes nothing: the body does not count for a group around it.
-                    self.made[-1] = self.made[min(command.body, len(self.made) - 1)]
-                elif wrote:  # { D; } | sh, (D) | sh, if ...; fi | sh: the part's output is this command's.
-                    packed = wrote == 1 and (packed or not source)
-                    source = own = True
-                    if not words:  # (D) > k
-                        self.redirected(command)
-            elif command is pipeline[0] and (piped := self.left[-1][2] if self.left else self.stdin):
-                # The first command of a pipeline reads the input of its subshell or of its code string.
-                source, packed = True, piped == 1
-            while len(self.left) < depth:  # P ( cd d; sh ): what the pipe gives the subshell, or its own shell.
-                self.left.append((group, self.where, 0 if not source else 1 if packed else 2))
+            mark = command.mark
+            if mark is None:
+                if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
+                    source, packed = True, self.stdin == 1
+            else:
+                body, defines, inlet, opens = mark
+                if body is not None:
+                    wrote = self.group(body)
+                    if defines:
+                        if defines in self.functions or len(self.functions) < 4096:
+                            self.functions[defines] = wrote
+                        # A definition writes nothing: the body does not count for a group around it.
+                        for made in self.made or ():
+                            while made and made[-1] >= body:
+                                made.pop()
+                    elif wrote:  # { D; } | sh, (D) | sh, if ...; fi | sh: the part's output is this command's.
+                        packed = wrote == 1 and (packed or not source)
+                        source = own = True
+                        if not words:  # (D) > k
+                            self.redirected(command)
+                elif command is pipeline[0] and (
+                        piped := self.stdin if inlet is None else self.inputs.get(inlet, 0)):
+                    # P { cd d; sh; }, P ( cd d; sh ): the first command of a pipeline reads the input of the
+                    # part it stands in.
+                    source, packed = True, piped == 1
+                if opens and source and len(self.inputs) < 65536:
+                    for part in opens:
+                        self.inputs[part] = 1 if packed else 2
+            while len(self.left) < depth:
+                self.left.append((group, self.where))
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             redirects = [(operator, word, self.opaque_word(word, subs)) for operator, word, subs in command.redirects]
             found = invocation(words)
@@ -1031,8 +1058,7 @@ class _Flow:
                     self.hit(command)
             decodes = is_decoder(found)
             # f() { D; }; f | sh: the first command of a pipeline calls a function that writes decoded data.
-            called = self.functions.get(words[found.skip], 0) if command is pipeline[0] else 0
-            if called:
+            if self.functions and command is pipeline[0] and (called := self.functions.get(words[found.skip], 0)):
                 packed, source, own = called == 1 and not source, True, True
             copied: tuple[list, tuple | None, bool] = ([], None, False)
             if program in _COPIERS and self.files:
@@ -1332,6 +1358,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                 flow.values.clear()
                 flow.exported.clear()
                 flow.functions.clear()
+                flow.inputs.clear()
                 flow.script(parse_shell(each, ctx.clock))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()

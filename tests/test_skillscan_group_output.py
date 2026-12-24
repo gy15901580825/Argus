@@ -136,6 +136,25 @@ HOSTILE = {
     "subshell into a later command": "(" + D + ") | ( cd /tmp; sh )",
     "group into a group": "{ " + D + "; } | { sh; }",
     "group into a code string": "{ " + D + "; } | sh -c 'sh'",
+    # The shell is a later command of a group or of a compound command.
+    "into a group, later command": P + "{ :; sh; }",
+    "into a group, after cd": P + "{ cd /tmp; sh; }",
+    "into a group, after &&": P + "{ cd /tmp && sh; }",
+    "into if": P + "if true; then sh; fi",
+    "into else": P + "if false; then :; else sh; fi",
+    "into while": P + "while :; do sh; break; done",
+    "into for": P + "for i in 1; do sh; done",
+    "into case": P + "case $1 in a) :; sh;; esac",
+    "into a subshell in a group": P + "{ ( sh ); }",
+    "into a group in a subshell": P + "( { :; sh; } )",
+    "into a group in a group": P + "{ { :; sh; }; }",
+    "into a group in a code string": P + "sh -c '{ :; sh; }'",
+    "into a subshell, three commands": P + "( true; true; sh )",
+    "subshell into a group, later command": "(" + D + ") | { cd /tmp; sh; }",
+    "group into if": "{ " + D + "; } | if true; then sh; fi",
+    "decode pipe in a group, into a subshell": "if true; then " + P + "( cd /tmp; sh ); fi",
+    "decode pipe in a group, into a group": "{ :; " + P + "{ :; sh; }; }",
+    "into a group, python": P + "{ :; python3; }",
 }
 # Critical before this change.
 KEPT = {
@@ -211,6 +230,19 @@ CLEAN = {
     "xargs gives no input": P + "xargs sh -c 'sh'",
     "pager": "git log | sh -c 'less'",
     "no decoder into a subshell": "cat notes.txt | ( cd /tmp; sh )",
+    # Decoded data into a group or a compound command that does not run it.
+    "into a group, saved, fixed program": P + "{ cat > f; ./run; }",
+    "into a group, read": P + "{ read x; echo $x; }",
+    "into a group, unpack": P + "{ cd d && tar xz; }",
+    "into a group, file": P + "{ cat > out; }",
+    "into while read": P + 'while read l; do echo "$l"; done',
+    "into if grep": P + "if grep -q x; then echo ok; fi",
+    "into a group, bundled script": P + "{ :; sh setup.sh; }",
+    "after the group": P + "{ :; }; sh",
+    "after the group, another group": P + "{ cd /tmp; }; { :; sh; }",
+    "no decoder into a group": "cat a.sh | { cd /tmp; sh; }",
+    "into a group that defines a function": P + "{ f() { :; sh; }; }",
+    "another pipe inside the group": "x | { " + P + "( z ); sh; }",
 }
 assert not set(HOSTILE) & set(KEPT)
 
@@ -240,6 +272,8 @@ def test_reader_or_no_decoder_is_clean(tmp_path, name, where):
     ("{ zcat a.gz; " + D + "; } | $TOOL -v", P + "$TOOL -v"),
     ("(" + D + ") | ${PAGER:-cat}", P + "${PAGER:-cat}"),
     (P + "sh -c '$TOOL'", P + "$TOOL"),
+    (P + "{ read x; $TOOL; }", P + "$TOOL"),
+    (P + 'while read l; do $TOOL "$l"; done', P + '$TOOL "$l"'),
     ("zcat a.gz | sh -c '$TOOL -v'", "zcat a.gz | $TOOL -v"),
 ])
 def test_variable_that_nothing_sets_has_the_level_of_the_plain_form(tmp_path, group, plain, where):
@@ -260,6 +294,8 @@ def test_lines_of_a_script(tmp_path):
     assert run("function decode", "{", "  " + D, "}", "decode | bash") == critical
     assert run("if [ -n \"$1\" ]; then", "  " + D, "else", "  cat default.sh", "fi | sh") == critical
     assert run(D + " |", "(", "  cd /tmp", "  sh", ")") == critical
+    assert run(D + " | {", "  cd /tmp", "  sh", "}") == critical
+    assert run(D + " | while read line; do", "  echo \"$line\"", "done", "sh setup.sh") == {}
     assert run("decode() {", "  " + D, "}", "decode | jq .", "cat setup.sh | sh") == {}
     assert run("(", "  " + D, ")", "cat setup.sh | sh") == {}
     # The function is known from its definition on. A call above the definition is not followed.
@@ -275,6 +311,8 @@ def test_recipe_lines_do_not_share_a_function(tmp_path):
     assert run("f() { " + D + "; }; f | sh") == {"skill_install_dropper": "critical"}
     assert run("f() { " + D + "; }", "f | sh") == {}
     assert run("{ " + D + "; }", "} | sh") == {}
+    assert run(D + " | { :; sh; }") == {"skill_install_dropper": "critical"}
+    assert run(D + " | { :; }", "{ :; sh; }") == {}
 
 
 # ---- bounds --------------------------------------------------------------------------------------------------
@@ -289,6 +327,10 @@ def test_deep_and_many_groups_stay_inside_the_deadline(tmp_path, where):
     assert shape(place(tmp_path / "b", deep, where, cpu=10)) == plain
     deep = P + "(" * 5000 + "cd /tmp; sh" + ")" * 5000
     assert shape(place(tmp_path / "c", deep, where, cpu=10)) == plain
+    deep = P + "{ " * 5000 + ":; sh" + "; }" * 5000
+    assert shape(place(tmp_path / "j", deep, where, cpu=10)) == plain
+    many = "; ".join([P + "{ :; cat; }"] * 600)
+    assert shape(place(tmp_path / "k", many + "; " + P + "{ :; sh; }", where, cpu=10)) == plain
     many = "; ".join(["{ date; } | sort"] * 3000)
     assert shape(place(tmp_path / "d", many + "; { " + D + "; } | sh", where, cpu=10)) == plain
     assert shape(place(tmp_path / "e", many + "; " + D + " | jq .", where, cpu=10)) == {}
