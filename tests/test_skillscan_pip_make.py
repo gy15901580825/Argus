@@ -962,7 +962,7 @@ def test_recipe_lines_with_many_conditional_flags_are_bounded(tmp_path, most_wor
         f"\t$(CC) $(CFLAGS) -c a{n}.c\n" for n in range(200))
     found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}), cpu=BACKSTOP)
     assert flow(found) == {"skill_unread_code": "medium"}
-    assert most_work[0] < FILE_WORK * 2 // 3
+    assert most_work[0] < FILE_WORK * 4 // 5
 
 
 def test_rule_made_from_one_text_for_many_files_is_bounded(tmp_path):

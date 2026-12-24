@@ -72,17 +72,17 @@ class Faster:
         return getattr(time, name)
 
 
-# A line that does nothing is one command for the shell reader: 66 steps of the work limit.
+# A line that does nothing is one command for the shell reader: 60 steps of the work limit.
 IDLE = ":\n"
 SPEED = {
     "an ordinary Makefile, one rule for many targets": (
         {"SKILL.md": fence("make install"), "Makefile": many_targets()},
         [("skill_unread_code", "medium", [("Makefile", MAKE_UNEXPANDED)])]),
     "a script just under the work limit": (
-        {"SKILL.md": fence("sh run.sh"), "run.sh": IDLE * (FILE_WORK // 66 * 19 // 20) + PIPE + "\n"},
+        {"SKILL.md": fence("sh run.sh"), "run.sh": IDLE * (FILE_WORK // 60 * 19 // 20) + PIPE + "\n"},
         [("skill_install_dropper", "critical", [("run.sh", PIPE)])]),
     "a script over the work limit": (
-        {"SKILL.md": fence("sh run.sh"), "run.sh": IDLE * (FILE_WORK // 66 * 21 // 20) + PIPE + "\n"},
+        {"SKILL.md": fence("sh run.sh"), "run.sh": IDLE * (FILE_WORK // 60 * 21 // 20) + PIPE + "\n"},
         [("skill_install_dropper", "high", [("run.sh", WORK_LIMIT)])]),
 }
 
@@ -119,8 +119,12 @@ OVER = {
     "the lines of a recipe": ({"SKILL.md": fence("make install"), "Makefile": "install:\n" + "".join(
         f"\techo {n}; " + ":; " * 2_000 + "\n" for n in range(70)) + "\t" + PIPE + "\n"}, "Makefile", "skill_install_dropper"),
     "a shell command in a Python file": ({"SKILL.md": fence("python3 run.py"), "run.py": "import os\nos.system('''"
-                                          + IDLE * (FILE_WORK // 66 * 21 // 20) + "''')\n"}, "run.py",
+                                          + IDLE * (FILE_WORK // 60 * 21 // 20) + "''')\n"}, "run.py",
                                          "skill_install_dropper"),
+    "a shell command in a JavaScript file": ({"SKILL.md": fence("node run.js"),
+                                              "run.js": "require('child_process').execSync(`"
+                                              + IDLE * (FILE_WORK // 60 * 21 // 20) + "`)\n"}, "run.js",
+                                             "skill_install_dropper"),
     "the commands of the instructions": ({"SKILL.md": fence(*[":; " * 20_000] * 7)}, "SKILL.md", "skill_unread_code"),
 }
 

@@ -56,7 +56,8 @@ _SOURCE = ("source", ".")
 _TOOLS = {"npm", "pnpm", "yarn", "bun", "source"}
 _VARIABLE_USE = re.compile(r"\$\{?(\w++)")
 _MAX_NESTING = 4
-_PIPELINE_WORK = 64  # Steps of the file's work limit for one pipeline: about what the lexer takes in the same time.
+# Steps of the file's work limit for one command and for one word of it: about what the lexer takes in the same time.
+_COMMAND_WORK, _WORD_WORK = 56, 2
 _SPACE = re.compile(r"\s")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
@@ -874,7 +875,7 @@ class _Flow:
             self.made = None
         for index, pipeline in enumerate(script):
             self.steps += 1
-            self.ctx.clock.spend(_PIPELINE_WORK)
+            self.ctx.clock.spend(sum(_COMMAND_WORK + _WORD_WORK * len(command.words) for command in pipeline))
             if not self.steps & 255:
                 self.ctx.clock.check()
             wrote = self.pipeline(pipeline)

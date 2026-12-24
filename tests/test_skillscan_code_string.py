@@ -223,7 +223,7 @@ def test_long_code_string_and_deep_nesting_stay_inside_the_limits(tmp_path, monk
     assert most[0] < FILE_WORK // 1000
     script, most[0] = "".join(f"$TOOL{n} --check file{n}.txt | $FILTER{n} -v\n" for n in range(20000)), 0
     assert flow(place(tmp_path / "script", script, "script", cpu=BACKSTOP)) == {}
-    assert most[0] < FILE_WORK // 2
+    assert most[0] < FILE_WORK * 4 // 5
 
 
 # ---- cause 2: a variable as the last program of a decode pipe ------------------------------------------------

@@ -61,6 +61,7 @@ _EITHERS = re.compile("([\ufdd3-\ufdd5\ufdd7])")
 _DECIDERS = re.compile("\ufdd3[^\ufdd3-\ufdd5\ufdd7]*+\ufdd7")
 _MAX_VARIANTS = 64           # Readings of one recipe line, one for each way its choices can fall.
 _READING_ROOM = 1 << 14     # Characters of all the readings of one line: a long line has fewer.
+_READING_WORK = 16  # Steps of the file's work limit for one reading of a line, before those of its pieces.
 _NAME_ROOM = 1 << 18         # The same, for the choices that stand in the name of a command.
 _MAX_SPELLED = 4096          # Spellings of one word that holds several choices.
 _FLIP_ROOM = 1 << 21         # Characters of the readings of one line that each change one open choice.
@@ -481,6 +482,7 @@ class _Makefile:
         are left open are marked in the line. A recipe line is then read once more for each other text of
         an open choice, with that text in its place, so a command or an option that one branch holds is read."""
         if not any(mark in text for mark in _EITHER):
+            self.ctx.clock.spend(_READING_WORK)
             return [text], False
         parts = _EITHERS.split(text)
         try:
@@ -501,7 +503,7 @@ class _Makefile:
 
         def render(taken: dict[int, int], marks: int = 1) -> str:
             # A reading costs what its pieces cost, however short it comes out: the work limit of the file counts them.
-            self.ctx.clock.spend(len(parts) >> 2)
+            self.ctx.clock.spend(_READING_WORK + (len(parts) >> 2))
             return _render(nodes, {**inside, **taken}, marks)
         first: dict[int, None] = {}
         while math.prod(ways.values()) > most:
