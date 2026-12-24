@@ -107,15 +107,17 @@ class Command:
         # a loop): the shell this script runs in may never make an assignment found here.
         self.unsure = False
         self.group = (0, 0)  # How many ( ) subshells the command stands in, and a number for the innermost.
-        # None for most commands, or (body, defines, inlet, opens).
+        # None for most commands, or (body, defines, inlet, opens, feeds).
         # `body`: the command takes the output of a group, a subshell or a compound command. It is the `}`,
         # `fi`, `done` or `esac` that ends one, or it stands after `) |` or holds the redirects after `)`. The
         # value is the index, in the command's script, of the pipeline that part starts in. When the part is
         # the body of a function, `defines` is the name, and nothing is written until the function is called.
         # `inlet`: the command is the first of its pipeline inside such a part, and reads the input of the part
         # with this number. -1 is the body of a function. `opens`: the numbers of the parts that start at this
-        # command, which have the input this command has.
-        self.mark: tuple[int | None, str, int | None, tuple[int, ...]] | None = None
+        # command, which have the input this command has. `feeds`: for the parts of the script with redirects
+        # of their own, by number, the command that holds them: the `}`, `fi`, `done` or `esac`, or the
+        # command without words after `)`. It is filled when the part ends, after the mark is made.
+        self.mark: tuple[int | None, str, int | None, tuple[int, ...], dict[int, Command] | None] | None = None
 
 
 Script = list[list[Command]]  # Pipelines in order.
@@ -141,7 +143,8 @@ class _Parts:
     """The groups, subshells and compound commands that are open in one script. The lexer keeps one only
     while a part is open or a function definition waits for its body, so that most commands cost nothing.
     `nest`, `entered` and `outer` say which part's input a command reads. They are kept only from the first
-    `|` of the script on, or in a code string whose input is piped: no part before that can have piped input."""
+    `|`, redirect, shell keyword or `(` at the start of a command on, or in a text that may read decoded data
+    from the start: a `(` after a word, which is what is left of a substitution too deep to read, costs nothing."""
     __slots__ = ("opened", "bodies", "nest", "entered", "outer", "function")
 
     def __init__(self) -> None:
@@ -160,7 +163,8 @@ class _Parts:
 class _Shell:
     def __init__(self, text: str, clock: Clock, fed: bool = False):
         self.text, self.size, self.pos, self.clock, self.steps = text, len(text), 0, clock, 0
-        self.fed = fed  # The text is a code string whose input may be decoded data.
+        self.fed = fed  # The text may read decoded data from its start: a piped code string, a written file.
+        self.feeds: dict[int, Command] = {}  # See Command.mark.
         self.groups = 0  # Subshells opened so far: each gets a number of its own.
 
     def script(self, closer: str, depth: int) -> Script:
@@ -174,12 +178,22 @@ class _Shell:
         parts: _Parts | None = None
         tracking = self.fed  # A part may have piped input: see _Parts.
         closed = None  # Where the last subshell that ended starts. `ended` is then where its `)` ends.
+        shut = 0  # The number of that subshell, when it has one.
+
+        def track() -> None:
+            nonlocal tracking, parts
+            tracking = True  # The parts that are open now have no input the reader follows.
+            if parens or parts is not None:
+                parts = parts or _Parts()
+                parts.nest = [-1] * (len(parts.opened) + len(parens))
 
         def end_command(end_pipeline: bool, defines: bool = False) -> None:
             nonlocal command, pipeline, blocks, parts
             if command is not None:
                 first = command.words[0] if command.words else ""
                 worded = first in _MARKED  # Most commands are not, and need none of the checks on the word.
+                if worded and not tracking:
+                    track()
                 if worded or defines or parts is not None and (tracking or parts.function):
                     parts = self.mark(command, first, defines, parts or _Parts(), len(pipelines), not pipeline,
                                       tracking)
@@ -230,6 +244,8 @@ class _Shell:
                     self.pos = defined.end()
                     continue
                 if ch == "(":
+                    if command is None and not tracking:
+                        track()
                     if command is not None or not pipeline:  # After `|` the pipeline goes on into the subshell.
                         end_command(True)
                     self.groups += 1
@@ -254,14 +270,15 @@ class _Shell:
                         parens.pop()
                         closed = starts.pop()
                         ended = pos + 1
+                        shut = 0
                         if parts is not None:
                             if tracking:
-                                parts.nest.pop()
+                                shut = parts.nest.pop()
                                 parts.entered.clear()
                             if parts.bodies and (name := parts.bodies.pop(len(parens) + 1, "")):
                                 # The body of a function: a command without words holds where it starts.
                                 command = Command(pos)
-                                command.mark, closed = (closed, name, None, ()), None
+                                command.mark, closed = (closed, name, None, (), None), None
                                 end_command(True)
                             elif not (parts.opened or parts.nest or parts.function or parts.bodies):
                                 parts = None
@@ -274,10 +291,7 @@ class _Shell:
                 end_command(text.startswith("|", pos + 1))
                 chained = chained or text.startswith("|", pos + 1)
                 if not tracking and not text.startswith("|", pos + 1):
-                    tracking = True  # The parts that are open now do not have the input of this pipe.
-                    if parens or parts is not None:
-                        parts = parts or _Parts()
-                        parts.nest = [-1] * (len(parts.opened) + len(parens))
+                    track()
                 self.pos = pos + (2 if text[pos + 1:pos + 2] in ("|", "&") else 1)
             elif ch == "&" and not text.startswith(">", pos + 1):
                 end_command(True)
@@ -285,6 +299,8 @@ class _Shell:
                 self.pos = pos + (2 if text.startswith("&", pos + 1) else 1)
             elif ch in "<>&0123456789" and (operator := _REDIRECT.match(text, pos)):
                 redirect, self.pos = operator[0].lstrip("0123456789"), operator.end()
+                if not tracking:
+                    track()  # A file written here may be the input of a later part.
             else:
                 word, subs = self.word(depth, closer)
                 if self.pos == pos:
@@ -295,7 +311,9 @@ class _Shell:
                     if closed is not None:
                         # ( ... ) | sh, and ( ... ) > k: the command reads or holds the output of the subshell.
                         if (taken := _TAKES.match(text, ended)) and taken.end() == pos and (taken[1] or redirect):
-                            command.mark = (closed, "", None, ())
+                            command.mark = (closed, "", None, (), None)
+                            if shut > 0 and redirect:  # ( ... ) < k: the redirects of the subshell.
+                                self.feeds[shut] = command
                         closed = None
                 if redirect:
                     command.redirects.append((redirect, word, subs))
@@ -342,12 +360,12 @@ class _Shell:
                     break
         elif first in _CLOSERS and parts.opened:
             body, name = parts.opened.pop()
-            if tracking:
-                nest.pop()
+            if tracking and (ended := nest.pop()) > 0 and command.redirects:
+                self.feeds[ended] = command  # { ...; } < k: the redirects of the part.
         if defines or first == "function" and len(command.words) == 2:
             parts.function = command.words[-1]
         if body is not None or inlet is not None or opens:
-            command.mark = (body, name, inlet, tuple(opens))
+            command.mark = (body, name, inlet, tuple(opens), self.feeds if opens else None)
         return parts if parts.opened or nest or parts.function or parts.bodies else None
 
     def word(self, depth: int, closer: str = "") -> tuple[str, list[Script]]:

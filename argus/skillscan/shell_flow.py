@@ -766,7 +766,8 @@ class _Flow:
         # output, and of those that wrote more than unpacked data. None until there is one.
         self.made: tuple[list[int], list[int]] | None = None
         # The groups, subshells and compound commands whose input is decoded data, by the lexer's number,
-        # each with 2, or 1 when the data is only unpacked.
+        # each with 2, or 1 when the data is only unpacked. 3 and 4 when the input is a redirect of the part:
+        # 3 from a file that decoded data was written to, { sh; } < k, and 4 from a word that holds decoded data.
         self.inputs: dict[int, int] = {}
         self.stdin = 0  # The text is the code of a shell whose input is decoded data: 2, or 1 when only unpacked.
         self.hits: list[tuple[int, str]] = []
@@ -910,11 +911,12 @@ class _Flow:
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
                 self.where = self.left.pop()[1]  # A subshell ended, and its `cd` with it.
             mark = command.mark
+            given = 0  # 3 or 4: the command reads decoded data through a redirect of the part it stands in.
             if mark is None:
                 if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
                     source, packed = True, self.stdin == 1
             else:
-                body, defines, inlet, opens = mark
+                body, defines, inlet, opens, feeds = mark
                 if body is not None:
                     wrote = self.group(body)
                     if defines:
@@ -932,11 +934,18 @@ class _Flow:
                 elif command is pipeline[0] and (
                         piped := self.stdin if inlet is None else self.inputs.get(inlet, 0)):
                     # P { cd d; sh; }, P ( cd d; sh ): the first command of a pipeline reads the input of the
-                    # part it stands in.
-                    source, packed = True, piped == 1
-                if opens and source and len(self.inputs) < 65536:
-                    for part in opens:
-                        self.inputs[part] = 1 if packed else 2
+                    # part it stands in. K { :; sh; } < k: it reads the file as with a redirect of its own.
+                    if piped > 2:
+                        given = piped
+                    else:
+                        source, packed = True, piped == 1
+                if opens:
+                    level = given or (0 if not source else 1 if packed else 2)
+                    for part in opens:  # The outermost first: an inner part has the input of the outer one.
+                        if feeds and (holder := feeds.get(part)) is not None and (kind := self.reads(holder)):
+                            level = given = kind
+                        if level and len(self.inputs) < 65536:
+                            self.inputs[part] = level
             while len(self.left) < depth:
                 self.left.append((group, self.where))
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
@@ -992,8 +1001,9 @@ class _Flow:
             self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found,
                                              exported=self.exported))
             args = range(found.skip + 1, len(words))
-            read = any(operator == "<" and self.written(word, subs) for operator, word, subs in command.redirects)
-            fed = source or read or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<"))
+            read = given == 3 or any(
+                operator == "<" and self.written(word, subs) for operator, word, subs in command.redirects)
+            fed = source or read or given or any(tainted for operator, _, tainted in redirects if operator in ("<<<", "<"))
             runs_stdin = _runs_stdin(found)
             if "$" in words[found.skip] or fed and any("$" in word for word in words):
                 self.again = True
@@ -1095,6 +1105,17 @@ class _Flow:
                             self.wrote(posixpath.join(target[0], posixpath.basename(word)), target[1], copy=True)
             previous = found
         return 0 if not own else 1 if packed else 2
+
+    def reads(self, holder: Command) -> int:
+        """A redirect of a group, a subshell or a compound command gives it decoded data as input: 3 from a
+        file that decoded data was written to, 4 from a word that holds decoded data, or 0."""
+        kind = 0
+        for operator, word, subs in holder.redirects:
+            if operator == "<" and self.written(word, subs):
+                return 3
+            if operator in ("<<<", "<") and self.opaque_word(word, subs):
+                kind = 4
+        return kind
 
     def redirected(self, command: Command) -> None:
         """The command writes decoded data to its output: the files that output is redirected to."""
@@ -1359,7 +1380,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                 flow.exported.clear()
                 flow.functions.clear()
                 flow.inputs.clear()
-                flow.script(parse_shell(each, ctx.clock))
+                flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
         result.hits += [(number, kind) for _, kind in flow.hits]
         flow.hits.clear()
     result.deps = flow.deps

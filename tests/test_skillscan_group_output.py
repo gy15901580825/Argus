@@ -316,6 +316,73 @@ def test_comment_after_the_pipe_of_a_reader_is_clean(tmp_path, command, where):
     assert shape(place(tmp_path, command, where)) == {}
 
 
+# A redirect written on a group, a subshell or a compound command is the input of the commands inside it.
+FED = {
+    "group": (K + "{ sh; } < k", K + "sh < k"),
+    "subshell": (K + "( sh ) < k", K + "sh < k"),
+    "group, later command": (K + "{ :; sh; } < k", K + "sh < k"),
+    "subshell, later command": (K + "( cd /tmp; sh ) < k", K + "sh < k"),
+    "if": (K + "if true; then sh; fi < k", K + "sh < k"),
+    "while": (K + "while read l; do sh; done < k", K + "sh < k"),
+    "for": (K + "for i in 1; do sh; done < k", K + "sh < k"),
+    "case": (K + "case x in x) sh;; esac < k", K + "sh < k"),
+    "group in a group": (K + "{ { sh; }; } < k", K + "sh < k"),
+    "subshell in a group": (K + "{ ( sh ); } < k", K + "sh < k"),
+    "group in a subshell": (K + "( { :; sh; } ) < k", K + "sh < k"),
+    "redirect of the inner group": (K + "{ { sh; } < k; }", K + "sh < k"),
+    "another redirect first": (K + "( sh ) 2>/dev/null < k", K + "sh < k"),
+    "another redirect after": (K + "{ bash -s; } < k 2>/dev/null", K + "sh < k"),
+    "code string": (K + "{ sh -c 'sh'; } < k", K + "sh < k"),
+    "group, cat": (K + "{ cat; } < k | sh", K + "cat < k | sh"),
+    "subshell, cat": (K + "( cat ) < k | sh", K + "cat < k | sh"),
+    "group, later cat": (K + "{ :; cat; } < k | sh", K + "cat < k | sh"),
+    "group, copy": (K + "{ tee j; } < k; sh j", K + "tee j < k; sh j"),
+    "file a decoder names, group": ("base64 -d a -o k; { sh; } < k", "base64 -d a -o k; sh < k"),
+    "file a decoder names, subshell": ("base64 -d a -o k; ( sh ) < k", "base64 -d a -o k; sh < k"),
+    "here-string, group": ('{ sh; } <<< "$(' + D + ')"', 'sh <<< "$(' + D + ')"'),
+    "here-string, subshell": ('( sh ) <<< "$(' + D + ')"', 'sh <<< "$(' + D + ')"'),
+    "here-string, later command": ('{ :; sh; } <<< "$(' + D + ')"', 'sh <<< "$(' + D + ')"'),
+    "process substitution": ("{ sh; } < <(" + D + ")", "sh < <(" + D + ")"),
+}
+# Each has the level of its plain form, which is no finding.
+UNFED = {
+    "saved": (K + "{ cat; } < k > out.bin", K + "cat < k > out.bin"),
+    "counted": (K + "{ wc -c; } < k", K + "wc -c < k"),
+    "hashed": (K + "( sha256sum ) < k", K + "sha256sum < k"),
+    "read by lines": (K + 'while read l; do echo "$l"; done < k', K + "cat < k > out.bin"),
+    "bundled script": (K + "{ sh setup.sh; } < k", K + "sh setup.sh < k"),
+    "no decoder, group": ("{ sh; } < setup.sh", "sh < setup.sh"),
+    "no decoder, subshell": ("( cat ) < notes.txt | sort", "cat < notes.txt | sort"),
+    "no decoder, loop": ('while read l; do echo "$l"; done < list.txt', "cat < list.txt"),
+    "counted, piped to a shell": (K + "{ wc -c; } < k | sh", K + "wc -c < k | sh"),
+    "shown": (K + "{ cat; } < k | jq .", K + "cat < k | jq ."),
+    "shell after the group": (K + "{ cat; } < k; sh", K + "cat < k; sh"),
+    "shell after the subshell": (K + "( cat ) < k; sh", K + "cat < k; sh"),
+    "shell after the inner group": (K + "{ { cat; } < k; sh; }", K + "cat < k; sh"),
+    "another file": (K + "{ sh; } < other", K + "sh < other"),
+    "written, not read": (K + "{ sh; } > j", K + "sh > j"),
+    "here-string of plain text": ('{ sh; } <<< "hello"', 'sh <<< "hello"'),
+    "here-string, counted": ('{ wc -c; } <<< "$(' + D + ')"', 'wc -c <<< "$(' + D + ')"'),
+}
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", FED)
+def test_redirect_of_a_part_has_the_finding_of_the_plain_form(tmp_path, name, where):
+    part, plain = FED[name]
+    expected = levels(place(tmp_path / "plain", plain, where))
+    assert expected == {"skill_install_dropper": "critical"}
+    assert levels(place(tmp_path / "part", part, where)) == expected
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", UNFED)
+def test_redirect_of_a_part_that_runs_nothing_decoded_is_clean(tmp_path, name, where):
+    part, plain = UNFED[name]
+    assert shape(place(tmp_path / "plain", plain, where)) == {}
+    assert shape(place(tmp_path / "part", part, where)) == {}
+
+
 def test_lines_of_a_script(tmp_path):
     def run(*lines: str) -> dict:
         files = {"SKILL.md": fence("bash run.sh"), "run.sh": "\n".join(lines) + "\n"}
