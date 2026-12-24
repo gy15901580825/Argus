@@ -210,7 +210,7 @@ def invocation(words: list[str], skip: int = 0) -> Invocation | None:
                 while shell and i < size and (option := words[i].replace(UNEVALUATED, ""))[:1] in ("-", "+", "") \
                         and (option or words[i]):
                     i += 2 if _SHELL_VALUED.fullmatch(option) or option in values else 1
-                    if option == "--":
+                    if option in ("--", "-"):  # Both end the options: the next word is the code.
                         break
                 found.flagged = True
                 found.code = i if i < size else None

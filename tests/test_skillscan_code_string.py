@@ -335,7 +335,7 @@ def test_recipe_with_many_option_variables_before_a_harmless_string_is_not_high(
 # ---- a lone dash after -c ------------------------------------------------------------------------------------
 @pytest.mark.parametrize("where", ["fence", "hook", "recipe"])
 @pytest.mark.parametrize("command, level", [(f"sh -c - '{B}'", "critical"), (f"bash -c - '{B}'", "critical"),
-                                            (f"bash -c - -e '{B}'", "critical"), ("bash -c - 'echo done'", None),
+                                            (f"bash -c -e - '{B}'", "critical"), (f"bash -c - -e '{B}'", None), ("bash -c - 'echo done'", None),
                                             ("sh -c - 'npx prettier --write .'", None)])
 def test_lone_dash_after_the_code_option_is_an_option(tmp_path, command, level, where):
     assert flow(place(tmp_path, command, where)) == ({"skill_install_dropper": level} if level else {})
