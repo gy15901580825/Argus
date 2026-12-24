@@ -375,8 +375,10 @@ MAY_RUN = ["X=sh; (X=cat); " + P + "$X", "X=sh\n(\nX=cat\n)\n" + P + "$X", "X=sh
            "for X in cat sh; do :; done; " + P + "$X", "for X in sh cat; do :; done; " + P + "$X", "X=cat; eval X=sh; " + P + "$X",
            "X=sh; if true; then eval X=cat; fi; " + P + "$X", "X=cat\nif [ -n \"$CI\" ]; then X=bash; fi\n" + P + "$X",
            "X=cat; X=sh; " + P + "$X", "X=cat; if true; then X=sh; fi; " + P + "$X", "X=sh; sh -c 'X=cat'; " + P + "$X",
-           "sh -c 'X=sh; " + P + "$X'"]
-MAY_BE_UNKNOWN = ["X=cat; [ -t 1 ] && X=$(command -v tool); " + P + "$X", "X=cat; [ -t 1 ] && X=$1; " + P + "$X",
+           "sh -c 'X=sh; " + P + "$X'", "X=cat; [ -t 1 ] && sh -c 'X=sh; " + P + "$X'",
+           "X=cat; " + "".join(f"V{i}=1; " for i in range(4100)) + "X=sh; " + P + "$X"]
+MAY_BE_UNKNOWN = ["X=cat; " + "".join(f"[ -t 1 ] && X=a{i}; " for i in range(16)) + "[ -t 1 ] && X=sh; [ -t 1 ] && X=cat; " + P + "$X",
+                  "X=cat; [ -t 1 ] && X=$(command -v tool); " + P + "$X", "X=cat; [ -t 1 ] && X=$1; " + P + "$X",
                   "for X in $TOOLS; do :; done; " + P + "$X", "X=cat; for X; do :; done; " + P + "$X"]
 ONLY_READS = ["if [ -f a.b64 ]; then X=cat; " + P + "$X; fi", "f() { local X=cat; " + P + "$X; }; f", "(X=cat; " + P + "$X)",
               "{ X=cat; " + P + "$X; }", "cd d && X=cat; " + P + "$X", "for f in *.b64; do X=cat; base64 -d $f | $X; done",
@@ -385,7 +387,8 @@ ONLY_READS = ["if [ -f a.b64 ]; then X=cat; " + P + "$X; fi", "f() { local X=cat
               "X=cat\nif [ -n \"$CI\" ]; then X=tee; fi\n" + P + "$X", "JQ=jq; [ -x ./jq ] && JQ=./jq; " + P + "$JQ .",
               "for X in cat less; do :; done; " + P + "$X", "false && X=cat; " + P + "$X", "X=cat; " + P + "$X",
               "X=cat; (cd docs && ls); " + P + "$X", "X=cat; true && echo ok; " + P + "$X", "if true; then X=sh; fi; X=cat; " + P + "$X",
-              "X=cat; f() { echo ok; }; " + P + "$X"]
+              "X=cat; f() { echo ok; }; " + P + "$X", "X=cat; [ -t 1 ] && X=less; [ -t 1 ] && X=bat; " + P + "$X",
+              "X=sh; [ -t 1 ] && sh -c 'X=cat; " + P + "$X'", "X=cat; " + "".join(f"V{i}=1; " for i in range(4100)) + P + "$X"]
 
 
 @pytest.mark.parametrize("where", ["fence", "hook", "script"])

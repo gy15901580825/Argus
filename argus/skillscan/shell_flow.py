@@ -777,14 +777,13 @@ class _Flow:
             yield None if "$" in name or "\0" in name else invocation(name.split() + words[skip + 1:])
 
     def assign(self, name: str, value: str, command: Command) -> None:
-        if len(self.values) >= 4096:
+        if name not in self.values and len(self.values) >= 4096:
             return
-        if (command.unsure or self.skippable) and name in self.values:
-            kept = self.maybe.setdefault(name, set())
-            if len(kept) < _MAX_VALUES:
-                kept.add(self.values[name])
-        else:
+        if not (command.unsure or self.skippable):
             self.maybe.pop(name, None)
+        elif name in self.values:
+            kept = self.maybe.setdefault(name, set())
+            kept.add(self.values[name] if len(kept) < _MAX_VALUES else "$")  # Too many to follow: unknown.
         self.values[name] = value
 
     def script(self, script: Script) -> bool:
@@ -823,7 +822,7 @@ class _Flow:
                 for word, tainted in zip(words, opaque):
                     name = word.split("=", 1)[0].rstrip("+")
                     (self.vars.add if tainted else self.vars.discard)(name)
-                    if _ENVIRONMENT.match(word) and len(self.values) < 4096:
+                    if _ENVIRONMENT.match(word):
                         self.assign(name, word.split("=", 1)[1], command)
                         if name in self.exported:
                             self.exported[name] = self.values[name]
@@ -835,7 +834,7 @@ class _Flow:
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
-                    if _ENVIRONMENT.match(word) and len(self.values) < 4096:
+                    if _ENVIRONMENT.match(word):
                         self.assign(*word.split("=", 1), command)
                     if program == "export" and len(self.exported) < 4096:
                         if _ENVIRONMENT.match(word):
@@ -945,8 +944,9 @@ class _Flow:
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.trusted, inner.maybe, inner.skippable = self.trusted, self.maybe, self.skippable or command.unsure
-        if child:
-            inner.values, inner.maybe = dict(self.values), {name: set(kept) for name, kept in self.maybe.items()}
+        if child:  # It certainly runs its own assignments.
+            inner.values, inner.skippable = dict(self.values), False
+            inner.maybe = {name: set(kept) for name, kept in self.maybe.items()}
         inner.script(parse_shell(code, self.ctx.clock))
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
