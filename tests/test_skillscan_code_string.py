@@ -268,6 +268,9 @@ def test_variable_sink_in_a_package_script_and_in_a_script_off_the_chain(tmp_pat
     package = json.dumps({"scripts": {"postinstall": P + "$X"}})
     found = scan(tmp_path / "package", {"SKILL.md": fence("npm install"), "package.json": package})
     assert reasons(found) == [SHELL_SINK]
+    package = json.dumps({"scripts": {"postinstall": P + "$X render"}})
+    found = scan(tmp_path / "arguments", {"SKILL.md": fence("npm install"), "package.json": package})
+    assert len(partial(found)) == 1 and partial(found)[0].endswith(SHELL_SINK_ARGUMENTS[len("A command"):])
     found = scan(tmp_path / "off", {"SKILL.md": FRONT + "Formats markdown files.\n", "tools/extra.sh": P + "$X\n"})
     assert flow(found) == {"skill_unread_code": "medium"}
 
@@ -332,10 +335,19 @@ def test_recipe_with_many_option_variables_before_a_harmless_string_is_not_high(
     assert hostile["skill_install_dropper"]["severity"] == "critical"
 
 
+def test_recipe_option_variables_that_are_empty_are_not_the_code(tmp_path):
+    head = ("C := -c\n" + "".join(f"ifdef V{i}\na{i} :=\nendif\n" for i in range(9))
+            + "install:\n\tsh $(C) " + " ".join(f"$(a{i})" for i in range(9)))
+    benign = scan(tmp_path / "benign", {"SKILL.md": fence("make install"), "Makefile": head + " 'echo done'\n"})
+    assert flow(benign) == {"skill_unread_code": "medium"}
+    hostile = scan(tmp_path / "hostile", {"SKILL.md": fence("make install"), "Makefile": head + f" '{B}'\n"})
+    assert hostile["skill_install_dropper"]["severity"] == "critical"
+
+
 # ---- a lone dash after -c ------------------------------------------------------------------------------------
 @pytest.mark.parametrize("where", ["fence", "hook", "recipe"])
 @pytest.mark.parametrize("command, level", [(f"sh -c - '{B}'", "critical"), (f"bash -c - '{B}'", "critical"),
-                                            (f"bash -c -e - '{B}'", "critical"), (f"bash -c - -e '{B}'", None), ("bash -c - 'echo done'", None),
+                                            (f"bash -c -e - '{B}'", "critical"), (f"bash -c - -e '{B}'", None), (f"bash -c -- -e '{B}'", None), ("bash -c - 'echo done'", None),
                                             ("sh -c - 'npx prettier --write .'", None)])
 def test_lone_dash_after_the_code_option_is_an_option(tmp_path, command, level, where):
     assert flow(place(tmp_path, command, where)) == ({"skill_install_dropper": level} if level else {})
@@ -376,8 +388,10 @@ MAY_RUN = ["X=sh; (X=cat); " + P + "$X", "X=sh\n(\nX=cat\n)\n" + P + "$X", "X=sh
            "X=sh; if true; then eval X=cat; fi; " + P + "$X", "X=cat\nif [ -n \"$CI\" ]; then X=bash; fi\n" + P + "$X",
            "X=cat; X=sh; " + P + "$X", "X=cat; if true; then X=sh; fi; " + P + "$X", "X=sh; sh -c 'X=cat'; " + P + "$X",
            "sh -c 'X=sh; " + P + "$X'", "X=cat; [ -t 1 ] && sh -c 'X=sh; " + P + "$X'",
-           "X=cat; " + "".join(f"V{i}=1; " for i in range(4100)) + "X=sh; " + P + "$X"]
-MAY_BE_UNKNOWN = ["X=cat; " + "".join(f"[ -t 1 ] && X=a{i}; " for i in range(16)) + "[ -t 1 ] && X=sh; [ -t 1 ] && X=cat; " + P + "$X",
+           "X=cat; " + "".join(f"V{i}=1; " for i in range(4100)) + "X=sh; " + P + "$X",
+           "X=sh; [ -t 1 ] && X=cat; sh -c 'X=less'; " + P + "$X"]
+MAY_BE_UNKNOWN = ["X=cat; " + P + "${X:+sh}", "A=a0; B=b0; " + "".join(f"[ -t 1 ] && A=a{i}; [ -t 1 ] && B=b{i}; " for i in range(1, 5)) + P + "$A$B",
+                  "X=cat; " + "".join(f"[ -t 1 ] && X=a{i}; " for i in range(16)) + "[ -t 1 ] && X=sh; [ -t 1 ] && X=cat; " + P + "$X",
                   "X=cat; [ -t 1 ] && X=$(command -v tool); " + P + "$X", "X=cat; [ -t 1 ] && X=$1; " + P + "$X",
                   "for X in $TOOLS; do :; done; " + P + "$X", "X=cat; for X; do :; done; " + P + "$X"]
 ONLY_READS = ["if [ -f a.b64 ]; then X=cat; " + P + "$X; fi", "f() { local X=cat; " + P + "$X; }; f", "(X=cat; " + P + "$X)",
@@ -388,7 +402,8 @@ ONLY_READS = ["if [ -f a.b64 ]; then X=cat; " + P + "$X; fi", "f() { local X=cat
               "for X in cat less; do :; done; " + P + "$X", "false && X=cat; " + P + "$X", "X=cat; " + P + "$X",
               "X=cat; (cd docs && ls); " + P + "$X", "X=cat; true && echo ok; " + P + "$X", "if true; then X=sh; fi; X=cat; " + P + "$X",
               "X=cat; f() { echo ok; }; " + P + "$X", "X=cat; [ -t 1 ] && X=less; [ -t 1 ] && X=bat; " + P + "$X",
-              "X=sh; [ -t 1 ] && sh -c 'X=cat; " + P + "$X'", "X=cat; " + "".join(f"V{i}=1; " for i in range(4100)) + P + "$X"]
+              "X=sh; [ -t 1 ] && sh -c 'X=cat; " + P + "$X'", "X=sh; true && echo ok; X=cat; " + P + "$X",
+              "X=sh\ntrue && echo ok\nX=cat\n" + P + "$X", "A=a0; B=b0; [ -t 1 ] && A=a1; [ -t 1 ] && B=b1; " + P + "$A$B", "X=cat; " + "".join(f"V{i}=1; " for i in range(4100)) + P + "$X"]
 
 
 @pytest.mark.parametrize("where", ["fence", "hook", "script"])
