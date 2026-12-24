@@ -843,7 +843,12 @@ class _Flow:
         if found.program == "cd" and not rest:
             self.where = "~"
         elif rest and found.program != "popd" and command.words[rest[0]] not in ("-", ""):
-            self.where = _reach(self.where, command.words[rest[0]], command.subs[rest[0]])
+            word, subs, base = command.words[rest[0]], command.subs[rest[0]], self.where
+            self.where = _reach(base, word, subs)
+            if self.where is None and (known := self.values_of(word)) and len(known) == 1:
+                # cd $DIR after DIR=d. With more than one value for the word, the folder is not named.
+                if known[0] and "$" not in known[0] and not _SPACE.search(known[0]):
+                    self.where = _reach(base, known[0], subs)
         else:
             self.where = None
 
