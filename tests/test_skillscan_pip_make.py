@@ -1320,6 +1320,99 @@ def test_makefile_that_includes_a_file_through_a_linked_folder_is_high(tmp_path)
     assert unread(found) == [(["SKILL.md", "Makefile", "mk/rules.mk"], LINKED_FOLDER)]
 
 
+# ---- one fixture for each rule that no other test needs ---------------------------------------------------------
+@pytest.mark.parametrize("command, text", [
+    # The value before an `undefine` inside a conditional is still one of the values.
+    ("make install", "X := sh\nifdef Z\nundefine X\nendif\ninstall:\n\t" + HEAD + "$(X)\n"),
+    # The third branch of a conditional, and the value from before one that may take no branch.
+    ("make install", "ifeq ($(A),1)\nS := true\nelse ifeq ($(A),2)\nS := cat\nelse\nS := sh\nendif\n" + RUN_S),
+    ("make install", "S := sh\nifeq ($(A),1)\nS := true\nelse ifeq ($(A),2)\nS := cat\nendif\n" + RUN_S),
+    # make puts in nothing for X, whatever the shell line sets.
+    ("make install", "install:\n\tX=true; " + HEAD + "$(X) sh\n"),
+    ("export X=true\nX=sh\nmake install", "install:\n\t" + HEAD + "$(X)\n"),
+    # A rule that `eval` reads from a text set in a conditional.
+    ("make install", "define R\ninstall:\n\ttrue\nendef\nifeq ($(A),1)\ndefine R\ninstall:\n\t" + PIPE + "\nendef\nendif\n$(eval $(R))\n"),
+    # The shell has no X: the export is in a branch, names a variable nothing sets, or is of one unset again.
+    ("make install", "X := true\nifdef Z\nexport X := true\nendif\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "export X\ninstall:\n\t" + HEAD + "$$X sh\n"),
+    ("make install", "X := true\nexport X\nundefine X\ninstall:\n\t" + HEAD + "$$X sh\n")])
+def test_reading_that_runs_the_decoded_data_is_among_those_read(tmp_path, command, text):
+    found = findings(skill(tmp_path, fence(command), {"Makefile": text}))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+    assert chains(found)[0] == ["SKILL.md", "Makefile"]
+
+
+@pytest.mark.parametrize("text", ["X := true\nexport X\n", "X := true\nexport\n"])
+def test_variable_exported_by_name_or_with_all_others_is_set_in_the_shell(tmp_path, text):
+    files = {"Makefile": text + "install:\n\t" + HEAD + "$$X sh\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {"skill_unread_code": "medium"}
+
+
+def test_shell_command_run_while_reading_is_read_with_an_unset_variable_empty(tmp_path):
+    text = "Y := $(shell X=true; " + HEAD + "$(X) sh)\ninstall:\n\techo done\n"
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+    assert chains(found)[0] == ["SKILL.md", "Makefile"]
+
+
+def test_variable_unset_when_its_value_was_taken_is_not_read_again_once_set(tmp_path):
+    # A holds nothing: X had no value when A was set at once. `eval` reads the text of A a second time.
+    text = "A := $(X)\nX := sh\n$(eval B := $(A))\ninstall:\n\t" + HEAD + "$(B)\n"
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}))
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_SINK)]
+
+
+def test_escaped_dollar_in_a_recipe_is_not_a_shell_variable(tmp_path):
+    files = {"Makefile": "install:\n\techo price: \\$${X:-'; " + PIPE + "'}\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {}
+
+
+def test_limit_reached_while_working_out_the_exported_variables_is_high(tmp_path):
+    text = "export\nA0 = xxxxxxxx\n" + "".join(f"A{n + 1} = $(A{n})$(A{n})\n" for n in range(30)) + "install:\n\techo done\n"
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}))
+    assert unread(found) == [(["SKILL.md", "Makefile"], MAKE_LIMIT)]
+
+
+def test_eval_of_more_readings_than_are_read_is_reported(tmp_path):
+    text = ("define R\nV := a\nW := b\nendef\n$(eval " + "".join(f"$(if $(A{n}),$(R))" for n in range(5))
+            + ")\ninstall:\n\techo done\n")
+    found = findings(skill(tmp_path, fence("make install"), {"Makefile": text}))
+    assert flow(found) == {"skill_unread_code": "medium"} and partial(found) == [("Makefile", MAKE_UNEXPANDED)]
+
+
+def test_folder_of_a_command_from_more_conditionals_than_are_read_is_not_its_name(tmp_path):
+    head, words = conditional_words(12, "ifeq")
+    files = {"Makefile": head + "install:\n\t./" + words.replace(" ", "") + "/bin/tool build\n"}
+    assert flow(findings(skill(tmp_path, fence("make install"), files))) == {"skill_unread_code": "medium"}
+
+
+@pytest.mark.parametrize("count", [12, 40])
+def test_script_behind_an_option_among_conditional_words_is_read(tmp_path, count):
+    text = "".join(f"ifeq ($(A{n}),1)\na{n} := {'-e evil.sh' if n == count - 1 else f'x{n}'}\nendif\n" for n in range(count))
+    files = {"Makefile": text + "install:\n\tsh " + " ".join(f"$(a{n})" for n in range(count)) + "\n", "evil.sh": PIPE + "\n"}
+    assert findings(skill(tmp_path, fence("make install"), files))["skill_install_dropper"]["severity"] == "critical"
+
+
+# The script is evil.sh when nothing outside the skill sets a variable. No other reading that is read names it.
+USUAL = {
+    "no branch is taken": "P := evil\nifdef A\nP := ok\nendif\nQ := .sh\nifdef B\nQ := .txt\nendif\n",
+    "the plain else is taken": either("P", "ok", "evil", "ifdef A") + either("Q", ".txt", ".sh", "ifdef B"),
+    "a later branch is taken": ("ifdef A\nP := ok\nelse ifndef C\nP := evil\nelse\nP := ok\nendif\n"
+                                "ifdef B\nQ := .txt\nelse ifndef D\nQ := .sh\nelse\nQ := .txt\nendif\n"),
+    # make stops at a conditional it cannot read. The reader does not decide it.
+    "a test that is no ifdef": "P := ok\nifeq A\nP := evil\nendif\nQ := .sh\n",
+}
+
+
+@pytest.mark.parametrize("case", USUAL)
+def test_reading_make_takes_when_nothing_outside_sets_a_variable_is_read(tmp_path, case):
+    head, words = conditional_words(12)
+    files = {"Makefile": head + USUAL[case] + f"install:\n\tsh {words} $(P)$(Q)\n", "evil.sh": PIPE + "\n",
+             "ok.sh": "echo done\n", "evil.txt": "x\n", "ok.txt": "x\n"}
+    found = findings(skill(tmp_path, fence("make install"), files))
+    assert found["skill_install_dropper"]["severity"] == "critical"
+
+
 # ---- benign projects report nothing ------------------------------------------------------------------------
 BENIGN_MAKEFILE = """\
 .PHONY: all test lint build docker install clean help fetch
