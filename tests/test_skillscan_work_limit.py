@@ -164,21 +164,21 @@ def test_clock_past_its_work_limit_stops_every_later_step():
 
 OVER = {
     "the lines of a recipe": ({"SKILL.md": fence("make install"),
-                               "Makefile": "install:\n" + recipe(1.05) + "\t" + PIPE + "\n"},
+                               "Makefile": "install:\n" + recipe(1.05, QUARTER) + "\t" + PIPE + "\n"},
                               "Makefile", "skill_install_dropper"),
     "a shell command in a Python file": ({"SKILL.md": fence("python3 run.py"), "run.py": "import os\nos.system('''"
-                                          + filler(1.05) + "''')\n"}, "run.py",
+                                          + filler(1.05, QUARTER) + "''')\n"}, "run.py",
                                          "skill_install_dropper"),
     "a shell command in a JavaScript file": ({"SKILL.md": fence("node run.js"),
                                               "run.js": "require('child_process').execSync(`"
-                                              + filler(1.05) + "`)\n"}, "run.js",
+                                              + filler(1.05, QUARTER) + "`)\n"}, "run.js",
                                              "skill_install_dropper"),
-    "the commands of the instructions": ({"SKILL.md": fence(*fences(1.05))}, "SKILL.md", "skill_unread_code"),
+    "the commands of the instructions": ({"SKILL.md": fence(*fences(1.05, QUARTER))}, "SKILL.md", "skill_unread_code"),
 }
 
 
 @pytest.mark.parametrize("name", OVER)
-def test_file_past_the_work_limit_is_high_and_says_so(tmp_path, name):
+def test_file_past_the_work_limit_is_high_and_says_so(tmp_path, quarter, name):
     files, file, rule = OVER[name]
     started = time.process_time()
     assert report(skill(tmp_path, files)) == [(rule, "high", [(file, WORK_LIMIT)])]
@@ -203,7 +203,17 @@ def test_one_pipeline_past_the_work_limit_ends_at_the_limit():
     assert -1000 < clock.left < 0
 
 
-def test_makefile_built_to_be_slow_ends_at_the_work_limit(tmp_path):
+def test_hit_of_the_reading_with_unset_variables_empty_is_kept_at_the_limit():
+    """A script is read a second time with its unset variables empty. Only that reading finds this chain,
+    and the limit ends the file inside it."""
+    limit = FILE_WORK // 50
+    text = "echo ZWNobyBoaQ== | base64 -d | $X sh\n" + filler(0.6, limit)
+    with pytest.raises(WorkLimit) as ended:
+        analyse_shell("run.sh", text, Context({"run.sh"}, {"run.sh": text}.get, Clock(60, limit)))
+    assert [kind for _, kind in ended.value.found.hits] == ["decode_exec"]
+
+
+def test_makefile_built_to_be_slow_ends_at_the_work_limit(tmp_path, quarter):
     # The target stands in the line, so each of the many targets has a line of its own to read.
     files = {"SKILL.md": fence("make install"), "Makefile": many_targets(" T=$@")}
     started = time.process_time()

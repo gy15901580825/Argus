@@ -1251,7 +1251,7 @@ def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None,
     nothing sets, and partly unread for SHELL_SINK_ARGUMENTS when that program gets arguments that make a
     script unlikely."""
     home = posixpath.dirname(path) if folder is None else folder
-    flow = _Flow(path, text, ctx, home, bare=bare)
+    flow = other = _Flow(path, text, ctx, home, bare=bare)
     try:
         flow.script(parse_shell(text, ctx.clock))
         hits = flow.hits
@@ -1262,7 +1262,7 @@ def analyse_shell(path: str, text: str, ctx: Context, folder: str | None = None,
             other.script(parse_shell(emptied, ctx.clock))
             hits = list(dict.fromkeys(hits + other.hits))[:_MAX_LINE_HITS]
     except WorkLimit as limit:  # What was found before the limit still counts.
-        limit.found = FileResult(hits=list(flow.hits), deps=flow.deps)
+        limit.found = FileResult(hits=list(dict.fromkeys(flow.hits + other.hits))[:_MAX_LINE_HITS], deps=flow.deps)
         raise
     return FileResult(hits=hits, deps=flow.deps, unread=SHELL_SINK if flow.unnamed == 2 else "",
                       partial=[SHELL_SINK_ARGUMENTS] if flow.unnamed == 1 else [])
