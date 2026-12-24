@@ -86,6 +86,9 @@ HOSTILE = {
     "install with owner": K + "install -o root -g wheel -m755 k j; ./j",
     "dd": K + "dd if=k of=j bs=1M; sh j",
     "tee from the file": K + "tee j < k; sh j",
+    "cp --target-directory, two words": K + "cp --target-directory bin k; sh bin/k",
+    "install --mode": K + "install --mode 755 k j; ./j",
+    "a name with a dash after --": K + "mv -- k -j; sh ./-j",
     # Each run form the reader takes for a written file.
     "run after chmod": K + "mv k j; chmod +x j; ./j",
     "dot": K + "mv k j; . j",
@@ -103,6 +106,10 @@ HOSTILE = {
     "cd in a code string": D + " > d/k; sh -c 'cd d; sh k'",
     "cd to an absolute folder": D + " > /tmp/k; cd /tmp; sh k",
     "cd twice": D + " > a/b/k; cd a; cd b; ./k",
+    "cd with options": D + " > d/k; cd -P -- d; sh k",
+    "cd before a code string": D + " > d/k; cd d; sh -c 'sh k'",
+    "cd in eval": D + ' > d/k; eval "cd d"; sh k',
+    "two slashes": D + " > /tmp/k; sh //tmp/k",
     "cd and back": K + "cd d; sh ../k",
     "absolute cd after an unnamed one": D + ' > /tmp/k; cd "$V"; cd /tmp; sh k',
     "$PWD": K + "sh $PWD/k",
@@ -175,6 +182,18 @@ CLEAN = {
     "$PWD after cd": D + " > d/k; cd e; sh $PWD/k",
     "moved in another folder": D + " > d/k; cd e; mv k j; sh j",
     "install -d": K + "install -d k j; ./j",
+    "install --directory": K + "install --directory k j; ./j",
+    "a folder target is not the file": K + "mv k bin/; sh bin",
+    "dd target is a file": K + "dd if=k of=j; sh j/k",
+    "dd with of= prints nothing": K + "dd if=k of=j | sh",
+    "a path is not a word": "cd d; " + D + " > k; cd ../e; sh d/k",
+    "cd - is not a folder named -": D + " > d/-/k; cd d; cd -; sh k",
+    "above home": D + " > d/k; cd; cd ..; cd d; sh k",
+    "variable inside a path": D + " > d/k; sh d/$X/../k",
+    "substitution inside a path": D + " > d/k; sh d/$(x)/../k",
+    "two variables nothing sets": D + " > $F; sh $G",
+    "value with a space": 'F="my k"; ' + D + ' > "my k"; sh $F',
+    "cd to a value with a space": 'DIR="a b"; ' + D + ' > "a b/k"; cd $DIR; sh k',
     # A decoded file that is moved or copied and only read or installed as data.
     "viewer": K + "mv k logo.png; open logo.png",
     "certificate": D + " > ca.crt; cp ca.crt /usr/local/share/ca-certificates/; update-ca-certificates",
@@ -275,6 +294,9 @@ def test_many_moves_and_folders_stay_inside_the_deadline(tmp_path, where):
     deep = "; ".join(["cd " + "a" * 40] * 1200)
     assert shape(place(tmp_path / "d", f"{D} > /tmp/k; {deep}; cd /tmp; sh k", where, cpu=10)) == direct
     assert shape(place(tmp_path / "e", f"{D} > d/k; {deep}; cd d; sh k", where, cpu=10)) == {}
+    back = "/".join([".."] * 30)
+    long = "cd " + "/".join(["a" * 40] * 30)
+    assert shape(place(tmp_path / "h", f"{D} > d/k; {long}; cd {back}; cd d; sh k", where)) == {}
     nested = "(" * 3000 + "cd d; sh k" + ")" * 3000
     assert shape(place(tmp_path / "f", f"{D} > d/k; {nested}", where, cpu=10)) == direct
 
@@ -288,6 +310,11 @@ def test_names_past_the_limits_are_not_followed(tmp_path, monkeypatch):
     monkeypatch.setattr("argus.skillscan.shell_flow._MAX_NAMES", 300)
     assert shape(place(tmp_path / "under", K + "mv k j; sh j", "script"))["skill_install_dropper"][0] == "critical"
     assert shape(place(tmp_path / "over", K + "mv k j; mv j m; mv m n; sh n", "script")) == {}
+    # Names from a code string count against the same limit.
+    assert shape(place(tmp_path / "string", K + "mv k j; sh -c 'mv j m'; sh m", "script")) == {}
     # The word a file was written with is kept whatever the limit, as before.
     assert shape(place(tmp_path / "word", K + "mv k j; mv j m; mv m n; sh k", "script"))["skill_install_dropper"][0] \
         == "critical"
+    monkeypatch.setattr("argus.skillscan.shell_flow._MAX_NAMES", 0)
+    for number, command in enumerate((K + "sh k", D + " | tee k; sh k", D + " > $F; sh $F")):
+        assert shape(place(tmp_path / f"none{number}", command, "script"))["skill_install_dropper"][0] == "critical"
