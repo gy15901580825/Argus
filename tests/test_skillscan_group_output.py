@@ -282,6 +282,40 @@ def test_variable_that_nothing_sets_has_the_level_of_the_plain_form(tmp_path, gr
     assert shape(place(tmp_path / "group", group, where)) == expected
 
 
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", [
+    "(" + D + ") | # note\nsh",
+    "(" + D + ") |# note\nsh",
+    "(" + D + ") |& # note\nsh",
+    "(" + D + ") | # note\n# more\n\n  sh",
+    "( (" + D + ") ) | # note\nsh",
+    "{ " + D + "; } | # note\nsh",
+    "if true; then " + D + "; fi | # note\nsh",
+    "for i in 1; do " + D + "; done | # note\nsh",
+    "(" + D + ") | # note\n( sh )",
+    "(" + D + ") | # note\n{ sh; }",
+])
+def test_comment_after_the_pipe_has_the_finding_of_the_plain_form(tmp_path, command, where):
+    plain = levels(place(tmp_path / "plain", D + " | # note\nsh", where))
+    assert plain == {"skill_install_dropper": "critical"}
+    assert levels(place(tmp_path / "group", command, where)) == plain
+
+
+@pytest.mark.parametrize("where", ["fence", "hook", "script"])
+@pytest.mark.parametrize("command", [
+    "(ls) | # list\nsort",
+    "(" + D + ") | # decode\njq .",
+    "{ " + D + "; } | # decode\njq .",
+    "(" + D + ") | # sh\ncat",
+    "(" + D + ") | # note\n\ndate\nsh",
+    "(" + D + ") | echo # note\nsh",
+    "(" + D + ") || # note\nsh",
+    "(date) | # note\nsh",
+])
+def test_comment_after_the_pipe_of_a_reader_is_clean(tmp_path, command, where):
+    assert shape(place(tmp_path, command, where)) == {}
+
+
 def test_lines_of_a_script(tmp_path):
     def run(*lines: str) -> dict:
         files = {"SKILL.md": fence("bash run.sh"), "run.sh": "\n".join(lines) + "\n"}

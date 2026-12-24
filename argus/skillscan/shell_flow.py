@@ -1118,7 +1118,7 @@ class _Flow:
             inner.maybe = {name: set(kept) for name, kept in self.maybe.items()}
         else:  # A shell of its own does not have the functions of this one.
             inner.functions = self.functions
-        inner.script(parse_shell(code, self.ctx.clock))
+        inner.script(parse_shell(code, self.ctx.clock, bool(stdin)))
         if not child:  # An `eval` that changes folder changes it for this shell.
             self.where = inner.left[0][1] if inner.left else inner.where
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
