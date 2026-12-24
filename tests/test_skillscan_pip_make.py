@@ -1089,7 +1089,10 @@ def test_shell_variable_that_is_set_is_not_read_as_empty(tmp_path, command, text
 @pytest.mark.parametrize("text, level", [
     ("install:\n\tX=true; " + HEAD + "$$X sh\n", None), (".ONESHELL:\ninstall:\n\tX=true\n\t" + HEAD + "$$X sh\n", None),
     ("install:\n\tA=1; X=true && " + HEAD + "$$X sh\n", None), ("install:\n\tX=cat; " + HEAD + "$$X\n", None),
-    ("install:\n\tX=sh; " + HEAD + "$$X\n", "critical"), ("install:\n\tX=bash; " + HEAD + "$$X -s\n", "critical")])
+    ("install:\n\tX=sh; " + HEAD + "$$X\n", "critical"), ("install:\n\tX=bash; " + HEAD + "$$X -s\n", "critical"),
+    # An assignment the shell may skip does not name the program.
+    ("install:\n\tfalse && X=cat; " + HEAD + "$$X\n", "high"), ("install:\n\ttrue || X=cat; " + HEAD + "$$X\n", "high"),
+    ("install:\n\tif false; then X=cat; fi; " + HEAD + "$$X\n", "high")])
 def test_shell_variable_with_a_plain_value_from_the_same_line_names_the_program(tmp_path, text, level):
     found = flow(findings(skill(tmp_path, fence("make install"), {"Makefile": text})))
     assert found == ({"skill_install_dropper": level} if level else {})

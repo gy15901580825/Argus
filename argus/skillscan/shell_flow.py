@@ -731,6 +731,7 @@ class _Flow:
         self.exported: dict[str, str] = {}  # The variables the shell exported, for a build command it runs.
         self.unnamed = 0    # 2 or 1 when decoded data went to a program that a variable names and nothing sets.
         self.again = False  # A variable stands where emptying it may change what runs: `$X sh`, `base64 -d | sh $X`.
+        self.trusted: set[str] | None = None  # In a recipe: the variables the line sets before anything else.
         self.files: set[str] = set()  # Words naming files that decoded data was written to.
         self.hits: list[tuple[int, str]] = []
         self.deps: list[EntryPoint] = []
@@ -756,7 +757,7 @@ class _Flow:
         def value(use: re.Match) -> str:
             nonlocal plain
             name = use[1] or use[2]
-            got = self.values.get(name)
+            got = self.values.get(name) if self.trusted is None or name in self.trusted else None
             if got is None or "$" in got or "\0" in got or (
                     use[3] not in ("-", "=") and use[0] not in ("$" + name, "${" + name + "}")):
                 plain = False
@@ -920,6 +921,7 @@ class _Flow:
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
+        inner.trusted = self.trusted
         inner.script(parse_shell(code, self.ctx.clock))
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
@@ -1085,6 +1087,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                     continue
                 read.add(each.strip())
                 flow.text, flow.cwd = each, folder
+                flow.trusted = set(_SET_NAME.findall(each[:_SETS_FIRST.match(each).end()]))
                 flow.vars.clear()
                 flow.values.clear()
                 flow.exported.clear()

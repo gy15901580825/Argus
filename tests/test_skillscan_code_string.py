@@ -211,7 +211,7 @@ def test_long_code_string_and_deep_nesting_stay_inside_the_limits(tmp_path):
 
 # ---- cause 2: a variable as the last program of a decode pipe ------------------------------------------------
 SINK_PLACES = ["fence", "hook", "script", "recipe"]
-SINK_CRITICAL = ["X=sh\n" + P + "$X", "X=sh; " + P + "$X", "export X=sh; " + P + "$X", "X=bash; " + P + "$X -s", "X='sh -s'\n" + P + "$X", P + "$X sh",
+SINK_CRITICAL = ["X=sh\n" + P + "$X", "X=sh; " + P + "$X", "X=bash; " + P + "$X -s", P + "$X sh",
                  P + "${X} sh", P + "${X:-} sh", P + "$X env sh", P + "${TOOL:-sh}", P + "${TOOL:-bash} -s", P + "sh $X",
                  f"echo {B64} | $X base64 -d | sh", "zcat p.gz | $X sh", "sh -c '" + P + "$X sh'", P + '"$SHELL"']
 SINK_HIGH = [P + "$X", P + "${X}", P + "$X -s", P + "$X -", P + "sudo $X", P + "env A=1 $X", P + "/usr/bin/$X",
@@ -235,6 +235,13 @@ def sink_place(tmp_path: Path, command: str, where: str) -> dict[str, dict]:
 @pytest.mark.parametrize("command", SINK_CRITICAL)
 def test_variable_sink_that_resolves_to_a_shell_is_critical(tmp_path, command, where):
     assert flow(sink_place(tmp_path, command, where)).get("skill_install_dropper") == "critical"
+
+
+# A recipe line trusts only a plain assignment at its start, so these two are high there.
+@pytest.mark.parametrize("where, level", [("fence", "critical"), ("hook", "critical"), ("script", "critical"), ("recipe", "high")])
+@pytest.mark.parametrize("command", ["export X=sh; " + P + "$X", "X='sh -s'\n" + P + "$X"])
+def test_variable_sink_with_a_value_from_an_export_or_a_quoted_assignment(tmp_path, command, where, level):
+    assert flow(sink_place(tmp_path, command, where)) == {"skill_install_dropper": level}
 
 
 @pytest.mark.parametrize("where", SINK_PLACES)
