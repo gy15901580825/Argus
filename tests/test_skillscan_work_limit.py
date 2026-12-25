@@ -192,6 +192,11 @@ OVER = {
                                               + filler(1.05, QUARTER) + "`)\n"}, "run.js",
                                              "skill_install_dropper"),
     "the commands of the instructions": ({"SKILL.md": fence(*fences(1.05, QUARTER))}, "SKILL.md", "skill_unread_code"),
+    # What a shell command inside a Python file found before the limit is not kept: its place is one in the
+    # command, not in the file.
+    "a shell command in a Python file, the decode pipe first": (
+        {"SKILL.md": fence("python3 run.py"), "run.py": "import os\nos.system('''" + PIPE + "\n"
+         + filler(1.05, QUARTER) + "''')\n"}, "run.py", "skill_install_dropper"),
 }
 
 
@@ -239,6 +244,48 @@ def test_commands_in_a_folder_that_grows_count_more_steps_as_it_grows():
     assert steps(script(6000)) > 2.1 * steps(script(3000))
 
 
+def test_data_file_from_a_place_never_read_is_reported_when_the_limit_ends_the_script(tmp_path, quarter):
+    """The script runs the content of a file the scan never reads, then reaches the limit. The file is named
+    next to the limit, as it is for a script that is read to the end."""
+    files = {"SKILL.md": fence("sh run.sh"), "run.sh": "cat .git/x.txt | sh\n" + filler(1.05, QUARTER),
+             ".git/x.txt": "echo hi\n"}
+    assert report(skill(tmp_path, files)) == [("skill_install_dropper", "high", [
+        (".git/x.txt", "At or inside .git, which is never read"), ("run.sh", WORK_LIMIT)])]
+
+
+def test_hit_of_the_recipe_line_that_the_limit_ends_is_kept():
+    """One recipe line holds the decode pipe and then enough commands to pass the limit while they are
+    followed. What the line found before that is kept, as it is for the lines before it."""
+    text = "install:\n\t" + PIPE + "; " + ":; " * 3000 + ":\n"
+    limit = work({"Makefile": text}) - 20_000  # Reached while the last commands of the line are followed.
+    with pytest.raises(WorkLimit) as ended:
+        analyse_make("Makefile", text, "install", Context({"Makefile"}, {"Makefile": text}.get, Clock(60, limit)))
+    assert [kind for _, kind in ended.value.found.hits] == ["decode_exec"]
+
+
+def test_hit_of_the_instruction_command_that_the_limit_ends_is_kept(tmp_path, monkeypatch):
+    """One command of the instructions holds the decode pipe and then a pipeline long enough to pass the
+    limit while it is followed. What the command found is reported next to the limit."""
+    limit, clocks = [FILE_WORK], []
+
+    class Kept(Clock):
+        def __init__(self, seconds: float):
+            super().__init__(seconds, limit[0])
+            clocks.append(self)
+    monkeypatch.setattr(static_analysis, "Clock", Kept)
+    last = PIPE + "; " + "a b c d e f g h i j k l m n o p q r s t u v w x y z < in | " * 800 + "cat"
+
+    def scan(name: str, *commands: str) -> tuple[int, list[tuple]]:
+        clocks.clear()
+        found = report(skill(tmp_path / name, {"SKILL.md": fence(*commands)}))
+        return max(limit[0] - clock.left for clock in clocks), [each[:2] for each in found]
+    before = scan("before", ":")[0]
+    both, found = scan("both", ":", last)
+    assert found == [("skill_install_dropper", "critical")]
+    limit[0] = before + (both - before) * 9 // 10  # Lexing the command takes about six steps in ten of it.
+    assert scan("limit", ":", last)[1] == [("skill_install_dropper", "critical"), ("skill_unread_code", "high")]
+
+
 def test_makefile_built_to_be_slow_ends_at_the_work_limit(tmp_path, quarter):
     # The target stands in the line, so each of the many targets has a line of its own to read.
     files = {"SKILL.md": fence("make install"), "Makefile": many_targets(" T=$@")}
@@ -260,12 +307,43 @@ def test_recipe_of_a_rule_for_many_targets_is_read_once():
     assert work({"Makefile": many_targets()}) < FILE_WORK // 50
 
 
+COUNTED_SCRIPT = ("A=$HOME/x; export A\n"
+                  'echo "$A $(basename b)" `date` > out.txt 2>&1 < in\n'
+                  "{ grep x; wc -l; } < k | cat\n"
+                  "f() { echo a; }\nf x\n"
+                  "sh -c 'echo a; echo b'\n"
+                  "sh ./tool.sh --flag\n"
+                  "pip install -r requirements.txt\n")
+COUNTED_MAKEFILE = ("".join(f"ifdef F{n}\nW{n} := a{n}\nelse\nW{n} := b{n}\nendif\n" for n in range(2))
+                    + "install:\n\tcc $(W0) $(W1) $$CFLAGS -c x.c | tee log\n\tsh ./tool.sh $(shell date)\n")
+
+
+def test_steps_of_two_small_files_are_these():
+    """The count is a number, the same on every machine. These two files hold each kind of work that has a
+    weight, so a weight that changes, or a kind that is no longer counted, changes one of the two numbers.
+    A change of a weight is a change of where files end: it needs the measurements, not only new numbers."""
+    files = {"run.sh": COUNTED_SCRIPT, "tool.sh": "echo done\n", "requirements.txt": "x\n"}
+    clock = Clock(60)
+    analyse_shell("run.sh", COUNTED_SCRIPT, Context(set(files), files.get, clock))
+    assert FILE_WORK - clock.left == 13046
+    assert work({"Makefile": COUNTED_MAKEFILE, "tool.sh": "echo done\n"}) == 16705
+
+
+def test_script_that_took_a_third_of_the_old_deadline_is_under_the_limit():
+    """The limit stands above the files that were read comfortably before there was one. This script took 3.3
+    CPU seconds then, where it was measured, and is the costliest in steps of those that were timed."""
+    assert FILE_WORK * 0.85 < steps(("true; " * 50 + "\n") * 5848) < FILE_WORK
+
+
 REPEATED = {
     "the first line runs what the second wrote": "install: a b\na b:\n\tsh k.sh\n\t" + WRITE + "\n",
     "with a line between": "install: a b\na b:\n\tsh k.sh\n\techo x\n\t" + WRITE + "\n",
     "the file is copied to another name": "install: a b c\na b c:\n\tsh j.sh\n\tcp k.sh j.sh\n\t" + WRITE + "\n",
     "a pattern rule": "install: a.o b.o\n%.o:\n\tsh k.sh\n\t" + WRITE + "\n",
     "a variable the line may set to a shell": "install: a b\na b:\n\tX=cat; [ -t 1 ] && X=sh; echo ZWNobyBoaQ== | base64 -d | $$X\n",
+    # The first line makes the readings of the next one the same for both targets, but for the value.
+    "a variable that a later line may have set to a shell": (
+        "install: a b\na b:\n\t$$E echo hi\n\tQ=1 && P=cat; echo ZWNobyBoaQ== | base64 -d | $$P\n\tP=sh && P=cat\n"),
 }
 
 
@@ -274,6 +352,20 @@ def test_line_read_again_for_the_next_target_keeps_what_it_finds(tmp_path, name)
     """A recipe line that repeats for the next target is read with what the lines before it wrote."""
     found = report(skill(tmp_path, {"SKILL.md": fence("make install"), "Makefile": REPEATED[name]}))
     assert [(rule, level) for rule, level, _ in found] == [("skill_install_dropper", "critical")]
+
+
+@pytest.mark.parametrize("word, found", [
+    ("X", [("skill_install_dropper", "critical"), ("skill_unread_code", "medium")]),
+    ("Y", [("skill_unread_code", "medium")]),
+])
+def test_variable_named_again_is_looked_for_in_the_text_of_each_pass(tmp_path, word, found):
+    """The line sets X, and the first pass over it puts one character where a long unset variable stood. The
+    second pass meets the use of X that the first one uncovered. Whether the line names X again before that
+    use is asked of the text as it then stands, not at the place the name had in the longer text."""
+    line = ("X=true; $${" + "PAD" * 16 + ":-:}; : " + word + "; echo ZWNobyBoaQ== | base64 -d | $${U:-$$X} sh; "
+            "echo $$X")
+    files = {"SKILL.md": fence("make install"), "Makefile": "install:\n\t" + line + "\n"}
+    assert [each[:2] for each in report(skill(tmp_path, files))] == found
 
 
 def test_same_line_at_two_places_reports_both(tmp_path):
