@@ -809,7 +809,8 @@ class _Analysis:
     # ---- command files -----------------------------------------------------------------------------------
     def manifest_commands(self) -> list[str]:
         """The paths the `commands` key of the plugin manifest names, a path or a list of paths, each folded
-        to a path from the plugin root. A path that leaves the plugin is not followed."""
+        to a path from the plugin root. A path that leaves the plugin is not followed, and neither is the
+        plugin root itself: every Markdown file of the plugin would be a command file."""
         try:
             document = json.loads(_clean(self.read(_PLUGIN_MANIFEST) or "").lstrip("\ufeff"),
                                   object_pairs_hook=_Pairs, parse_int=_number, parse_float=_number, strict=False)
@@ -823,8 +824,8 @@ class _Analysis:
                 if not isinstance(item, str) or len(item) > 1024 or "\n" in item:
                     continue
                 path = posixpath.normpath(_PLUGIN_ROOT.sub("", _plain(item), count=1) or ".")
-                if path == "." or in_skill(path):
-                    found.append("" if path == "." else path)
+                if in_skill(path):
+                    found.append(path)
         return found
 
     def command_files(self) -> None:
@@ -837,19 +838,18 @@ class _Analysis:
             places += [_PLUGIN_COMMANDS, *self.manifest_commands()]
         files: dict[str, None] = {}
         for place in dict.fromkeys(places):
-            named = bool(place) and place in self.paths  # In a folder that is not walked, this looks it up.
-            if named and place.lower().endswith(".md"):
+            # In a folder that is not walked, the test for a listed path looks the path up.
+            if place in self.paths and place.lower().endswith(".md"):
                 files.setdefault(place)
                 continue
-            if place and (reason := self.reasons.get(place) or self.ctx.unlisted(place)):
+            if reason := self.reasons.get(place) or self.ctx.unlisted(place):
                 # Like a hook place behind a link: the scan does not know the commands in it.
                 self.signals.append(Signal(place, None, "unread_instructions", reason))
                 continue
             below = self.below(place) if self.below is not None else sorted(
-                path for path in self.listed if path.startswith(place + "/" if place else "")
-                and path.lower().endswith(".md"))
+                path for path in self.listed if path.startswith(place + "/") and path.lower().endswith(".md"))
             if below is None:
-                self.signals.append(Signal(place or ".", None, "unread_instructions", MANY_COMMAND_FILES))
+                self.signals.append(Signal(place, None, "unread_instructions", MANY_COMMAND_FILES))
             for path in below or ():
                 files.setdefault(path)
         for file in files:
@@ -984,8 +984,8 @@ def analyse_hook_folder(lookup: Callable[[str], bool], read: Callable[[str], str
                         end: float) -> tuple[list[Signal], list[str]]:
     """Analyse the hook files and the command files of a folder above the skill, with that folder as the root
     of their paths. The folder is not walked: `lookup` says whether a path in it is a file, `below` lists the
-    Markdown files of one folder of command files, or gives None when it holds too many entries, and `end` is
-    the deadline it shares with the skill. Returns the signals, and the paths of the hook files followed by
+    Markdown files of one folder of command files, or gives None when these folders hold too many entries, and
+    `end` is the deadline it shares with the skill. Returns the signals, and the paths of the hook files followed by
     those of the command files."""
     analysis = _Analysis(reasons.keys(), read, reasons, unlisted, lookup, end)
     analysis.below = below

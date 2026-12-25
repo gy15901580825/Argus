@@ -478,16 +478,16 @@ def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> tuple[
                     chain=tuple(name if name == "..." else prefix + name for name in signal.chain))
             return done[id(signal)]
 
+        entries = [0]  # Listed in the command folders of this folder, all of them together.
+
         def below(relative: str) -> list[str] | None:
-            """The Markdown files below one folder of command files, by path. None when it holds more entries
-            than a skill may. No link is followed and nothing is opened."""
-            found = [name for name in reasons if name.startswith(relative + "/" if relative else "")
-                     and name.lower().endswith(".md")]
-            if not relative or _place(folder, states, relative, strict=True) == "folder":
-                seen = 0
+            """The Markdown files below one folder of command files, by path. None when the command folders
+            hold more entries than a skill may hold files. No link is followed and nothing is opened."""
+            found = [name for name in reasons if name.startswith(relative + "/") and name.lower().endswith(".md")]
+            if _place(folder, states, relative, strict=True) == "folder":
                 for dirpath, dirnames, filenames in _walk(folder / relative):
-                    seen += len(dirnames) + len(filenames)
-                    if seen > _MAX_FILES:
+                    entries[0] += len(dirnames) + len(filenames)
+                    if entries[0] > _MAX_FILES:
                         return None
                     inside = Path(dirpath).relative_to(folder)
                     found += [(inside / name).as_posix() for name in filenames if name.lower().endswith(".md")]

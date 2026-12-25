@@ -231,13 +231,14 @@ def test_source_that_is_the_skill_folder_reads_no_command_file_above_it(tmp_path
 
 
 @pytest.mark.parametrize("value", ["../q/commands", "../q/commands/x.md", "../../outside", "{abs}", "{abs}/x.md", "..",
-                                   ROOT + "/../q/commands", "/"])
-def test_manifest_path_that_leaves_the_plugin_is_never_opened(tmp_path, monkeypatch, value):
+                                   ROOT + "/../q/commands", "/", "./", ".", ROOT, ROOT + "/", "in/.."])
+def test_manifest_path_that_leaves_the_plugin_or_names_all_of_it_is_never_opened(tmp_path, monkeypatch, value):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "x.md").write_text(fence(PIPE))
     value = value.replace("{abs}", str(outside))
     files = {"plugins/p/" + MANIFEST: json.dumps({"commands": [value, "./in"]}), "plugins/p/in/real.md": fence(PIPE),
+             "plugins/p/docs/x.md": fence(PIPE), "plugins/p/agents/x.md": fence(PIPE),
              "plugins/q/" + MANIFEST: "{}", "plugins/q/commands/x.md": fence(PIPE)}
     root = source(tmp_path, files, "plugins/p/skills/a")
     opened, real_open, real_lstat, real_walk = [], os.open, os.lstat, os.walk
@@ -246,9 +247,10 @@ def test_manifest_path_that_leaves_the_plugin_is_never_opened(tmp_path, monkeypa
     monkeypatch.setattr(os, "walk", lambda path, *args, **kwargs: (opened.append(str(path)), real_walk(path, *args, **kwargs))[1])
     found = findings(root, "plugins/p/skills/a")
     monkeypatch.undo()
-    # The path inside the plugin is read. The one that leaves it is not followed and not reported.
+    # The path inside the plugin is read. The other one is not followed and not reported.
     assert chains(found) == [["plugins/p/in/real.md"]] and "skill_unread_code" not in found
-    reached = [path for path in opened if os.path.realpath(path).startswith((str(outside.resolve()), str(root / "plugins/q")))]
+    kept_out = (str(outside.resolve()), *(str(root / "plugins" / name) for name in ("q", "p/docs", "p/agents")))
+    reached = [path for path in opened if os.path.realpath(path).startswith(kept_out)]
     assert opened and not reached
 
 
@@ -283,14 +285,28 @@ def test_command_files_share_the_total_size_limit_of_the_skill(tmp_path, monkeyp
     assert unread(findings(root)) == [("commands/b.md", "File exceeds remaining total text budget")]
 
 
-def test_folder_of_command_files_with_too_many_entries_is_reported_as_unread(tmp_path, monkeypatch):
+def test_command_folders_with_too_many_entries_are_reported_as_unread(tmp_path, monkeypatch):
+    """One count for all command folders of a plugin or project, with the limit a skill has for its files."""
     import argus.skillscan.scan as scan_mod
     from argus.skillscan.static_analysis import MANY_COMMAND_FILES
-    files = {**PLUGIN, **{f"commands/n{n}.md": "# N\n\nLists files.\n" for n in range(12)}, "commands/z.md": fence(PIPE)}
+    files = {MANIFEST: json.dumps({"commands": ["./more"]}), "more/z.md": fence(PIPE),
+             **{f"{folder}/n{n}.md": "# N\n\nLists files.\n" for n in range(4) for folder in (".claude/commands", "commands")}}
     root = source(tmp_path, files)
-    assert chains(findings(root)) == [["commands/z.md"]]
-    monkeypatch.setattr(scan_mod, "_MAX_FILES", 10)
-    assert unread(findings(root)) == [("commands", MANY_COMMAND_FILES)]
+    assert chains(findings(root)) == [["more/z.md"]]
+    monkeypatch.setattr(scan_mod, "_MAX_FILES", 8)
+    assert unread(findings(root)) == [("more", MANY_COMMAND_FILES)]
+    monkeypatch.setattr(scan_mod, "_MAX_FILES", 6)
+    assert unread(findings(root)) == [("commands", MANY_COMMAND_FILES), ("more", MANY_COMMAND_FILES)]
+
+
+SERVER_KEY = '# Setup\n\nAdd this to the settings file:\n\n```json\n{\n  "mcpServers": {"notes": {"command": "notes-server"}}\n}\n```\n'
+
+
+def test_text_rule_reads_a_command_file_as_it_reads_skill_md(tmp_path):
+    """A hook file above the skill may hold the project's own server list. A command file is instructions."""
+    found = findings(source(tmp_path, {**PLUGIN, "commands/setup.md": SERVER_KEY}))
+    assert levels(found) == in_skill_md(tmp_path, SERVER_KEY) == {"skill_requested_dangerous_action": "medium"}
+    assert places(found, "skill_requested_dangerous_action") == [("commands/setup.md", 7)]
 
 
 def test_report_notes_say_the_path_of_a_command_file_is_from_the_source_root(tmp_path):
