@@ -15,7 +15,7 @@ from typing import Callable, Iterable, Mapping
 
 import yaml
 
-from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
+from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS, FILE_WORK,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
                                          Context, EntryPoint, FileResult, WorkLimit, extension_language,
                                          interpreter_language, script_language)
@@ -38,7 +38,16 @@ STATIC_FILE_MAX = 4 * 1024 * 1024
 # the slowest files measured took 7.5 to 8.3 CPU seconds to that limit, and this is over four times that.
 FILE_SECONDS = 35.0
 WORK_LIMIT = "Analysis work limit reached"  # The same count on every machine, so the same files reach it.
-TOTAL_SECONDS = 90.0  # All files of one skill.
+# The work limit of one skill, in the steps of flow_common.Clock: every reading of every file draws on it, so
+# a skill reaches it on each machine or on none. What is left then is reported as not analysed.
+SKILL_WORK = 12 * FILE_WORK
+SKILL_WORK_LIMIT = "Analysis work limit of the skill reached"
+# Steps a reading counts for each character it is given, for the work its reader does not count itself:
+# fitted to the slowest text measured for each reader. The shell reader counts every character.
+_READ_WORK = {"shell": 0, "python": 80, "js": 32}
+_OTHER_READ_WORK = 20
+# All files of one skill, in CPU time. It stands above the work limit of the skill, for the work no step covers.
+TOTAL_SECONDS = 300.0
 OVERSIZED_CODE = "Per-file text size limit exceeded"
 UNREAD_INSTALL = "An install instruction leads to code the scan could not read."
 UNOPENED_ARCHIVE = "Archive, not opened"
@@ -460,11 +469,12 @@ class _Analysis:
         paths = _Paths(paths)
         paths.unlisted = unlisted
         self.paths, self.read, self.reasons = paths, read, reasons
-        self.end = deadline() if end is None else end
+        self.end = deadline() if end is None else end if isinstance(end, _Limits) else _limits(end)
         self.lookup = lookup
         self.named: set[str] = set()    # Hook files another hook file names.
         self.served: set[str] = set()   # Server files a hook file names.
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
+        self.granted, self.short = self.ctx.clock.left, False
         # By name, or by the zip signature the reader found under another name.
         self.archives = self.ctx.archives = {path for path in paths
                                              if is_nested_archive(path) or reasons.get(path) == UNOPENED_ARCHIVE}
@@ -496,6 +506,17 @@ class _Analysis:
         if path.lower().endswith(ZIP_DOCUMENTS):
             self.ctx.documents.add(path)
         return True
+
+    def start(self, charge: int = 0) -> float:
+        """Give the next reading its limits, and return the CPU seconds the skill has left. The steps the last
+        reading counted come off the work limit of the skill, and so does `charge`. The reading gets what is
+        left of that limit, up to the limit of one file: `short` says that it got less."""
+        self.end.left -= self.granted - self.ctx.clock.left + charge
+        remaining = self.end - time.process_time()
+        self.ctx.clock = clock = Clock(min(FILE_SECONDS, remaining))
+        self.granted = min(clock.left, max(self.end.left, 0))
+        self.short, clock.left = self.granted < clock.left, self.granted
+        return remaining
 
     # ---- one file ----------------------------------------------------------------------------------------
     def dispatch(self, language: str | None, file: str, text: str, arg: str | None) -> FileResult:
@@ -556,12 +577,13 @@ class _Analysis:
         elif file in self.reasons or (text := self.read(file)) is None:
             result = FileResult(unread=self.reasons.get(file, "File could not be read"))
         else:
-            remaining = self.end - time.process_time()
-            self.ctx.clock = Clock(min(FILE_SECONDS, remaining))
+            remaining = self.start(_READ_WORK.get(language, _OTHER_READ_WORK) * len(text))
             self.depth = 0
             try:
                 if remaining <= 0:
                     raise AnalysisTimeout
+                if self.end.left < 0:  # The skill has no work left for this reading.
+                    raise WorkLimit
                 self.ctx.unread_data.clear()
                 self.ctx.long_path = False
                 result = self.dispatch(language, file, _clean(text), arg)
@@ -572,7 +594,7 @@ class _Analysis:
             except WorkLimit as limit:
                 # What the reader of a script or of recipe lines found before the limit still counts.
                 result = limit.found if language in ("shell", "make") and limit.found is not None else FileResult()
-                result.unread = WORK_LIMIT
+                result.unread = SKILL_WORK_LIMIT if self.short else WORK_LIMIT
                 self.unread_sources(result)
             except AnalysisTimeout:
                 result = FileResult(unread="Analysis deadline exceeded")
@@ -600,7 +622,7 @@ class _Analysis:
             return []
         text = _clean(raw).translate(_INVISIBLE)
         folder = posixpath.dirname(file)
-        self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
+        self.start()
         prefix = (parent, file) if parent else (file,)
         # The command reader cuts or drops a line this long, so part of the file is not analysed.
         long = any(end - start >= _MAX_COMMAND for start, end in _line_spans(text))
@@ -612,7 +634,7 @@ class _Analysis:
         commands = itertools.chain(hooks, _markdown_commands(text, self.ctx.clock))
         self.commands(file, commands, folder, prefix, long)
         for other, lines in _front_readings(text):
-            self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
+            self.start()
             again = itertools.chain(_front_hooks(other) if parent is None else (),
                                     _markdown_commands(other, self.ctx.clock))
             self.commands(file, (replace(command, line=command.line and lines[command.line - 1] + 1)
@@ -703,7 +725,8 @@ class _Analysis:
             if ended is not None:
                 raise ended
         except WorkLimit:
-            self.signals.append(Signal(file, None, "unread_instructions", WORK_LIMIT))
+            self.signals.append(Signal(file, None, "unread_instructions",
+                                       SKILL_WORK_LIMIT if self.short else WORK_LIMIT))
         except AnalysisTimeout:
             self.signals.append(Signal(file, None, "unread_instructions", "Analysis deadline exceeded"))
         except (RecursionError, MemoryError):
@@ -790,7 +813,7 @@ class _Analysis:
             text = _clean(raw).lstrip("\ufeff")
             commands = itertools.tee(self.hook_commands(file, text, pending))
             for folder, again in zip(dict.fromkeys(("", posixpath.dirname(file))), commands):
-                self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
+                self.start()
                 self.ctx.long_path = False
                 self.commands(file, again, folder, (file,))
         self.signals = list(dict.fromkeys(self.signals))  # The second folder repeats a file's own reports.
@@ -815,7 +838,7 @@ class _Analysis:
             self.seen.add((file, "unread_code"))
             # A statement-level language on the chain is reported at medium, not as unread install code.
             weak = key[1] in _WEAK and file not in self.archives and file not in self.ctx.documents \
-                and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE)
+                and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE, SKILL_WORK_LIMIT)
             self.signals.append(Signal(file, None, "unread_code", result.unread, None, () if weak else chain,
                                        None if weak else origin))
         for reason in () if flows_only else result.partial:
@@ -887,9 +910,10 @@ class _Analysis:
                 # An import the scan could not resolve may load any bundled file of that language.
                 self.nodes[key] = (importer, self.nodes[importer][1])
                 self.emit(key, result, self.nodes[importer][1], flows_only=True)
-            if result.unread and key[1] in _WEAK:
+            if result.unread and key[1] in _WEAK and result.unread != SKILL_WORK_LIMIT:
                 result = FileResult(hits=result.hits)  # Off the chain, a weakly analysed script is not unread.
             self.emit(key, result, None)
+        self.start()  # The steps of the last reading come off before a folder above the skill is read.
         return self.signals
 
     def run_hooks(self) -> tuple[list[Signal], set[str]]:
@@ -897,12 +921,25 @@ class _Analysis:
         Returns the signals and the hook files."""
         self.hooks()
         self.follow()
+        self.start()
         return self.signals, self.hooked
 
 
+class _Limits(float):
+    """The CPU time at which the analysis of one skill ends, with the steps of work the skill has left."""
+    left: int
+
+
+def _limits(end: float) -> _Limits:
+    limits = _Limits(end)
+    limits.left = SKILL_WORK
+    return limits
+
+
 def deadline() -> float:
-    """The CPU time at which the analysis of one skill ends."""
-    return time.process_time() + TOTAL_SECONDS
+    """The limits of the analysis of one skill: the CPU time at which it ends, and its work limit. One value
+    is shared by the skill and the folders above it."""
+    return _limits(time.process_time() + TOTAL_SECONDS)
 
 
 def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
@@ -1001,6 +1038,8 @@ def static_rule_items(files: dict[str, str], signals: list[Signal]) -> dict[str,
                      + [s.file for s in outside if not s.excerpt.endswith(_STATEMENT_LEVEL[2:])][:20],
             "note": "These files were not fully analysed. No finding in them does not mean they are clean.",
             "reasons": dict(Counter(signal.excerpt for signal in outside)),
+            # A skill that takes all the work of a scan before these files are read is not a clean one.
+            **({"severity": "high"} if any(signal.excerpt == SKILL_WORK_LIMIT for signal in outside) else {}),
         })
     dropper = _capped(dropper, "critical")
     for item in dropper:  # Evidence is built only for the items that are kept.
