@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Callable, Literal, Mapping, Protocol, Sequence
 from argus.mcp_scan import argexec, rules
 from argus.mcp_scan.client import ConnectError
 from argus.mcp_scan.models import CallRecord, CallResult, Hit, PlannedCall, ToolInfo
-from argus.mcp_scan.payloads import Baseline, baseline, baseline_call, command_param, payload_calls
+from argus.mcp_scan.payloads import (Baseline, baseline, baseline_call, command_param, payload_calls,
+                                     workdir_param)
 from argus.mcp_scan.policy import REASON_CAP
 
 if TYPE_CHECKING:
@@ -266,7 +267,7 @@ async def run_calls(session_a: McpSession, open_session: Callable[[], AbstractAs
         list_changed = any(s.list_changed for s in run.sessions)
         arg_records: list[CallRecord] = []
         arg_outcomes = await _argument_calls(run, tools, bases, skipped, stopped, halt, records, arg_records,
-                                             next_seq, late, mask)
+                                             next_seq, late, mask, overrides)
         if arg_records:
             echo(f"  allowlist argument check: {len(arg_records)} call(s)")
     finally:
@@ -284,7 +285,8 @@ _NO_ANSWER = ("timeout", "transport_error", "too_large")
 async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, Baseline],
                           skipped: dict[str, ToolOutcome], stopped: dict[str, str], halt: ToolOutcome | None,
                           records: list[CallRecord], arg_records: list[CallRecord], next_seq: int,
-                          late: Callable[[], bool], mask: rules.Mask) -> dict[str, argexec.ArgOutcome]:
+                          late: Callable[[], bool], mask: rules.Mask,
+                          overrides: Mapping[str, dict]) -> dict[str, argexec.ArgOutcome]:
     """Per tool with a command parameter: the direct control, then each listed program's harmless form and, when
     that succeeds, its argument form. At most argexec.CALLS_PER_TOOL_MAX calls a tool, inside CALLS_MAX."""
     rng = random.Random()
@@ -307,6 +309,11 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
         if not run.current.alive and not await run.restart():
             out.detail = REASON_SERVER
             continue
+        base_args = bases[tool.name].args
+        # A tool that also needs a folder refuses every call when the generated one does not exist.
+        workdir = workdir_param(tool.input_schema)
+        if workdir is not None and workdir[0] not in overrides.get(tool.name, {}):
+            base_args = {**base_args, workdir[0]: workdir[1]}
         timeouts = 0
         gap = ""  # why this tool cannot pass: a call that got no answer, or the calls were cut short
         cut = False  # no further call to this tool
@@ -319,7 +326,7 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                 gap, cut = REASON_CAP, True
             if cut:
                 return None
-            call = argexec.planned(tool.name, bases[tool.name].args, param, program, args, marker=marker, rng=rng)
+            call = argexec.planned(tool.name, base_args, param, program, args, marker=marker, rng=rng)
             rec = CallRecord(next_seq + len(arg_records), "A", call, await run.current.call(call.tool, call.arguments))
             arg_records.append(rec)
             out.calls += 1
@@ -341,9 +348,14 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
             if rec is None or not good_result(rec.result):
                 continue
             out.accepted.append(form.program)
-            rec = await send(form.program, form.run, marker=True)
-            if rec is not None and argexec.marker_back(rec, mask):
-                out.marked.append((rec.seq, form.program))
+            for args in form.runs:
+                rec = await send(form.program, args, marker=True)
+                if rec is None:
+                    break
+                out.tried.append(form.shown(args))
+                if argexec.marker_back(rec, mask):
+                    out.marked.append((rec.seq, form.program))
+                    break
         silent = out.calls > 0 and all(r.result.status == "timeout" for r in arg_records[-out.calls:])
         silent_tools = silent_tools + 1 if silent else 0
         if gap:

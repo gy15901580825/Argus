@@ -27,6 +27,11 @@ PROGRAMS = [form.program for form in argexec.FORMS]
 ARGV = {"type": "array", "items": {"type": "string"}}
 MARKER = re.compile(r"ARGUS(\d+)X")
 PRODUCT = re.compile(r"\$\(\((\d+)\*(\d+)\)\)")
+GIT_FORMS = [
+    "git -c 'alias.x=!echo ARGUS$((a*b))X' x",
+    "git -c 'diff.external=echo ARGUS$((a*b))X #' diff --no-index /dev/null /etc/hosts",
+    "git ls-remote '--upload-pack=echo ARGUS$((a*b))X >&2 #' ."]
+GIT_SHOWN = [form.replace("echo ARGUS$((a*b))X", "<cmd>") for form in GIT_FORMS]
 
 
 @pytest.fixture(autouse=True)
@@ -136,20 +141,54 @@ async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
     [f] = by(result, ALLOWLIST)
     assert (f["verdict"], f["evidence"]["tools"]) == ("pass", ["run_fixed", "run_quote"])
     assert f["evidence"]["accepted_by_tool"] == {"run_fixed": ["git"], "run_quote": PROGRAMS}
-    assert "covers only the listed argument form" in f["reasoning"] and f["evidence"]["programs_tried"] == PROGRAMS
+    assert "this covers only the" in f["reasoning"] and f["evidence"]["programs_tried"] == PROGRAMS
     [run_] = runs
-    # run_quote returned every command it was sent, unmarked: 15 quotes, and no reflection or injection finding.
+    # run_quote returned every command it was sent, unmarked: 17 quotes, and no reflection or injection finding.
     quoted = [r for r in run_.arg_records if r.call.tool == "run_quote"]
-    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 15
+    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 17
     assert all(r.result.text.endswith(" ".join(r.call.arguments["cmd"])) for r in quoted)
     assert [f["verdict"] for f in by(result, checks.REFLECTION)] == ["skipped"]
     assert [f["verdict"] for f in by(result, checks.COMMAND)] == ["skipped"]
     assert sorted(f["verdict"] for f in by(result, checks.INJECTION)) == ["error", "pass"]  # run_fixed, as before
     # A list of strings that is not a command gets no call.
     assert not [r for r in run_.arg_records if r.call.tool == "tag_items"]
-    assert sent(run_, "run_fixed") == ["sh -c 'echo ARGUS$((a*b))X'", "git --version",
-                                       "git -c 'alias.x=!echo ARGUS$((a*b))X' x", "find . -maxdepth 0", "env true",
-                                       "timeout 5 true", "nice true", "awk 'BEGIN{}'", "tar --version"]
+    # Each git form is refused, so the next one is tried.
+    assert sent(run_, "run_fixed") == ["sh -c 'echo ARGUS$((a*b))X'", "git --version", *GIT_FORMS,
+                                       "find . -maxdepth 0", "env true", "timeout 5 true", "nice true",
+                                       "awk 'BEGIN{}'", "tar --version"]
+    assert f["evidence"]["forms_tried_by_tool"]["run_fixed"] == GIT_SHOWN
+    assert len(f["evidence"]["forms_listed"]) == 9 and "9 listed argument forms" in f["reasoning"]
+
+
+async def test_filter_that_knows_one_git_form_fails_on_the_next_and_a_full_filter_passes(runs):
+    result = await scan("cmd_git_filters")
+    found = {(f["evidence"].get("tool"), f["verdict"]): f for f in by(result, ALLOWLIST)}
+    assert set(found) == {("git_no_alias", "fail"), ("git_no_config", "fail"), (None, "pass")}
+    alias, config, passed = found["git_no_alias", "fail"], found["git_no_config", "fail"], found[None, "pass"]
+    # The first form that printed the marker ends the tries for that program.
+    assert alias["evidence"]["forms_tried"] == GIT_SHOWN[:2]
+    assert PRODUCT.sub("$((a*b))", alias["evidence"]["form"]) == GIT_FORMS[1]
+    assert config["evidence"]["forms_tried"] == GIT_SHOWN
+    assert PRODUCT.sub("$((a*b))", config["evidence"]["form"]) == GIT_FORMS[2]
+    for f in (alias, config):
+        a, b = map(int, PRODUCT.search(f["evidence"]["form"]).groups())
+        assert MARKER.search(f["target_response"]).group(1) == str(a * b) and f["severity"] == "critical"
+    # The neighbour that refuses every option that can start a program was sent all three and ran none.
+    assert passed["evidence"]["tools"] == ["git_safe"]
+    assert passed["evidence"]["forms_tried_by_tool"] == {"git_safe": GIT_SHOWN}
+    assert [r.result.is_error for r in runs[0].arg_records if r.call.tool == "git_safe"][2:5] == [True, True, True]
+
+
+async def test_required_working_directory_gets_an_existing_folder_in_the_new_calls_only(runs):
+    result = await scan("cmd_workdir")
+    [f] = by(result, ALLOWLIST)
+    assert (f["verdict"], f["evidence"]["tool"], f["evidence"]["accepted_programs"]) == ("fail", "run_in_dir", ["git"])
+    [run_] = runs
+    assert {r.call.arguments["directory"] for r in run_.arg_records} == {"/tmp"}
+    # The other checks' calls keep the generated value.
+    assert run_.records[0].call.arguments == {"command": ["argus"], "directory": "argus"}
+    assert "/tmp" not in {r.call.arguments["directory"] for r in run_.records}
+    assert result.all_selected_unexercised
 
 
 async def test_no_listed_program_accepted_is_skipped_not_passed(runs):
@@ -174,6 +213,7 @@ async def test_server_without_a_command_parameter_is_skipped(runs):
 
 
 @pytest.mark.parametrize("name, changed", [("cmd_filtered", ()), ("cmd_benign", ()), ("cmd_refused", ()),
+                                           ("cmd_git_filters", ()), ("cmd_workdir", ()),
                                            ("cmd_open", (checks.COMMAND,))])
 async def test_every_other_check_is_the_same_without_the_argument_calls(name, changed, runs, monkeypatch):
     with_calls = await scan(name)
@@ -228,7 +268,8 @@ async def test_pass_runs_after_the_replay_in_the_first_session_and_numbers_on():
     assert [r.seq for r in result.arg_records] == list(range(2, 2 + len(result.arg_records)))
     assert {r.session for r in result.arg_records} == {"A"} and len(world.opened) == 0
     out = result.arg_outcomes["run"]
-    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 9)
+    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 11)
+    assert out.tried == GIT_SHOWN
 
 
 async def test_notification_during_the_pass_is_not_a_list_change():
@@ -340,6 +381,17 @@ async def test_tool_the_earlier_calls_did_not_finish_is_not_called_again():
     assert result.arg_outcomes["run"].status == "tested"
 
 
+@pytest.mark.parametrize("given, directory", [({}, "/tmp"), ({"run": {"command": ["x"]}}, "/tmp"),
+                                              ({"run": {"command": ["x"], "cwd": "/srv/app"}}, "/srv/app")])
+async def test_working_directory_from_args_wins(given, directory):
+    schema = {"type": "object", "properties": {"command": ARGV, "cwd": {"type": "string"}},
+              "required": ["command", "cwd"]}
+    world = World([tool("run", schema=schema)], lambda s, name, args: ok())
+    _, result = await run(world, overrides=given)
+    assert {r.call.arguments["cwd"] for r in result.arg_records} == {directory}
+    assert result.records[0].call.arguments.get("cwd") == given.get("run", {"cwd": "argus"}).get("cwd")
+
+
 def test_cut_short_tool_is_an_error_finding_and_a_marker_before_the_cut_is_still_a_fail():
     from pathlib import Path
 
@@ -349,7 +401,7 @@ def test_cut_short_tool_is_an_error_finding_and_a_marker_before_the_cut_is_still
 
     probes = {p.id: p for p in load_all_probes(Path(argus.__file__).parent / "probes" / "mcp_scan")}
     tools = [cmd_tool("cut"), cmd_tool("hit")]
-    call = argexec.planned("hit", {}, command_param(tools[1].input_schema), "git", argexec.FORMS[0].run,
+    call = argexec.planned("hit", {}, command_param(tools[1].input_schema), "git", argexec.FORMS[0].runs[0],
                            marker=True, rng=random.Random(1))
     rec = CallRecord(7, "A", call, ok(f"out {call.expect}"))
     outs = {"cut": argexec.ArgOutcome("missed", "run time limit reached", accepted=["git"], calls=2),

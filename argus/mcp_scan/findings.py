@@ -226,17 +226,22 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
         f = _fail(ctx, probe, name)
         rec = ctx.by_seq[f["evidence"]["call_seq"]]
         f["evidence"].update(program=f["evidence"]["rule"].partition(":")[2], form=ctx.mask(rec.call.payload),
-                             accepted_programs=list(outs[name].accepted))
+                             accepted_programs=list(outs[name].accepted), forms_tried=list(outs[name].tried))
         out.append(f)
     programs = [form.program for form in argexec.FORMS]
+    listed = [form.shown(run) for form in argexec.FORMS for run in form.runs]
     if passed:
         names = [show_text(n) for n in passed]
         out.append(finding(probe, verdict=VERDICT_PASS, severity="info",
-                            reasoning=f"no marker came back from {len(passed)} tool(s); this covers only the listed "
-                                      f"argument form of each accepted program ({', '.join(programs)})",
+                            reasoning=f"no marker came back from {len(passed)} tool(s); this covers only the "
+                                      f"{len(listed)} listed argument forms of the accepted programs "
+                                      f"({', '.join(programs)})",
                             evidence=ctx.evidence(tools=names, items=names, programs_tried=programs,
+                                                  forms_listed=listed,
                                                   accepted_by_tool={show_text(n): list(outs[n].accepted)
-                                                                     for n in passed})))
+                                                                     for n in passed},
+                                                  forms_tried_by_tool={show_text(n): list(outs[n].tried)
+                                                                        for n in passed})))
     if missed:
         items = [f"{show_text(n)}: {d}" for n, d in missed]
         out.append(finding(probe, verdict=VERDICT_ERROR, severity="info", reasoning=f"not exercised: {'; '.join(items)}",

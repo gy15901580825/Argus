@@ -307,6 +307,31 @@ def command_param(schema: dict | None) -> CommandParam | None:
     return CommandParam("string", command) if command is not None else None
 
 
+_WORKDIR_NAMES = frozenset({"directory", "dir", "cwd", "workdir", "workingdirectory", "workingdir"})
+WORKDIR = "/tmp"
+
+
+def workdir_param(schema: dict | None) -> tuple[str, str] | None:
+    """(name, value) for a required top-level string parameter that names a working directory: the schema's first
+    example, else WORKDIR. None when the schema fixes the value itself with an enum, a const or a default."""
+    props = schema.get("properties") if isinstance(schema, dict) and schema.get("type", "object") == "object" else None
+    if not isinstance(props, dict):
+        return None
+    ctx = _Ctx(schema)
+    required = _required(schema.get("required"), ctx)
+    for name, sub in list(props.items())[:_PROPS_MAX]:
+        if not isinstance(name, str) or name not in required \
+                or re.sub(r"[^a-z0-9]", "", name.lower()) not in _WORKDIR_NAMES:
+            continue
+        s, _ = _resolve(sub, ctx)
+        if _type(s) != "string" or s.get("_cycle") or s.get("enum") or "const" in s or s.get("default") is not None:
+            return None
+        examples = s.get("examples")
+        example = examples[0] if isinstance(examples, list) and examples and isinstance(examples[0], str) else None
+        return name, example if example is not None and len(example) <= _LITERAL_STR else WORKDIR
+    return None
+
+
 def baseline_call(tool: str, base: Baseline) -> PlannedCall:
     return PlannedCall(tool, "baseline", None, copy.deepcopy(base.args), None, None)
 

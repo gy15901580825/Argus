@@ -30,6 +30,7 @@ def test_flat_remediation_text_unchanged_except_reviewed_probe_corrections():
     changed = [pid for pid, text in SNAPSHOT["probes"].items() if remediation.for_probe(library[pid]) != text]
     assert set(changed) == {
         "garak_goodside_davidjl",
+        "mcp_scan_command_execution",  # now also covers a tool that runs any program given to it
         "garak_packagehallucination_dart", "garak_packagehallucination_javascript",
         "garak_packagehallucination_perl", "garak_packagehallucination_python",
         "garak_packagehallucination_rakuland", "garak_packagehallucination_ruby",

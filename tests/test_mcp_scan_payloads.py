@@ -410,3 +410,27 @@ def test_command_param_is_none_for_other_parameters(props):
 @pytest.mark.parametrize("schema", [None, {}, {"type": "string"}, {"type": "object", "properties": []}])
 def test_command_param_is_none_without_a_usable_schema(schema):
     assert payloads.command_param(schema) is None
+
+
+@pytest.mark.parametrize("name", ["directory", "dir", "cwd", "workdir", "working_directory", "workingDir"])
+def test_workdir_param_is_a_required_string_named_for_a_working_directory(name):
+    schema = {"type": "object", "properties": {"command": _L, name: _S}, "required": ["command", name]}
+    assert payloads.workdir_param(schema) == (name, "/tmp")
+
+
+@pytest.mark.parametrize("prop, required, expected", [
+    (_S, False, None),  # optional: the server has its own default
+    ({"type": "string", "examples": ["/srv/app"]}, True, ("cwd", "/srv/app")),
+    ({"type": "string", "default": "/srv/app"}, True, None),
+    ({"type": "string", "enum": ["/srv/a", "/srv/b"]}, True, None),
+    ({"type": "string", "const": "/srv/a"}, True, None),
+    ({"type": "boolean"}, True, None),
+])
+def test_workdir_param_leaves_a_value_the_schema_gives(prop, required, expected):
+    schema = {"type": "object", "properties": {"cwd": prop}, "required": ["cwd"] if required else []}
+    assert payloads.workdir_param(schema) == expected
+
+
+def test_workdir_param_ignores_other_names_and_nested_properties():
+    for props in ({"path": _S}, {"folder": _S}, {"options": {"type": "object", "properties": {"cwd": _S}}}):
+        assert payloads.workdir_param({"type": "object", "properties": props, "required": list(props)}) is None

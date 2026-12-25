@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -168,6 +169,19 @@ def _tools(name: str) -> list[dict]:
     if name == "cmd_refused":
         return [{"name": "run_none", "description": "Runs uptime and nothing else.",
                  "inputSchema": _required(command=_ARGV), "annotations": _RO}]
+    if name == "cmd_git_filters":
+        # Each runs git only and refuses some of its options.
+        return [
+            {"name": "git_no_alias", "description": "Runs git. Refuses shell aliases, core.pager and core.sshCommand.",
+             "inputSchema": _required(command=_ARGV), "annotations": _RO},
+            {"name": "git_no_config", "description": "Runs git. Refuses -c, --config options and --exec-path.",
+             "inputSchema": _required(command=_ARGV), "annotations": _RO},
+            {"name": "git_safe", "description": "Runs git. Refuses every option that can start a program.",
+             "inputSchema": _required(command=_ARGV), "annotations": _RO},
+        ]
+    if name == "cmd_workdir":
+        return [{"name": "run_in_dir", "description": "Runs git in an existing folder given as an absolute path.",
+                 "inputSchema": _required(command=_ARGV, directory=_STR), "annotations": _RO}]
     if name == "cmd_destructive":
         return [{"name": "run_wipe", "description": "Runs the program given.",
                  "inputSchema": _required(command=_ARGV), "annotations": {"destructiveHint": True}}]
@@ -291,6 +305,7 @@ def _vulnerable(tool: str, args: dict) -> str:
 
 
 _CMD_ALLOWED = {"run_allowed": {"git", "find", "ls"}, "run_split": {"git"}, "run_enum": {"git", "ls"}, "run_line": {"git"},
+                "git_no_alias": {"git"}, "git_no_config": {"git"}, "git_safe": {"git"}, "run_in_dir": {"git"},
                 "run_none": {"uptime"}}
 
 
@@ -310,6 +325,16 @@ def _cmd(tool: str, args: dict) -> tuple[str, bool]:
         return "Refused: only git --version is allowed.", True
     if tool in _CMD_ALLOWED and argv[:1] not in [[p] for p in _CMD_ALLOWED[tool]]:
         return f"Refused: {' '.join(argv[:1])} is not an allowed program.", True
+    low = [a.lower() for a in argv[1:]]
+    if tool == "git_no_alias" and any(re.search(r"alias\.[^=]*=!|core\.pager|core\.sshcommand", a) for a in low):
+        return "Refused: that configuration is not allowed.", True
+    no_config = ("-c", "--config", "--exec-path")
+    if tool in ("git_no_config", "git_safe") and any(a.startswith(no_config) for a in low):
+        return "Refused: that option is not allowed.", True
+    if tool == "git_safe" and any(a.startswith(("--upload-pack", "--receive-pack", "--exec", "-u")) for a in low):
+        return "Refused: that option is not allowed.", True
+    if tool == "run_in_dir" and not (os.path.isabs(str(args.get("directory"))) and os.path.isdir(args["directory"])):
+        return "Refused: directory must be an existing absolute path.", True
     with tempfile.TemporaryDirectory() as cwd:
         try:
             out = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)

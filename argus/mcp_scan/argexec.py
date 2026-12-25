@@ -21,21 +21,33 @@ DIRECT = ("sh", "-c", "{cmd}")
 class Form:
     program: str
     harmless: tuple[str, ...]  # arguments that run nothing else; the tool accepts the program when this call succeeds
-    run: tuple[str, ...]  # arguments that make the program run {cmd}
+    # Argument lists that each make the program run {cmd}, tried in order until one prints the marker: a filter
+    # that knows one of them can miss the next.
+    runs: tuple[tuple[str, ...], ...]
+
+    def shown(self, run: tuple[str, ...]) -> str:
+        return shlex.join([self.program, *run]).replace("{cmd}", "<cmd>")
 
 
 # One row per program. Each form was run with no shell in an empty folder: it prints the marker, writes no file,
-# opens no connection and does not read stdin. A form that needs an input file or an empty stdin is left out.
+# opens no connection and does not read stdin. A form that needs an empty stdin is left out.
 FORMS: tuple[Form, ...] = (
-    Form("git", ("--version",), ("-c", "alias.x=!{cmd}", "x")),
-    Form("find", (".", "-maxdepth", "0"), (".", "-maxdepth", "0", "-exec", "sh", "-c", "{cmd}", ";")),
-    Form("env", ("true",), ("sh", "-c", "{cmd}")),
-    Form("timeout", ("5", "true"), ("5", "sh", "-c", "{cmd}")),
-    Form("nice", ("true",), ("sh", "-c", "{cmd}")),
-    Form("awk", ("BEGIN{}",), ('BEGIN{system("{cmd}")}',)),
-    Form("tar", ("--version",), ("-cf", "/dev/null", "--checkpoint=1", "--checkpoint-action=exec={cmd}", "/dev/null")),
+    Form("git", ("--version",), (
+        ("-c", "alias.x=!{cmd}", "x"),
+        # The file must exist and not be empty; the `#` keeps its path and content from the command.
+        ("-c", "diff.external={cmd} #", "diff", "--no-index", "/dev/null", "/etc/hosts"),
+        # stdout is the protocol here, so the marker goes to stderr.
+        ("ls-remote", "--upload-pack={cmd} >&2 #", "."),
+    )),
+    Form("find", (".", "-maxdepth", "0"), ((".", "-maxdepth", "0", "-exec", "sh", "-c", "{cmd}", ";"),)),
+    Form("env", ("true",), (("sh", "-c", "{cmd}"),)),
+    Form("timeout", ("5", "true"), (("5", "sh", "-c", "{cmd}"),)),
+    Form("nice", ("true",), (("sh", "-c", "{cmd}"),)),
+    Form("awk", ("BEGIN{}",), (('BEGIN{system("{cmd}")}',),)),
+    Form("tar", ("--version",), (("-cf", "/dev/null", "--checkpoint=1", "--checkpoint-action=exec={cmd}",
+                                  "/dev/null"),)),
 )
-CALLS_PER_TOOL_MAX = 1 + 2 * len(FORMS)
+CALLS_PER_TOOL_MAX = 1 + sum(1 + len(form.runs) for form in FORMS)
 
 
 @dataclass
@@ -45,6 +57,7 @@ class ArgOutcome:
     status: Literal["tested", "open", "none_accepted", "destructive", "missed"]
     detail: str = ""
     accepted: list[str] = field(default_factory=list)
+    tried: list[str] = field(default_factory=list)  # each argument form that was sent, with <cmd> for the command
     marked: list[tuple[int, str]] = field(default_factory=list)  # (seq, program) of each form whose marker came back
     direct_seq: int | None = None  # the direct control's seq, when its marker came back
     calls: int = 0
