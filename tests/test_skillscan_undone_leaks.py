@@ -338,3 +338,26 @@ def test_written_file_is_named_from_the_folder_the_cd_left(tmp_path, first, wher
     definition, _, call = first.rpartition("; ")
     lines = [definition or ":", WRITE, call, "sh ../o.sh"]
     assert same(tmp_path, lines, [":", WRITE, "cd sub", "sh ../o.sh"], where) == "critical"
+
+
+# Accepted over-report: last parts of pipelines set two things that a later line uses together. Neither kind of shell runs
+# decoded text here, and the reader takes one thing from each kind.
+MIXED = {
+    "a file named by one variable and run through another": (
+        ["F=p", "G=q", "cat a | F=q", "cat a | G=p", f"{D} > $F", "sh $G"], [f"{D} > p", "sh q"], [f"{D} > q", "sh p"]),
+    "a decoded value and the program it is piped to": (
+        ["V=plain", "X=sh", f"cat a | V=$({D})", "cat a | X=cat", 'echo "$V" | $X'],
+        ["echo plain | sh"], [f"V=$({D})", 'echo "$V" | cat']),
+    "a function and the program it is piped to": (
+        ["f() { cat a; }", "X=sh", f"cat a | f() {{ {D}; }}", "cat a | X=cat", "f | $X"], ["cat a | sh"], [f"{D} | cat"]),
+}
+
+
+# Not the function case in a recipe line: a function there is read with less, with or without the last parts.
+@pytest.mark.parametrize("name,where", [(name, where) for name in MIXED for where in PLACES
+                                        if (name, where) != ("a function and the program it is piped to", "recipe")])
+def test_last_parts_that_set_two_things_used_together_are_reported(tmp_path, name, where):
+    lines, undone, kept = MIXED[name]
+    assert level(place(tmp_path / "a", undone, where)) is None
+    assert level(place(tmp_path / "b", kept, where)) is None
+    assert level(place(tmp_path / "c", lines, where)) == "critical"
