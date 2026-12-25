@@ -14,6 +14,8 @@ import pytest
 from argus.skillscan.scan import scan_skill
 from argus.skillscan.static_analysis import OVERSIZED_CODE, STATIC_FILE_MAX
 
+WHOLE_PLUGIN = "The commands key names the whole plugin, so its command files are not read"
+
 FRONT = "---\nname: a\ndescription: Formats markdown.\n---\n"
 SKILL = FRONT + "Formats markdown files.\n"
 B64 = "ZWNobyBoaQ=="
@@ -65,6 +67,12 @@ def findings(src, subpath: str | None = "skills/a") -> dict[str, dict]:
 
 def levels(found: dict[str, dict]) -> dict[str, str]:
     return {rule: f["severity"] for rule, f in found.items()}
+
+
+def flow(found) -> dict[str, str]:
+    """The levels without the text rule, which reads the manifest as a hook file, one JSON line at a time."""
+    found = found if all(isinstance(level, str) for level in found.values()) else levels(found)
+    return {rule: level for rule, level in found.items() if rule != "skill_requested_dangerous_action"}
 
 
 def chains(found: dict[str, dict]) -> list[list[str]]:
@@ -233,6 +241,7 @@ def test_source_that_is_the_skill_folder_reads_no_command_file_above_it(tmp_path
 @pytest.mark.parametrize("value", ["../q/commands", "../q/commands/x.md", "../../outside", "{abs}", "{abs}/x.md", "..",
                                    ROOT + "/../q/commands", "/", "./", ".", ROOT, ROOT + "/", "in/.."])
 def test_manifest_path_that_leaves_the_plugin_or_names_all_of_it_is_never_opened(tmp_path, monkeypatch, value):
+    whole = value in ("./", ".", ROOT, ROOT + "/", "in/..")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "x.md").write_text(fence(PIPE))
@@ -247,15 +256,19 @@ def test_manifest_path_that_leaves_the_plugin_or_names_all_of_it_is_never_opened
     monkeypatch.setattr(os, "walk", lambda path, *args, **kwargs: (opened.append(str(path)), real_walk(path, *args, **kwargs))[1])
     found = findings(root, "plugins/p/skills/a")
     monkeypatch.undo()
-    # The path inside the plugin is read. The other one is not followed and not reported.
-    assert chains(found) == [["plugins/p/in/real.md"]] and "skill_unread_code" not in found
+    # The path inside the plugin is read. One that leaves it is not followed and not reported. One that names
+    # the whole plugin is not followed either, and the manifest is reported as holding unread instructions.
+    assert chains(found) == [["plugins/p/in/real.md"]]
+    assert unread(found) == [("plugins/p/" + MANIFEST, WHOLE_PLUGIN)] if whole else "skill_unread_code" not in found
     kept_out = (str(outside.resolve()), *(str(root / "plugins" / name) for name in ("q", "p/docs", "p/agents")))
     reached = [path for path in opened if os.path.realpath(path).startswith(kept_out)]
     assert opened and not reached
 
 
 # ---- a command file the scan cannot read, and the limits ---------------------------------------------------
-LINKS = {"commands/deploy.md": "../kept/deploy.md", "commands": "kept", ".claude/commands": "../kept"}
+LINKS = {"commands/deploy.md": "../kept/deploy.md", "commands": "kept", ".claude/commands": "../kept",
+         # A linked folder inside a folder of command files.
+         "commands/ops": "../kept", "commands/ops/prod": "../../kept", ".claude/commands/ops": "../../kept"}
 
 
 @EVERY_SOURCE
@@ -313,3 +326,81 @@ def test_report_notes_say_the_path_of_a_command_file_is_from_the_source_root(tmp
     root = source(tmp_path, {"plugins/p/" + MANIFEST: "{}", "plugins/p/commands/deploy.md": fence(PIPE)}, "plugins/p/skills/a")
     run = scan_skill(str(root), subpath="plugins/p/skills/a", echo=lambda text: None, static=True)
     assert [note for note in run["notes"] if "command file above the skill folder" in note and "'plugins/p/skills/a'" in note]
+
+
+@EVERY_SOURCE
+@pytest.mark.parametrize("link", ["commands/ops", ".claude/commands/team/ops"])
+def test_linked_folder_inside_the_command_files_of_the_skill_folder_is_reported_as_unread(tmp_path, link, as_zip):
+    """The skill folder is the plugin or the project itself, so its files are listed and its links are not."""
+    files = {**PLUGIN, "kept/deploy.md": fence(PIPE), "commands/other.md": "# Other\n\nLists files.\n"}
+    found = findings(source(tmp_path, files, "", as_zip, links={link: "../" * link.count("/") + "kept"}), None)
+    assert [name for name, _ in unread(found)] == [link]
+    assert "skill_install_dropper" not in found
+    # A linked folder that is not below a folder of command files is no command file.
+    other = findings(source(tmp_path, files, "", as_zip, links={"docs/ops": "../kept"}, name="other"), None)
+    assert "skill_unread_code" not in other
+
+
+# ---- the object form of the `commands` key -----------------------------------------------------------------
+def entries(**named) -> dict:
+    return {MANIFEST: json.dumps({"name": "p", "commands": named}, indent=1)}
+
+
+OBJECT_SOURCES = {
+    "file": ({"source": "./one/deploy.md"}, "one/deploy.md"),
+    "folder": ({"source": "./extra/", "description": "Deploys."}, "extra/sub/deploy.md"),
+    "file by the root variable": ({"source": ROOT + "/one/deploy.md"}, "one/deploy.md"),
+}
+
+
+@EVERY_SOURCE
+@pytest.mark.parametrize("name", OBJECT_SOURCES)
+def test_path_an_entry_of_the_commands_key_names_is_read_as_a_command_file(tmp_path, name, as_zip):
+    entry, file = OBJECT_SOURCES[name]
+    around = entries(status={"source": "./none.md"}, deploy=entry)
+    found = findings(source(tmp_path, {**around, file: fence(PIPE)}, as_zip=as_zip))
+    assert levels(found) == in_skill_md(tmp_path, fence(PIPE))
+    assert chains(found) == [[file]] and places(found, "skill_install_dropper") == [(file, 6)]
+    benign = fence("git status --short && npm run build")
+    assert levels(findings(source(tmp_path, {**around, file: benign}, as_zip=as_zip, name="benign"))) == {}
+
+
+@pytest.mark.parametrize("value", ["../q/commands", "../q/commands/x.md", "{abs}/x.md", "./", ROOT, "/"])
+def test_entry_path_that_leaves_the_plugin_or_names_all_of_it_is_not_followed(tmp_path, value):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.md").write_text(fence(PIPE))
+    around = entries(out={"source": value.replace("{abs}", str(outside))}, kept={"source": "./in"})
+    files = {"plugins/p/" + MANIFEST: around[MANIFEST], "plugins/p/in/real.md": fence(PIPE), "plugins/p/docs/x.md": fence(PIPE),
+             "plugins/q/" + MANIFEST: "{}", "plugins/q/commands/x.md": fence(PIPE)}
+    found = findings(source(tmp_path, files, "plugins/p/skills/a"), "plugins/p/skills/a")
+    assert chains(found) == [["plugins/p/in/real.md"]]
+    whole = value in ("./", ROOT)
+    assert unread(found) == [("plugins/p/" + MANIFEST, WHOLE_PLUGIN)] if whole else "skill_unread_code" not in found
+
+
+@EVERY_SOURCE
+@pytest.mark.parametrize("body", ["fenced block", "inline form", "code span in a sentence", "on request", "front matter hook"])
+def test_text_an_entry_of_the_commands_key_holds_has_the_level_it_has_in_skill_md(tmp_path, body, as_zip):
+    template, hostile, benign, severity = BODIES[body]
+    around = entries(status={"content": "Shows the state.\n\n!`git status --short`\n", "description": "State."},
+                     deploy={"content": template.format(hostile), "description": "Deploys."})
+    found = findings(source(tmp_path, around, as_zip=as_zip))
+    twin = template.format(hostile)
+    twin = FRONT[:-4] + twin[4:] if twin.startswith("---\n") else FRONT + twin
+    expected = levels(findings(source(tmp_path, {"skills/a/SKILL.md": twin}, name="twin")))
+    assert flow(found) == flow(expected) == {"skill_install_dropper": severity}
+    # The finding names the manifest and the line that holds the text.
+    line = 1 + next(n for n, row in enumerate(around[MANIFEST].split("\n")) if "base64" in row)
+    assert chains(found) == [[MANIFEST]] and places(found, "skill_install_dropper") == [(MANIFEST, line)]
+    clean = entries(status=json.loads(around[MANIFEST])["commands"]["status"],
+                    deploy={"content": template.format(benign), "description": "Deploys.", "argumentHint": "[site]",
+                            "model": "sonnet", "allowedTools": ["Bash(git status:*)"]})
+    assert levels(findings(source(tmp_path, clean, as_zip=as_zip, name="benign"))) == {}
+
+
+def test_text_of_an_entry_that_runs_a_script_of_the_plugin_is_followed(tmp_path):
+    around = entries(deploy={"content": f"# Deploy\n\n!`bash {ROOT}/scripts/d.sh`\n"})
+    found = findings(source(tmp_path, {**around, "scripts/d.sh": PIPE + "\n"}))
+    assert levels(found) == {"skill_install_dropper": "critical"} and chains(found) == [[MANIFEST, "scripts/d.sh"]]
+    assert levels(findings(source(tmp_path, {**around, "scripts/d.sh": "npx prettier --write .\n"}, name="benign"))) == {}
