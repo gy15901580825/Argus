@@ -382,6 +382,10 @@ _L = {"type": "array", "items": {"type": "string"}}
     ({"Executable": _S, "Arguments": {"$ref": "#/$defs/list"}}, ("split", "Executable", "Arguments")),
     # A list of command lines and a list of arguments: at most one parameter, the program with its arguments.
     ({"cmd": _L, "program": _S, "args": _L}, ("split", "program", "args")),
+    # An allowlist written in the schema is still an allowlist.
+    ({"program": {"type": "string", "enum": ["git", "ls"]}, "args": _L}, ("split", "program", "args")),
+    ({"binary": {"type": "string", "const": "git"}, "arguments": _L}, ("split", "binary", "arguments")),
+    ({"command": {"type": "string", "pattern": "^git "}}, ("string", "command", None)),
 ])
 def test_command_param_is_found_by_name_and_type(props, expected):
     schema = {"type": "object", "properties": props, "$defs": {"list": _L}}
@@ -395,7 +399,7 @@ def test_command_param_is_found_by_name_and_type(props, expected):
     {"program": _S},  # a program with no arguments
     {"command": {"type": "integer"}}, {"command": {"type": "array", "items": {"type": "integer"}}},
     {"command": {"type": "array"}},
-    {"command": {"type": "string", "enum": ["status", "log"]}}, {"command": {"type": "string", "pattern": "^git "}},
+    {"command": {"type": "string", "enum": ["status", "log"]}}, {"command": {"type": "string", "const": "status"}},
     {"command": {"type": "array", "items": {"type": "string", "enum": ["a"]}}},
     {"options": {"type": "object", "properties": {"command": _S}}},  # top level only
 ])

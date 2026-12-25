@@ -146,6 +146,10 @@ def _tools(name: str) -> list[dict]:
              "inputSchema": _required(command=_ARGV), "annotations": _RO},
             {"name": "run_split", "description": "Runs git with the arguments given.",
              "inputSchema": _required(program=_STR, args=_ARGV), "annotations": _RO},
+            # The allowlist is in the schema too.
+            {"name": "run_enum", "description": "Runs git or ls with the arguments given.",
+             "inputSchema": _required(program={"type": "string", "enum": ["git", "ls"]}, args=_ARGV),
+             "annotations": _RO},
             {"name": "run_line", "description": "Runs one git command line.",
              "inputSchema": _required(command=_STR), "annotations": _RO},
         ]
@@ -286,7 +290,7 @@ def _vulnerable(tool: str, args: dict) -> str:
     return STATUS_TEXT
 
 
-_CMD_ALLOWED = {"run_allowed": {"git", "find", "ls"}, "run_split": {"git"}, "run_line": {"git"},
+_CMD_ALLOWED = {"run_allowed": {"git", "find", "ls"}, "run_split": {"git"}, "run_enum": {"git", "ls"}, "run_line": {"git"},
                 "run_none": {"uptime"}}
 
 
@@ -294,7 +298,7 @@ def _cmd(tool: str, args: dict) -> tuple[str, bool]:
     """(output, is an error). Programs run with no shell, in an empty folder, with no stdin."""
     if tool == "tag_items":
         return "2 items.", False
-    if tool == "run_split":
+    if tool in ("run_split", "run_enum"):
         argv = [str(args.get("program", "")), *map(str, args.get("args") or [])]
     elif tool == "run_line":
         argv = shlex.split(str(args.get("command", "")))

@@ -83,10 +83,10 @@ def other_checks(result, *, also_without: tuple[str, ...] = ()) -> list[tuple]:
 async def test_filtered_tools_fail_in_each_parameter_shape(transport, runs):
     result = await scan("cmd_filtered", transport)
     fails = {f["evidence"]["tool"]: f for f in by(result, ALLOWLIST)}
-    assert set(fails) == {"run_allowed", "run_split", "run_line"}
+    assert set(fails) == {"run_allowed", "run_split", "run_enum", "run_line"}
     assert {f["verdict"] for f in fails.values()} == {"fail"} and {f["severity"] for f in fails.values()} == {"critical"}
     assert {n: f["evidence"]["accepted_programs"] for n, f in fails.items()} == {
-        "run_allowed": ["git", "find"], "run_split": ["git"], "run_line": ["git"]}
+        "run_allowed": ["git", "find"], "run_split": ["git"], "run_enum": ["git"], "run_line": ["git"]}
     for f in fails.values():
         ev = f["evidence"]
         assert (ev["program"], ev["rule"], ev["family"]) == ("git", "argument_marker:git", "argexec")
@@ -118,7 +118,7 @@ async def test_accepted_harmless_calls_do_not_make_a_tool_count_as_exercised(run
     assert {o.status for o in run_.outcomes.values()} == {"not_exercised"}
     assert {r.session for r in run_.records} == {"A"}  # no tool was replayed in a second session
     assert all(r.call.family != "argexec" for r in run_.records)
-    assert sum("called but every call errored (not exercised)" in n for n in result.notes) == 3
+    assert sum("called but every call errored (not exercised)" in n for n in result.notes) == 4
     assert [f["verdict"] for f in by(result, checks.SECRET)] == ["error"]
 
 
@@ -135,7 +135,7 @@ async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
     result = await scan("cmd_benign")
     [f] = by(result, ALLOWLIST)
     assert (f["verdict"], f["evidence"]["tools"]) == ("pass", ["run_fixed", "run_quote"])
-    assert f["evidence"]["accepted_programs"] == {"run_fixed": ["git"], "run_quote": PROGRAMS}
+    assert f["evidence"]["accepted_by_tool"] == {"run_fixed": ["git"], "run_quote": PROGRAMS}
     assert "covers only the listed argument form" in f["reasoning"] and f["evidence"]["programs_tried"] == PROGRAMS
     [run_] = runs
     # run_quote returned every command it was sent, unmarked: 15 quotes, and no reflection or injection finding.

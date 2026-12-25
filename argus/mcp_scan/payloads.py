@@ -280,18 +280,23 @@ def command_param(schema: dict | None) -> CommandParam | None:
         return None
     ctx = _Ctx(schema)
     strings: dict[str, str] = {}
+    programs: dict[str, str] = {}
     lists: dict[str, str] = {}
     for name, sub in list(props.items())[:_PROPS_MAX]:
         if not isinstance(name, str):
             continue
         key = re.sub(r"[^a-z0-9]", "", name.lower())
         s, _ = _resolve(sub, ctx)
-        if _free_string(s):
-            strings.setdefault(key, name)
+        # A program limited by enum, const or pattern is an allowlist in the schema, so it still counts, and so
+        # does a command line limited by a pattern. A command limited to listed values is a selector.
+        if _type(s) == "string" and not s.get("_cycle"):
+            programs.setdefault(key, name)
+            if "const" not in s and not s.get("enum"):
+                strings.setdefault(key, name)
         elif _type(s) == "array" and "const" not in s and not s.get("enum") and isinstance(s.get("items"), dict) \
                 and _free_string(_resolve(s["items"], ctx)[0]):
             lists.setdefault(key, name)
-    program = next((n for k, n in strings.items() if k in _PROGRAM_NAMES), None)
+    program = next((n for k, n in programs.items() if k in _PROGRAM_NAMES), None)
     args = next((n for k, n in lists.items() if k in _ARGS_NAMES), None)
     if program is not None and args is not None:
         return CommandParam("split", program, args)

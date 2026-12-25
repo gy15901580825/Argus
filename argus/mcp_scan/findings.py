@@ -235,7 +235,7 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
                             reasoning=f"no marker came back from {len(passed)} tool(s); this covers only the listed "
                                       f"argument form of each accepted program ({', '.join(programs)})",
                             evidence=ctx.evidence(tools=names, items=names, programs_tried=programs,
-                                                  accepted_programs={show_text(n): list(outs[n].accepted)
+                                                  accepted_by_tool={show_text(n): list(outs[n].accepted)
                                                                      for n in passed})))
     if missed:
         items = [f"{show_text(n)}: {d}" for n, d in missed]
