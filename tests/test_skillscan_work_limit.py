@@ -192,8 +192,8 @@ OVER = {
                                               + filler(1.05, QUARTER) + "`)\n"}, "run.js",
                                              "skill_install_dropper"),
     "the commands of the instructions": ({"SKILL.md": fence(*fences(1.05, QUARTER))}, "SKILL.md", "skill_unread_code"),
-    # What a shell command inside a Python file found before the limit is not kept: its place is one in the
-    # command, not in the file.
+    # This is the documented limit, that what a shell command inside a Python file found before the limit is
+    # not kept, and the case changes when a later change keeps those findings.
     "a shell command in a Python file, the decode pipe first": (
         {"SKILL.md": fence("python3 run.py"), "run.py": "import os\nos.system('''" + PIPE + "\n"
          + filler(1.05, QUARTER) + "''')\n"}, "run.py", "skill_install_dropper"),
@@ -237,11 +237,12 @@ def test_hit_of_the_reading_with_unset_variables_empty_is_kept_at_the_limit():
 
 
 def test_commands_in_a_folder_that_grows_count_more_steps_as_it_grows():
-    """Each subshell leaves the reader one folder deeper, and each lookup from a long folder takes longer. The
-    steps follow: twice the lines take more than twice the steps."""
+    """A command run from a longer folder counts more steps, as each lookup from a long folder takes longer.
+    Each pair of lines moves one folder deeper and runs a command there, so twice the lines take more than
+    twice the steps: 2.15 times here, and 2.00 times with no count for the folder."""
     def script(lines: int) -> str:
-        return "".join(f"(cd d{n}; cat a) | {{ grep x; wc -l; }} > o{n} 2>&1\n" for n in range(lines))
-    assert steps(script(6000)) > 2.1 * steps(script(3000))
+        return "".join(f"cd d{n}\ncat a\n" for n in range(lines))
+    assert steps(script(4000)) > 2.08 * steps(script(2000))
 
 
 def test_data_file_from_a_place_never_read_is_reported_when_the_limit_ends_the_script(tmp_path, quarter):
