@@ -202,6 +202,7 @@ class _Shell:
         scopes: list[tuple[Command, bool, Command]] = []
         joint = False  # `&&` or `||` was the last thing read: the list goes on in the next line.
         joined = False  # The command stands after the `|` of a subshell.
+        inside = False  # The command is the first of a subshell that is a part of a pipeline, and no part itself.
 
         def track() -> None:
             nonlocal tracking, parts
@@ -211,7 +212,7 @@ class _Shell:
                 parts.nest = [-1] * (len(parts.opened) + len(parens))
 
         def end_command(end_pipeline: bool, defines: bool = False) -> None:
-            nonlocal command, pipeline, blocks, parts, head, tail, joined
+            nonlocal command, pipeline, blocks, parts, head, tail, joined, inside
             if command is not None:
                 first = command.words[0] if command.words else ""
                 worded = first in _MARKED  # Most commands are not, and need none of the checks on the word.
@@ -222,7 +223,7 @@ class _Shell:
                     parts = self.mark(command, first, defines, parts or _Parts(), len(pipelines), not pipeline,
                                       tracking)
                 grew = (len(parts.opened) if parts is not None else 0) - grew
-                fed, joined, tail = bool(pipeline) or joined, False, command
+                fed, joined, inside, tail = bool(pipeline) and not inside or joined, False, False, command
                 if grew < 0 and scopes:
                     # { ...; } | P, P | { ...; }: the compound command that ends here is a part of a pipeline.
                     opener, undone, head = scopes.pop()
@@ -298,7 +299,7 @@ class _Shell:
                     parens.append(self.groups)
                     starts.append(len(pipelines))
                     heads.append(head)
-                    head, joint = None, False
+                    head, joint, inside = None, False, bool(pipeline)
                     if parts is not None and parts.function:
                         parts.bodies[len(parens)] = parts.function
                         parts.function = ""

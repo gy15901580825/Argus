@@ -194,6 +194,10 @@ STILL_FOLLOWED = {
     "cd and run in one subshell, piped": ["(cd sub && sh k.sh) | cat"],
     "cd and run in one piped group": ["{ cd sub; sh k.sh; } | cat"],
     "cd and run in a group after a pipe": ["cat a | { cd sub; sh k.sh; }"],
+    "cd and run in a subshell after a pipe": ["cat a | (cd sub; sh k.sh)"],
+    "cd and run in a subshell after a pipe, and-list": ["cat a | (cd sub && sh k.sh)"],
+    "group and run in a subshell after a pipe": ["cat a | ( { cd sub; }; sh k.sh )"],
+    "cd and run in a subshell in a subshell after a pipe": ["cat a | ( (cd sub; sh k.sh) )"],
     "cd and run in one list in the background": ["cd sub && sh k.sh &"],
     "cd and run in one substitution": ["echo $(cd sub; sh k.sh)"],
     "cd and run in a piped loop": ["cat a | while read l; do cd sub; sh k.sh; done"],
@@ -234,9 +238,19 @@ def test_cd_that_holds_for_the_run_is_followed(tmp_path, name):
 
 @pytest.mark.parametrize("where", PLACES)
 @pytest.mark.parametrize("name", ["cd and run in one subshell", "cd and run in one substitution",
+                                  "cd and run in a subshell after a pipe",
                                   "subshell after a kept cd", "group, redirected"])
 def test_cd_that_holds_is_followed_in_each_place(tmp_path, name, where):
     assert levels(place(tmp_path, STILL_FOLLOWED[name], where)) == CRITICAL
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("inner", ["cd ../other; sh k.sh", "cd ../other && sh k.sh", "{ cd ../other; }; sh k.sh"])
+def test_cd_in_a_subshell_after_a_pipe_holds_inside_it(tmp_path, inner, where):
+    """The subshell is the part of the pipeline, not its first command: the run is in the folder of that `cd`
+    under every shell, and the k.sh there is harmless."""
+    found = place(tmp_path / "a", ["cd sub", "cat a | (" + inner + ")"], where)
+    assert levels(found) == levels(place(tmp_path / "b", [":", "sh k.sh"], where))
 
 
 HARMLESS = {
