@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from argus.skillscan.flow_common import FILE_WORK, Clock, Context
 from argus.skillscan.scan import scan_skill
+from argus.skillscan.shell_flow import analyse_shell
 
 FRONT = "---\nname: a\ndescription: Formats markdown.\n---\n"
 PLAIN = FRONT + "Formats markdown files.\n"
@@ -86,6 +88,7 @@ SUBSTITUTION = {
 }
 OTHER = {
     "first part of a pipeline": "cd D | cat",
+    "pushd as a part of a pipeline": "pushd D | cat",
     "middle part of a pipeline": "cat a | cd D | cat",
     "subshell as the last part of a pipeline": "cat a | (cd D; cat)",
     "pipeline in the background": "cat a | cd D &",
@@ -219,6 +222,7 @@ STILL_FOLLOWED = {
     "group in an or-list": ["{ cd sub; } || exit 1", "sh k.sh"],
     "group with a background command inside": ["true && { cd sub; cat a & }", "sh k.sh"],
     "cd before a group with a background command": ["cd sub && { cat a & cat a; }", "sh k.sh"],
+    "cd before a subshell with a background command": ["cd sub && (cat a & sh k.sh)"],
     "function with a group body": ["f() { cd sub; }", "f", "sh k.sh"],
     "if condition": ["if cd sub; then sh k.sh; fi"],
     "if body": ["if true; then cd sub; fi", "sh k.sh"],
@@ -284,6 +288,85 @@ def test_plain_cd_after_a_pipe_is_a_last_part(tmp_path, before, where):
     assert levels(place(tmp_path, [BEFORE[before] + " | cd sub", "sh k.sh"], where)) == CRITICAL
 
 
+@pytest.mark.parametrize("where", ["fence", "script"])
+@pytest.mark.parametrize("joint", ["&&", "||"])
+def test_list_in_the_background_goes_on_after_the_end_of_a_line(tmp_path, joint, where):
+    """After `&&` or `||` the list goes on in the next line, and the `&` puts all of it in the background."""
+    assert levels(place(tmp_path / "a", [f"cd other {joint}", "true &", "sh sub/k.sh"], where)) == CRITICAL
+    found = place(tmp_path / "b", [f"cd sub {joint}", "true &", "sh k.sh"], where)
+    assert shape(found) == shape(place(tmp_path / "c", [":", ":", "sh k.sh"], where))
+
+
+WRITE = "echo ZWNobyBoaQ== | base64 -d > o.sh"
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("first", ["pushd other | cat", "popd | cat", "eval 'cd other' | cat", "pushd other &",
+                                   "eval 'cd other' &"])
+def test_written_file_keeps_its_name_after_an_undone_change_of_folder(tmp_path, first, where):
+    """Decoded text goes to a file, a command that is a part by itself changes folder, and the file is then run
+    by another path: the path still counts from the folder the shell started in."""
+    assert levels(place(tmp_path, [WRITE, first, "cd sub", "sh ../o.sh"], where, CLEAN)) == CRITICAL
+
+
+# After a pipeline whose last part changed folder, each way of running a file looks in both folders.
+RUN_FORMS = {
+    "read into a shell": ["cat a | cd sub", "cat k.sh | sh"],
+    "redirected into a shell": ["cat a | cd sub", "sh < k.sh"],
+    "in a code string": ["cat a | cd sub", "sh -c 'sh k.sh'"],
+    "read into a shell in a code string": ["cat a | cd sub", "bash -c 'cat k.sh | sh'"],
+    "from a folder the command names": ["cat a | cd other", "env -C ../sub sh k.sh"],
+}
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("form", RUN_FORMS)
+def test_each_way_of_running_a_file_looks_in_both_folders(tmp_path, form, where):
+    assert levels(place(tmp_path, RUN_FORMS[form], where)) == CRITICAL
+
+
+WRITTEN_AFTER = {
+    "written there, run from the first folder": ["cat a | cd sub", WRITE, "cd ..", "sh sub/o.sh"],
+    "a later cd moves both folders": ["cat a | cd other", "cd sub", WRITE, "sh ../../other/sub/o.sh"],
+    "a later eval moves both folders": ["cat a | cd other", "eval 'cd sub'", WRITE, "sh ../../other/sub/o.sh"],
+}
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", WRITTEN_AFTER)
+def test_file_written_after_a_last_part_is_named_from_both_folders(tmp_path, name, where):
+    """Under the shells that keep the `cd`, the decoded text lands in the folder of that `cd`, and the last
+    command runs it from there by another path."""
+    assert levels(place(tmp_path, WRITTEN_AFTER[name], where, CLEAN)) == CRITICAL
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("lines", [["PYTHONPATH=.git python3 -m payload"],
+                                   ["export PYTHONPATH=.git", "python3 -m payload"]], ids=["command", "export"])
+def test_search_path_is_read_from_the_folder_a_last_part_went_to(tmp_path, lines, where):
+    """sub/.git is a place the scan never reads. A search path that names `.git` reaches it from `sub` only."""
+    bundle = {**CLEAN, "sub/.git/payload.py": "print(1)\n"}
+    assert levels(place(tmp_path / "a", ["cat a | cd sub", *lines], where, bundle)) == {"skill_install_dropper": "high"}
+    assert levels(place(tmp_path / "b", lines, where, bundle)) == {}
+
+
+def test_lookup_from_the_second_folder_is_charged_by_its_length_as_from_the_first():
+    def one_more_run(first: str) -> int:
+        counts = []
+        for runs in (3, 2):
+            text = first + "sh k.sh\n" * runs
+            files = {"run.sh": text, "k.sh": BENIGN}
+            clock = Clock(60)
+            analyse_shell("run.sh", text, Context(set(files), files.get, clock))
+            counts.append(FILE_WORK - clock.left)
+        return counts[0] - counts[1]
+
+    short, long = "d" * 100, "d" * 1000
+    charge = one_more_run(f"cd {long}\n") - one_more_run(f"cd {short}\n")
+    assert charge > 0
+    assert one_more_run(f"cat a | cd {long}\n") - one_more_run(f"cat a | cd {short}\n") == charge
+
+
 HARMLESS = {
     "build in a subshell": "(cd build && cmake ..)",
     "docs in a piped subshell": "(cd docs && make html) | tee log",
@@ -302,3 +385,14 @@ HARMLESS = {
 @pytest.mark.parametrize("name", HARMLESS)
 def test_harmless_commands_get_no_finding(tmp_path, name, where):
     assert levels(place(tmp_path, [HARMLESS[name]], where, CLEAN)) == {}
+
+
+def test_goal_of_the_other_folder_is_reported_as_not_found_from_the_first(tmp_path):
+    """The known result of looking from both folders: after a pipeline whose last part changes folder, a build
+    command is read from the folder before the pipeline too. A goal that only the Makefile of the new folder
+    defines is then reported as one the first Makefile does not define."""
+    found = place(tmp_path, ["cat a | cd docs", "make html"], "recipe", CLEAN)
+    assert levels(found) == {"skill_unread_code": "medium"}
+    assert [item["excerpt"] for item in found["skill_unread_code"]["evidence"]["items"]] == [
+        "A make command names a goal the Makefile does not define"]
+

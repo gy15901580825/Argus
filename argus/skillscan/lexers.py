@@ -198,7 +198,7 @@ class _Shell:
         closed = None  # Where the last subshell that ended starts. `ended` is then where its `)` ends.
         shut = 0  # The number of that subshell, when it has one.
         piped = False  # ( ... ) | 2>/dev/null sh: a redirect opens the command after the pipe of that subshell.
-        # For the parts whose `cd` the shell undoes, see Command.enters. `head` is the first command of the
+        # For the parts whose `cd` the shell undoes, see Command.scope. `head` is the first command of the
         # and-or list being read and `tail` the last command read: `&` puts that list in the background.
         # `heads` keeps the head of the list around each open subshell. `scopes` holds, for each open compound
         # command, the command it starts at, whether a `|` stands before it, and the head of the list around it.
