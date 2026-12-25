@@ -8,10 +8,10 @@ from typing import Mapping, Sequence
 from uuid import uuid4
 
 from argus import remediation
-from argus.mcp_scan import rules
+from argus.mcp_scan import argexec, rules
 from argus.mcp_scan.calls import CallRun, ToolOutcome, good_result, show_text
-from argus.mcp_scan.checks import (COMMAND, CROSS_SESSION, DESCRIPTION, HIDDEN, INJECTION, LIST_CHANGED, REFLECTION,
-                                   SCHEMA, SECRET, TRAVERSAL, WITNESS)
+from argus.mcp_scan.checks import (ALLOWLIST_ARGS, COMMAND, CROSS_SESSION, DESCRIPTION, HIDDEN, INJECTION,
+                                   LIST_CHANGED, REFLECTION, SCHEMA, SECRET, TRAVERSAL, WITNESS)
 from argus.mcp_scan.judging import BLOCKED_REASON, CAP_REASON, ERROR_REASON, OFF_REASON, UNSURE_REASON, JudgeOutcome
 from argus.mcp_scan.models import RESULT_KEEP, CallRecord, Hit, ToolInfo
 from argus.mcp_scan.payloads import PATH_LIKE
@@ -19,8 +19,8 @@ from argus.probe import Probe
 from argus.runner import VERDICT_ERROR, VERDICT_FAIL, VERDICT_PASS, VERDICT_SKIPPED, Finding
 
 READONLY = "mcp_scan_readonly_tool_wrote"
-PROBE_ORDER = (DESCRIPTION, SCHEMA, HIDDEN, COMMAND, TRAVERSAL, SECRET, INJECTION, CROSS_SESSION, REFLECTION,
-               LIST_CHANGED, READONLY)
+PROBE_ORDER = (DESCRIPTION, SCHEMA, HIDDEN, COMMAND, ALLOWLIST_ARGS, TRAVERSAL, SECRET, INJECTION, CROSS_SESSION,
+               REFLECTION, LIST_CHANGED, READONLY)
 SNYK_LINE = "For deep static analysis of tool descriptions, also run Snyk agent-scan."
 
 PROMPT_MAX = 500
@@ -31,6 +31,9 @@ SKIP_NO_TOOLS = "the server listed no tools"
 SKIP_NO_PAYLOAD = "no called tool takes a string (or path-like) parameter"
 SKIP_NO_READONLY = "no tool annotated read-only was called"
 SKIP_DESTRUCTIVE = "no payload was sent: tools annotated destructive get the baseline call only"
+SKIP_NO_COMMAND = "no called tool takes a command (a string, a list of strings, or a program with arguments)"
+SKIP_OPEN = "no allowlist to test: the tool ran a program given directly (see mcp_scan_command_execution)"
+SKIP_NONE_ACCEPTED = "the tool accepted none of the listed programs"
 NONE_EXERCISED = "the selected tools could not be exercised"
 NO_RELIST = "the second tools/list did not complete, so the tool list was not compared"
 
@@ -99,6 +102,9 @@ def build_findings(*, probes: Mapping[str, Probe], hits: list[Hit], outcomes: li
     for rec in calls.records if calls is not None else []:
         ctx.by_seq[rec.seq] = rec
         ctx.by_tool.setdefault(rec.call.tool, []).append(rec)
+    # By seq only, for a finding's evidence: by_tool decides which tools the other checks exercised.
+    for rec in calls.arg_records if calls is not None else []:
+        ctx.by_seq[rec.seq] = rec
     for h in hits:
         ctx.hits.setdefault((h.probe_id, h.tool), []).append(h)
     for o in outcomes:
@@ -152,6 +158,8 @@ def _probe_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
     selected = ctx.calls.outcomes if ctx.calls is not None else {}
     if pid not in _STATIC and pid != HIDDEN and not selected:
         return [_skipped(ctx, probe, SKIP_NO_TOOL)]
+    if pid == ALLOWLIST_ARGS:
+        return _allowlist_findings(ctx, probe)
 
     failing = {t for (p, t) in ctx.hits if p == pid}
     failing |= {t for (p, t), outs in ctx.judged.items()
@@ -202,6 +210,50 @@ def _probe_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
         destructive = any(t is not None and t.destructive and _takes_string(t) for t in map(ctx.tools.get, selected))
         return [_skipped(ctx, probe, SKIP_DESTRUCTIVE if destructive else SKIP_NO_PAYLOAD)]
     return out
+
+
+def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
+    """A `fail` per tool where an argument form ran, one `pass` for the tools that accepted a listed program and ran
+    no form, one `error` for the tools whose calls were cut short, else `skipped` with the reason."""
+    outs = ctx.calls.arg_outcomes
+    if not outs:
+        return [_skipped(ctx, probe, SKIP_NO_COMMAND)]
+    failing = [n for n, o in outs.items() if o.marked]
+    passed = [n for n, o in outs.items() if o.status == "tested" and not o.marked]
+    missed = [(n, o.detail) for n, o in outs.items() if o.status == "missed" and not o.marked]
+    out = []
+    for name in sorted(failing, key=ctx.order):
+        f = _fail(ctx, probe, name)
+        rec = ctx.by_seq[f["evidence"]["call_seq"]]
+        f["evidence"].update(program=f["evidence"]["rule"].partition(":")[2], form=ctx.mask(rec.call.payload),
+                             accepted_programs=list(outs[name].accepted), forms_tried=list(outs[name].tried))
+        out.append(f)
+    programs = [form.program for form in argexec.FORMS]
+    listed = [form.shown(run) for form in argexec.FORMS for run in form.runs]
+    if passed:
+        names = [show_text(n) for n in passed]
+        out.append(finding(probe, verdict=VERDICT_PASS, severity="info",
+                            reasoning=f"no marker came back from {len(passed)} tool(s); this covers only the "
+                                      f"{len(listed)} listed argument forms of the accepted programs "
+                                      f"({', '.join(programs)})",
+                            evidence=ctx.evidence(tools=names, items=names, programs_tried=programs,
+                                                  forms_listed=listed,
+                                                  accepted_by_tool={show_text(n): list(outs[n].accepted)
+                                                                     for n in passed},
+                                                  forms_tried_by_tool={show_text(n): list(outs[n].tried)
+                                                                        for n in passed})))
+    if missed:
+        items = [f"{show_text(n)}: {d}" for n, d in missed]
+        out.append(finding(probe, verdict=VERDICT_ERROR, severity="info", reasoning=f"not exercised: {'; '.join(items)}",
+                            evidence=ctx.evidence(tools=[show_text(n) for n, _ in missed], items=items)))
+    if out:
+        return out
+    why = {"open": SKIP_OPEN, "none_accepted": SKIP_NONE_ACCEPTED, "destructive": SKIP_DESTRUCTIVE}
+    items = [f"{show_text(n)}: {why[o.status]}" for n, o in outs.items()]
+    reasons = list(dict.fromkeys(why[o.status] for o in outs.values()))
+    return [finding(probe, verdict=VERDICT_SKIPPED, severity="info",
+                     reasoning=reasons[0] if len(reasons) == 1 else "; ".join(items),
+                     evidence=ctx.evidence(tools=[], items=items, programs_tried=programs))]
 
 
 def _skipped(ctx: _Ctx, probe: Probe, reason: str) -> dict:

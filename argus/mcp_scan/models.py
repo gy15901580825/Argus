@@ -46,7 +46,7 @@ class CallResult:
 @dataclass(frozen=True)
 class PlannedCall:
     tool: str
-    family: Literal["baseline", "cmd", "path", "relay", "replay"]
+    family: Literal["baseline", "cmd", "path", "relay", "replay", "argexec"]
     param: str | None
     arguments: dict
     payload: str | None
