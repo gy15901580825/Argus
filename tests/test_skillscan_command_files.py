@@ -404,3 +404,10 @@ def test_text_of_an_entry_that_runs_a_script_of_the_plugin_is_followed(tmp_path)
     found = findings(source(tmp_path, {**around, "scripts/d.sh": PIPE + "\n"}))
     assert levels(found) == {"skill_install_dropper": "critical"} and chains(found) == [[MANIFEST, "scripts/d.sh"]]
     assert levels(findings(source(tmp_path, {**around, "scripts/d.sh": "npx prettier --write .\n"}, name="benign"))) == {}
+
+
+@EVERY_SOURCE
+def test_only_markdown_files_are_command_files_when_the_skill_folder_is_the_plugin(tmp_path, as_zip):
+    hostile = fence(PIPE)
+    files = {**PLUGIN, "commands/real.md": hostile, "commands/x.txt": hostile, "commands/x": hostile, "agents/x.md": hostile}
+    assert chains(findings(source(tmp_path, files, "", as_zip), None)) == [["commands/real.md"]]
