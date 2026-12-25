@@ -747,7 +747,7 @@ class _Flow:
     def __init__(self, path: str, text: str, ctx: Context, folder: str, nesting: int = 0, bare: bool = True):
         self.path, self.text, self.ctx, self.nesting, self.bare = path, text, ctx, nesting, bare
         self.home = folder  # Where the script file lives.
-        self.cwd = folder
+        self.cwd = folder   # The folder a bundled file is looked for in. It goes back wherever `where` does.
         self.vars: set[str] = set()   # Variables that hold decoded data.
         self.values: dict[str, str] = {}    # What an assignment on a line of its own gave a variable.
         self.exported: dict[str, str] = {}  # The variables the shell exported, for a build command it runs.
@@ -764,9 +764,11 @@ class _Flow:
         self.added = [0]  # What the names beyond the words of the writes take, in a list the code strings share.
         # The folder the shell is in, for naming those files: a path from the folder it started in, from / or
         # from ~, or None after a `cd` the reader cannot name. `left` holds, for each open subshell, its
-        # number and the folder to go back to when it ends.
+        # number and the folders to go back to when it ends. `parts` holds, for each open part of a pipeline
+        # or list in the background, how many subshells were open where it starts, and the folders there.
         self.where: str | None = "."
-        self.left: list[tuple[int, str | None]] = []
+        self.left: list[tuple[int, str | None, str]] = []
+        self.parts: list[tuple[int, str | None, str]] = []
         # What a function writes to its output when called, as `pipeline` returns it.
         self.functions: dict[str, int] = {}
         # For the script being read: the indices of its pipelines so far that wrote decoded data to their
@@ -790,11 +792,11 @@ class _Flow:
 
     def opaque_word(self, word: str, subs: list[Script]) -> bool:
         opaque = False
-        kept = self.where, self.left  # A `cd` in a substitution ends with it.
+        kept = self.where, self.left, self.cwd  # A `cd` in a substitution ends with it.
         for script in subs:
             self.left = []
             opaque |= self.script(script)
-            self.where, self.left = kept
+            self.where, self.left, self.cwd = kept
         if self.vars and "$" in word:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
@@ -915,16 +917,19 @@ class _Flow:
         source = packed = False  # Decoded data comes down the pipe, and only from programs that unpack.
         own = False  # A command of this pipeline put it there: not only the input of the shell.
         previous: Invocation | None = None
+        ends = 0  # Parts that end with the command before this one: see Command.leaves.
         for command in pipeline:
             words = command.words
             mark = command.mark
+            if ends:
+                self.back(ends)
             if self.ctx.clock.left < 0:  # Here and not once a pipeline: one pipeline can be most of a file.
                 raise WorkLimit
             self.ctx.clock.left -= (_FOLLOWED_WORK + _WORD_WORK * len(words) + _REDIRECT_WORK * len(command.redirects)
                                     + (_PART_WORK if mark is not None else 0))
             depth, group = command.group
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
-                self.where = self.left.pop()[1]  # A subshell ended, and its `cd` with it.
+                _, self.where, self.cwd = self.left.pop()  # A subshell ended, and its `cd` with it.
             given = 0  # 3 or 4: the command reads decoded data through a redirect of the part it stands in.
             if mark is None:
                 if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
@@ -961,7 +966,10 @@ class _Flow:
                         if level and len(self.inputs) < 65536:
                             self.inputs[part] = level
             while len(self.left) < depth:
-                self.left.append((group, self.where))
+                self.left.append((group, self.where, self.cwd))
+            for _ in range(command.enters):
+                self.parts.append((len(self.left), self.where, self.cwd))
+            ends = command.leaves
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             if self.held and (tainted := self.held.pop(command, None)) is not None:
                 redirects = [(operator, word, each) for (operator, word, _), each in zip(command.redirects, tainted)]
@@ -1123,7 +1131,15 @@ class _Flow:
                         if into or program != "dd":  # mv k bin: bin/k when bin is a folder.
                             self.wrote(posixpath.join(target[0], posixpath.basename(word)), target[1], copy=True)
             previous = found
+        if ends:
+            self.back(ends)
         return 0 if not own else 1 if packed else 2
+
+    def back(self, count: int) -> None:
+        """This many parts of a pipeline or lists in the background ended: the folder is the one before the
+        outermost of them, and the subshells opened inside are over."""
+        depth, self.where, self.cwd = self.parts[-count]
+        del self.parts[-count:], self.left[depth:]
 
     def reads(self, holder: Command) -> int:
         """A redirect of a group, a subshell or a compound command gives it decoded data as input: 3 from a
