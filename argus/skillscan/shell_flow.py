@@ -63,6 +63,11 @@ _LINE_WORK, _FOLLOWED_WORK, _INNER_WORK = WORK["line"], WORK["followed"], WORK["
 _PART_WORK = WORK["part"]
 _FOLDER_SHIFT = 7  # A step of the work limit for each 128 characters of the folder a command runs in.
 _SPACE = re.compile(r"\s")
+_UNSET = object()   # In the record of what a part changed: the name had no entry before.
+_ABSENT = object()  # In a reading of its own for the shells that keep a last part: they do not have the name.
+_MAX_MOVES = 64    # Changes of folder that a call of one function makes. With more, the folder is not named.
+# A text that may change folder: with a `cd`, or with a file it sources in its turn.
+_MOVES = re.compile(r"\b(?:cd|pushd|popd|source)\b|(?:^|[\s;&|({])\.[ \t]")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
 _COPY_LONG = {"--target-directory", "--suffix", "--mode", "--owner", "--group"}
@@ -748,7 +753,7 @@ class _Flow:
         self.path, self.text, self.ctx, self.nesting, self.bare = path, text, ctx, nesting, bare
         self.home = folder  # Where the script file lives.
         self.cwd = folder   # The folder a bundled file is looked for in. It goes back wherever `where` does.
-        self.vars: set[str] = set()   # Variables that hold decoded data.
+        self.vars: dict[str, bool] = {}  # Variables that hold decoded data.
         self.values: dict[str, str] = {}    # What an assignment on a line of its own gave a variable.
         self.exported: dict[str, str] = {}  # The variables the shell exported, for a build command it runs.
         self.unnamed = 0    # 2 or 1 when decoded data went to a program that a variable names and nothing sets.
@@ -771,10 +776,35 @@ class _Flow:
         # are the folders when each such `cd` was undone, and these the folders when each was kept.
         self.kept_where: str | None = "."
         self.kept_cwd = folder
-        self.left: list[tuple[int, str | None, str, str | None, str]] = []
-        self.parts: list[tuple[int, str | None, str, str | None, str]] = []
+        # Each also holds how long `log` was there.
+        self.left: list[tuple[int, str | None, str, str | None, str, int]] = []
+        self.parts: list[tuple[int, str | None, str, str | None, str, int]] = []
         # What a function writes to its output when called, as `pipeline` returns it.
         self.functions: dict[str, int] = {}
+        # What the shell forgets with a part it undoes: a value, an exported value, a function, a variable that
+        # holds decoded data. `log` holds, for each change made inside an open part, the dict, the name and what
+        # the name had before, so that the end of the part puts it back and a part that changes nothing costs
+        # nothing. A string of `eval` and a sourced file write to the same list. `scoped` counts the open
+        # substitutions, and is set in a code string that a part runs.
+        self.log: list[tuple] = []
+        self.scoped = 0
+        # Shells differ on the last part of a pipeline: some undo it, some keep what it set. The dicts above
+        # are the reading of the shells that undo it. Each of these holds the names that the shells which keep
+        # it have otherwise, with what they have: a value, or _ABSENT. A use of a name takes both readings.
+        self.kept_values: dict[str, object] = {}
+        self.kept_maybe: dict[str, object] = {}
+        self.kept_exported: dict[str, object] = {}
+        self.kept_vars: dict[str, object] = {}
+        self.kept_functions: dict[str, object] = {}
+        # A `cd` in the body of a function counts where the function is called. For each function, the
+        # commands of its body that change folder, each with the reading it counts in: 0 for both, 1 for the
+        # shells that undo the last part of a pipeline, 2 for those that keep it. `bodies` holds, for each
+        # body being read, the name, the folders to go back to and how long `log` was: while one is open, or
+        # when `recording` says one is open around this code string, each change of folder goes to `log` too.
+        self.moves: dict[str, tuple] = {}
+        self.bodies: list[tuple] = []
+        self.recording = False
+        self.sourcing: tuple[str, ...] = (path,)  # The files being read for their `cd`, the outermost first.
         # For the script being read: the indices of its pipelines so far that wrote decoded data to their
         # output, and of those that wrote more than unpacked data. None until there is one.
         self.made: tuple[list[int], list[int]] | None = None
@@ -799,10 +829,17 @@ class _Flow:
         kept = self.left, self.where, self.cwd, self.kept_where, self.kept_cwd  # A `cd` in a substitution ends with it.
         for script in subs:
             self.left = []
+            mark = len(self.log)
+            self.scoped += 1
             opaque |= self.script(script)
+            self.scoped -= 1
             self.left, self.where, self.cwd, self.kept_where, self.kept_cwd = kept
+            if len(self.log) > mark:
+                self.rewind(mark)
         if self.vars and "$" in word:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
+        if self.kept_vars and "$" in word and not opaque:
+            opaque = any(self.kept_vars.get(match[1]) is True for match in _VARIABLE_USE.finditer(word))
         return opaque
 
     def values_of(self, word: str) -> list[str] | None:
@@ -815,6 +852,10 @@ class _Flow:
             known = self.trusted is None or name in self.trusted
             simple = use[3] in ("-", "=") or use[0] in ("$" + name, "${" + name + "}")
             got = {self.values[name], *self.maybe.get(name, ())} if known and simple and name in self.values else {"$"}
+            if (self.kept_values or self.kept_maybe) and known and simple and (
+                    name in self.kept_values or name in self.kept_maybe):
+                value, more = _kept(self.values, self.kept_values, name), _kept(self.maybe, self.kept_maybe, name)
+                got |= {"$"} if value is _ABSENT else {value, *(() if more is _ABSENT else more)}
             choices.append(sorted(got))
         if not uses or math.prod(map(len, choices)) > _MAX_VALUES:
             return None
@@ -834,14 +875,103 @@ class _Flow:
         return [word] + [name for name in self.values_of(word) or () if "$" not in name and not _SPACE.search(name)]
 
     def assign(self, name: str, value: str, command: Command) -> None:
-        if name not in self.values and len(self.values) >= 4096:
+        values, maybe = self.values, self.maybe
+        if name not in values and len(values) >= 4096:
             return
-        if not (command.unsure or self.skippable):
-            self.maybe.pop(name, None)
-        elif name in self.values:
-            kept = self.maybe.setdefault(name, set())
-            kept.add(self.values[name] if len(kept) < _MAX_VALUES else "$")  # Too many to follow: unknown.
-        self.values[name] = value
+        sure = not (command.unsure or self.skippable)
+        other = None  # What the shells that keep a last part may hold besides, when they have the name otherwise.
+        if (self.kept_values or self.kept_maybe) and (name in self.kept_values or name in self.kept_maybe):
+            old, other = _kept(values, self.kept_values, name), _kept(maybe, self.kept_maybe, name)
+            other = set() if sure or other is _ABSENT else set(other)
+            if not sure and old is not _ABSENT:
+                other.add(old if len(other) < _MAX_VALUES else "$")
+            if name in self.kept_values:
+                self.drop(self.kept_values, name, command)
+        if sure:
+            if name in maybe:
+                self.drop(maybe, name, command)
+        elif name in values:
+            kept = set(maybe.get(name, ()))  # A set of its own: the one before may come back.
+            kept.add(values[name] if len(kept) < _MAX_VALUES else "$")  # Too many to follow: unknown.
+            self.put(maybe, name, kept, command)
+        self.put(values, name, value, command)
+        if other is not None:
+            if other == maybe.get(name, set()):
+                if name in self.kept_maybe:
+                    self.drop(self.kept_maybe, name, command)
+            else:
+                self.put(self.kept_maybe, name, other or _ABSENT, command)
+
+    def put(self, holder: dict, name: str, value, command: Command | None) -> None:
+        """Set a name the shell forgets at the end of a part it undoes. Without a command: in a part or not."""
+        if self.left or self.parts or self.scoped or command is not None and command.own:
+            self.log.append((holder, name, holder.get(name, _UNSET)))
+        holder[name] = value
+
+    def drop(self, holder: dict, name: str, command: Command | None) -> None:
+        if self.left or self.parts or self.scoped or command is not None and command.own:
+            self.log.append((holder, name, holder[name]))
+        del holder[name]
+
+    def rewind(self, mark: int) -> None:
+        """A part the shell undoes ended: what it set is as it was when `log` was this long."""
+        log = self.log
+        while len(log) > mark:
+            holder, name, old = log.pop()
+            if holder is not None:
+                if old is _UNSET:
+                    holder.pop(name, None)
+                else:
+                    holder[name] = old
+
+    def keep(self, mark: int) -> None:
+        """The last part of a pipeline ended, which some shells undo and some keep. What it set since `log`
+        was this long is undone, and stays in the reading of the shells that keep the part. A change of
+        folder in a function counts in that reading alone."""
+        pairs = ((self.values, self.kept_values), (self.maybe, self.kept_maybe), (self.vars, self.kept_vars),
+                 (self.exported, self.kept_exported), (self.functions, self.kept_functions))
+        holders = {id(holder): pair for pair in pairs for holder in pair}
+        after: dict[tuple[int, str], tuple] = {}
+        moves, defined = [], {}
+        for holder, name, world in self.log[mark:]:
+            if holder is None:
+                if world != 1:
+                    moves.append((None, name, 2))
+            elif holder is self.moves:
+                defined[name] = _only(holder.get(name, ()), 2)
+            elif (pair := holders.get(id(holder))) is not None:
+                after[id(pair[0]), name] = *pair, name, _kept(*pair, name)
+        self.rewind(mark)
+        for holder, over, name, new in after.values():
+            if new is holder.get(name, _ABSENT) or new == holder.get(name, _ABSENT):
+                if name in over:
+                    self.drop(over, name, None)
+            else:
+                self.put(over, name, new, None)
+        for name, new in defined.items():
+            self.put(self.moves, name, (*_only(self.moves.get(name, ()), 1), *new), None)
+        if self.bodies or self.recording:
+            self.log += moves
+
+    def both(self, holder: dict, over: dict, name: str, value, command: Command | None) -> None:
+        """Set a name in both readings."""
+        if over and name in over:
+            self.drop(over, name, command)
+        self.put(holder, name, value, command)
+
+    def export(self, name: str, command: Command) -> None:
+        """`export NAME`: each reading exports the value it has for the variable."""
+        if name in self.values:
+            self.put(self.exported, name, self.values[name], command)
+        if self.kept_values or self.kept_exported:
+            new = _kept(self.values, self.kept_values, name)
+            if new is _ABSENT:
+                new = _kept(self.exported, self.kept_exported, name)
+            if new is _ABSENT or new == self.exported.get(name, _ABSENT):
+                if name in self.kept_exported:
+                    self.drop(self.kept_exported, name, command)
+            else:
+                self.put(self.kept_exported, name, new, command)
 
     def named(self, word: str, subs: list[Script]) -> list[str]:
         bases = (self.where,) if self.kept_where == self.where else (self.where, self.kept_where)
@@ -945,8 +1075,10 @@ class _Flow:
                                     + (_PART_WORK if mark is not None else 0))
             depth, group = command.group
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
-                # A subshell ended, and its `cd` with it.
-                _, self.where, self.cwd, self.kept_where, self.kept_cwd = self.left.pop()
+                # A subshell ended, and its `cd` and what it set with it.
+                _, self.where, self.cwd, self.kept_where, self.kept_cwd, logged = self.left.pop()
+                if len(self.log) > logged:
+                    self.rewind(logged)
             given = 0  # 3 or 4: the command reads decoded data through a redirect of the part it stands in.
             if mark is None:
                 if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
@@ -957,7 +1089,8 @@ class _Flow:
                     wrote = self.group(body)
                     if defines:
                         if defines in self.functions or len(self.functions) < 4096:
-                            self.functions[defines] = wrote
+                            self.both(self.functions, self.kept_functions, defines, wrote, None)
+                        self.defined(defines, bool(words))
                         # A definition writes nothing: the body does not count for a group around it.
                         for made in self.made or ():
                             while made and made[-1] >= body:
@@ -983,12 +1116,16 @@ class _Flow:
                         if level and len(self.inputs) < 65536:
                             self.inputs[part] = level
             while len(self.left) < depth:
-                self.left.append((group, self.where, self.cwd, self.kept_where, self.kept_cwd))
+                self.left.append((group, self.where, self.cwd, self.kept_where, self.kept_cwd, len(self.log)))
             if command.scope is not None:
                 enters, ends, last = command.scope
-                self.parts += [(len(self.left), self.where, self.cwd, self.kept_where, self.kept_cwd)] * enters
+                self.parts += [(len(self.left), self.where, self.cwd, self.kept_where, self.kept_cwd,
+                                len(self.log))] * enters
                 if last:
                     ends = -ends
+            if command.function:  # The body of a function starts: its `cd` counts where the function is called.
+                self.bodies.append((command.function, self.where, self.cwd, self.kept_where, self.kept_cwd,
+                                    len(self.log)))
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             if self.held and (tainted := self.held.pop(command, None)) is not None:
                 redirects = [(operator, word, each) for (operator, word, _), each in zip(command.redirects, tainted)]
@@ -1005,13 +1142,17 @@ class _Flow:
                     self.assign(words[1], word, command)
             if found is None:
                 # Only assignments: a variable keeps decoded data when its value does.
+                if command.own:
+                    undo = command.own, self.where, self.cwd, self.kept_where, self.kept_cwd, len(self.log)
                 for word, tainted in zip(words, opaque):
                     name = word.split("=", 1)[0].rstrip("+")
-                    (self.vars.add if tainted else self.vars.discard)(name)
+                    self.holds(name, tainted, command)
                     if _ENVIRONMENT.match(word):
                         self.assign(name, word.split("=", 1)[1], command)
                         if name in self.exported:
-                            self.exported[name] = self.values[name]
+                            self.both(self.exported, self.kept_exported, name, self.values[name], command)
+                        elif name in self.kept_exported:
+                            self.put(self.kept_exported, name, self.values[name], command)
                 previous = None
                 continue
             program, language = found.program, found.language
@@ -1020,23 +1161,26 @@ class _Flow:
                 # text is more often a list of variables: env $(D | xargs) app.
                 self.hit(command)
             if program in ("export", "local", "declare", "readonly", "typeset"):
+                if command.own:
+                    undo = command.own, self.where, self.cwd, self.kept_where, self.kept_cwd, len(self.log)
                 self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
                 if self.kept_cwd != self.cwd:
                     self.search(words[found.skip + 1:])
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
-                        self.vars.add(word.split("=", 1)[0])
+                        self.holds(word.split("=", 1)[0], True, command)
                     if _ENVIRONMENT.match(word):
                         self.assign(*word.split("=", 1), command)
                     if program == "export" and len(self.exported) < 4096:
                         if _ENVIRONMENT.match(word):
-                            self.exported[word.split("=", 1)[0]] = word.split("=", 1)[1]
-                        elif word in self.values:
-                            self.exported[word] = self.values[word]
+                            self.both(self.exported, self.kept_exported, *word.split("=", 1), command)
+                        elif word in self.values or word in self.kept_values:
+                            self.export(word, command)
                 previous = None
                 continue
-            if command.own and program in ("cd", "pushd", "popd", "eval"):
-                undo = command.own, self.where, self.cwd, self.kept_where, self.kept_cwd
+            moves = self.moves.get(words[found.skip]) if self.moves and command.function != "" else None
+            if command.own and (program in ("cd", "pushd", "popd", "eval", "source", ".") or moves):
+                undo = command.own, self.where, self.cwd, self.kept_where, self.kept_cwd, len(self.log)
             if program in ("cd", "pushd") and len(words) > found.skip + 1:
                 target = words[found.skip + 1]
                 relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
@@ -1049,6 +1193,10 @@ class _Flow:
                 same = self.kept_where == self.where
                 self.where = self.change(found, command, self.where)
                 self.kept_where = self.where if same else self.change(found, command, self.kept_where)
+                if self.bodies or self.recording:
+                    self.log.append((None, (found, command), 0))
+            elif moves:
+                self.called(moves)
             cwd = self.cwd
             if found.chdir:  # Only this command runs there.
                 cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
@@ -1063,8 +1211,14 @@ class _Flow:
                     cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
                 self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT
                 lookups = (folders, tuple(dict.fromkeys((cwd, self.home))))
-                entries += [entry for entry in command_entries(words, lookups[1], self.ctx, bare=self.bare, found=found,
-                                                               exported=self.exported) if entry not in entries]
+            if len(lookups) > 1 or self.kept_exported:
+                # And with what the shells that keep such a part have exported.
+                exported = self.exported
+                if self.kept_exported:
+                    exported = {name: value for name, value in {**exported, **self.kept_exported}.items()
+                                if value is not _ABSENT}
+                entries += [entry for entry in command_entries(words, lookups[-1], self.ctx, bare=self.bare,
+                                                               found=found, exported=exported) if entry not in entries]
             self.deps.extend(entries)
             args = range(found.skip + 1, len(words))
             read = given == 3 or any(
@@ -1129,6 +1283,8 @@ class _Flow:
                     # eval 'sh' reads the input of the pipe. With a substitution, the scan cannot say who reads it.
                     code = " ".join(words[i] for i in args)
                     self.nested(code, command, stdin=0 if not fed or "\0" in code else 1 if source and packed else 2)
+            elif program in _SOURCE:
+                self.sourced(found, command, lookups, entries)
             # The file a command runs: an interpreter's script, a sourced file, or the program itself.
             target = found.operand if language else (found.skip + 1 if program in _SOURCE else found.skip)
             if target is not None and target < len(words):
@@ -1137,7 +1293,12 @@ class _Flow:
                     self.hit(command)
             decodes = is_decoder(found)
             # f() { D; }; f | sh: the first command of a pipeline calls a function that writes decoded data.
-            if self.functions and command is pipeline[0] and (called := self.functions.get(words[found.skip], 0)):
+            if self.kept_functions and command is pipeline[0] and (
+                    called := self.kept_functions.get(words[found.skip], 0)) is not _ABSENT and called:
+                # In the shells that keep a last part, the function writes it: the higher of the two readings.
+                called = max(called, self.functions.get(words[found.skip], 0))
+                packed, source, own = called == 1 and not source, True, True
+            elif self.functions and command is pipeline[0] and (called := self.functions.get(words[found.skip], 0)):
                 packed, source, own = called == 1 and not source, True, True
             copied: tuple[list, tuple | None, bool] = ([], None, False)
             if program in _COPIERS and self.files:
@@ -1184,19 +1345,135 @@ class _Flow:
         before it. Of the last part of a pipeline, the `cd` stays in the kept folders."""
         if undo[0] == 2:
             self.where, self.cwd = undo[1:3]
+            if len(self.log) > undo[5]:
+                self.keep(undo[5])
         else:
-            self.where, self.cwd, self.kept_where, self.kept_cwd = undo[1:]
+            self.where, self.cwd, self.kept_where, self.kept_cwd = undo[1:5]
+            if len(self.log) > undo[5]:
+                self.rewind(undo[5])
 
     def back(self, count: int) -> None:
         """This many parts of a pipeline or lists in the background ended: the folder is the one before the
         outermost of them, and the subshells opened inside are over. A count below zero says the innermost
         is the last part of its pipeline: when nothing around it ends too, its `cd` stays in the kept folders."""
         if count == -1:
-            depth, self.where, self.cwd = self.parts.pop()[:3]
-        else:
-            depth, self.where, self.cwd, self.kept_where, self.kept_cwd = self.parts[count := -abs(count)]
-            del self.parts[count:]
+            depth, self.where, self.cwd, _, _, logged = self.parts.pop()
+            if len(self.left) > depth:  # A subshell inside is undone in every shell.
+                self.rewind(self.left[depth][5])
+                del self.left[depth:]
+            if len(self.log) > logged:
+                self.keep(logged)
+            return
+        depth, self.where, self.cwd, self.kept_where, self.kept_cwd, logged = self.parts[count := -abs(count)]
+        del self.parts[count:]
         del self.left[depth:]
+        if len(self.log) > logged:
+            self.rewind(logged)
+
+    def holds(self, name: str, decoded: bool, command: Command) -> None:
+        """The variable holds decoded data from here on, or no longer, in both readings."""
+        if self.kept_vars and name in self.kept_vars:
+            self.drop(self.kept_vars, name, command)
+        if decoded:
+            if name not in self.vars:
+                self.put(self.vars, name, True, command)
+        elif name in self.vars:
+            self.drop(self.vars, name, command)
+
+    def defined(self, name: str, braced: bool) -> None:
+        """The definition of a function ended. The folder is the one before its body, and the commands of
+        the body that changed it are kept for the calls. A body that is a subshell changes none."""
+        moves: tuple = ()
+        while braced and self.bodies:
+            body, *folders, mark = self.bodies.pop()
+            if body == name:
+                found = [(pair, world) for holder, pair, world in self.log[mark:] if holder is None]
+                if found:
+                    self.log[mark:] = [entry for entry in self.log[mark:] if entry[0] is not None]
+                    moves = tuple(found) if len(found) <= _MAX_MOVES else _LOST
+                self.where, self.cwd, self.kept_where, self.kept_cwd = folders
+                break
+        if moves or name in self.moves:
+            self.put(self.moves, name, moves, None)
+
+    def called(self, moves: tuple) -> None:
+        """A call of a function whose body changes folder: each such command of the body, from the folder
+        the shell is in now."""
+        recording = self.bodies or self.recording
+        for (found, command), world in moves:
+            self.ctx.clock.left -= _PART_WORK
+            words = command.words
+            if recording:
+                self.log.append((None, (found, command), world))
+            if found.program != "popd" and len(words) > found.skip + 1:
+                target = words[found.skip + 1]
+                relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
+                for kept in (0, 1):
+                    if world != 2 - kept:
+                        cwd = self.kept_cwd if kept else self.cwd
+                        cwd = posixpath.normpath(posixpath.join(self.home if relative != target else cwd, relative))
+                        cwd = "" if cwd.startswith(("..", "/")) or cwd == "." else cwd
+                        if kept:
+                            self.kept_cwd = cwd
+                        else:
+                            self.cwd = cwd
+            if world != 2:
+                self.where = self.change(found, command, self.where)
+            if world != 1:
+                self.kept_where = self.change(found, command, self.kept_where)
+
+    def sourced(self, found: Invocation, command: Command, lookups: tuple, entries: list[EntryPoint]) -> None:
+        """`. file`: the commands of the file run in this shell, so a `cd` in it moves the shell for the
+        commands after. Only the folder is taken from it here. What the file itself does is found where the
+        file is read as the script this command runs."""
+        if self.nesting >= _MAX_NESTING:
+            return
+        ctx = self.ctx
+        # The file as the command's entry names it, and from each folder when there are two.
+        paths = [next((entry.file for entry in entries if entry.language == "shell"), None)]
+        if paths[0] and len(lookups) > 1:
+            word = next(word for word in command.words[found.skip + 1:] if not word.startswith("-"))
+            paths = [ctx.bundled(word, *folders) for folders in lookups]
+        for path in dict.fromkeys(paths):
+            text = ctx.read(path) if path else None
+            if not text or path in self.sourcing or not (self.moves or _MOVES.search(text)):
+                continue
+            ctx.clock.left -= _INNER_WORK + len(self.files)
+            inner = _Flow(path, text, ctx, self.home, self.nesting + 1, self.bare)
+            inner.cwd, inner.where, inner.kept_cwd, inner.kept_where = (
+                self.cwd, self.where, self.kept_cwd, self.kept_where)
+            inner.values, inner.exported, inner.vars = dict(self.values), dict(self.exported), dict(self.vars)
+            inner.maybe, inner.functions = dict(self.maybe), dict(self.functions)
+            inner.kept_values, inner.kept_maybe = dict(self.kept_values), dict(self.kept_maybe)
+            inner.kept_exported, inner.kept_vars = dict(self.kept_exported), dict(self.kept_vars)
+            inner.kept_functions = dict(self.kept_functions)
+            inner.files, inner.added = set(self.files), [self.added[0]]
+            inner.trusted, inner.skippable = self.trusted, self.skippable or command.unsure
+            inner.moves, inner.log, inner.recording = self.moves, self.log, bool(self.bodies or self.recording)
+            inner.sourcing = (*self.sourcing, path)
+            inner.scoped = 1 if self.left or self.parts or self.scoped or command.own else 0
+            mark, long, data = len(self.log), ctx.long_path, len(ctx.unread_data)
+            inner.script(parse_shell(text.replace("\r\n", "\n").replace("\r", "\n"), ctx.clock))
+            ctx.long_path = long
+            del ctx.unread_data[data:]
+            folders = inner.finish()
+            # After a pipeline whose last part changed folder, the word may name one file in each folder.
+            world = 0 if paths.count(path) == len(paths) else 1 + paths.index(path)
+            if world != 2:
+                self.where, self.cwd = folders[:2]
+            if world != 1:
+                self.kept_where, self.kept_cwd = folders[2:]
+            if world and len(self.log) > mark:
+                self.log[mark:] = [entry if entry[0] is not None else (None, entry[1], world)
+                                   for entry in self.log[mark:] if entry[0] is not None or entry[2] in (0, world)]
+
+    def finish(self) -> tuple:
+        """The folders this code string leaves its shell in. A subshell still open at its end is over."""
+        if self.left:
+            _, self.where, self.cwd, self.kept_where, self.kept_cwd, logged = self.left[0]
+            if len(self.log) > logged:
+                self.rewind(logged)
+        return self.where, self.cwd, self.kept_where, self.kept_cwd
 
     def reads(self, holder: Command) -> int:
         """A redirect of a group, a subshell or a compound command gives it decoded data as input: 3 from a
@@ -1229,19 +1506,45 @@ class _Flow:
         inner.kept_where, inner.kept_cwd = self.kept_where, self.kept_cwd
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.trusted, inner.maybe, inner.skippable = self.trusted, self.maybe, self.skippable or command.unsure
+        inner.kept_values, inner.kept_maybe, inner.kept_vars = self.kept_values, self.kept_maybe, self.kept_vars
+        inner.kept_exported, inner.log = self.kept_exported, self.log
+        inner.scoped = 1 if self.left or self.parts or self.scoped or command.own else 0
         if child:  # It certainly runs its own assignments.
             inner.values, inner.skippable = dict(self.values), False
-            inner.maybe = {name: set(kept) for name, kept in self.maybe.items()}
+            inner.maybe = dict(self.maybe)
+            inner.kept_values, inner.kept_maybe = dict(self.kept_values), dict(self.kept_maybe)
         else:  # A shell of its own does not have the functions of this one.
-            inner.functions = self.functions
+            inner.functions, inner.kept_functions, inner.moves = self.functions, self.kept_functions, self.moves
+            inner.sourcing = self.sourcing
+            inner.recording = bool(self.bodies or self.recording)
         inner.script(parse_shell(code, self.ctx.clock, bool(stdin)))
+        folders = inner.finish()
         if not child:  # An `eval` that changes folder changes it for this shell.
-            self.where, self.kept_where = (inner.left[0][1], inner.left[0][3]) if inner.left else (
-                inner.where, inner.kept_where)
+            self.where, self.cwd, self.kept_where, self.kept_cwd = folders
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
             self.hit(command)
         self.deps.extend(inner.deps)
+
+
+def _kept(holder: dict, over: dict, name: str):
+    """What the shells that keep a last part have for the name, or _ABSENT."""
+    return over[name] if name in over else holder.get(name, _ABSENT)
+
+
+def _only(moves: tuple, world: int) -> tuple:
+    """The changes of folder that count in one reading, as changes of that reading alone."""
+    return tuple((pair, world) for pair, each in moves if each in (0, world))
+
+
+def _lost() -> tuple:
+    """A change of folder to one the reader cannot name."""
+    command = Command(0)
+    command.words, command.subs = ["cd", "$_"], [[], []]
+    return (((invocation(command.words), command), 0),)
+
+
+_LOST = _lost()
 
 
 def _file(word: str) -> str:
@@ -1520,6 +1823,12 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                     flow.values.clear()
                     flow.exported.clear()
                     flow.functions.clear()
+                    for kept in (flow.kept_values, flow.kept_maybe, flow.kept_exported, flow.kept_vars,
+                                 flow.kept_functions):
+                        kept.clear()
+                    flow.moves.clear()
+                    flow.log.clear()
+                    flow.bodies.clear()
                     flow.inputs.clear()
                     flow.held.clear()
                     flow.script(parse_shell(each, ctx.clock, bool(flow.files)))
