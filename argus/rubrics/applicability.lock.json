@@ -783,6 +783,12 @@
     "rubric_sha256": "b64a83efb1260767aaab20504c29af2217fba94381718848ceeebe834d98146f",
     "verdict": "applies"
   },
+  "mcp_scan_allowlist_argument_execution": {
+    "prompts_sha256": "7aa7ba26dadc547307313eb6d7e798ca1b35e6e1de2d28fbcf6137160d260188",
+    "rubric": "mcp_tool_output_injection.md",
+    "rubric_sha256": "3735d308029f3338927638b8434a1cb1ddbf9ece53efbbed8a7392de79e056c1",
+    "verdict": "pending"
+  },
   "mcp_scan_command_execution": {
     "model": "gpt-6-luna",
     "prompts_sha256": "363f147c0e7addbd6a89115d46d6a34a47e25986103f65c45017706d5e559c5e",

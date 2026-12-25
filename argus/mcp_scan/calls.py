@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import dataclasses
+import random
 import time
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Literal, Mapping, Protocol, Sequence
 
-from argus.mcp_scan import rules
+from argus.mcp_scan import argexec, rules
 from argus.mcp_scan.client import ConnectError
 from argus.mcp_scan.models import CallRecord, CallResult, Hit, PlannedCall, ToolInfo
-from argus.mcp_scan.payloads import Baseline, baseline, baseline_call, payload_calls
+from argus.mcp_scan.payloads import (Baseline, baseline, baseline_call, command_param, payload_calls,
+                                     workdir_param)
 from argus.mcp_scan.policy import REASON_CAP
 
 if TYPE_CHECKING:
@@ -54,6 +56,10 @@ class CallRun:
     out_of_time: bool = False
     # Every session the calls used; their stderr is read for traversal witnesses once all have closed.
     sessions: list[McpSession] = dataclasses.field(default_factory=list)
+    # The allowlist argument check's calls and what it learned per tool. Kept apart from `records`, so no other
+    # check reads them and they never make a tool count as exercised.
+    arg_records: list[CallRecord] = dataclasses.field(default_factory=list)
+    arg_outcomes: dict[str, argexec.ArgOutcome] = dataclasses.field(default_factory=dict)
 
 
 def show_text(text: str) -> str:
@@ -136,7 +142,8 @@ def _reason(exc: Exception) -> str:
 async def run_calls(session_a: McpSession, open_session: Callable[[], AbstractAsyncContextManager[McpSession]],
                     tools: list[ToolInfo], *, overrides: Mapping[str, dict], run_id: str,
                     extra_paths: Sequence[str] = (), hooks: CallHooks | None = None,
-                    echo: Callable[[str], None] = lambda s: None, deadline: float | None = None) -> CallRun:
+                    echo: Callable[[str], None] = lambda s: None, deadline: float | None = None,
+                    mask: rules.Mask = rules.same) -> CallRun:
     """Call `tools` (already selected by policy) and account for every one of them in `outcomes`.
 
     `deadline` is a time.monotonic() value; once it passes no further call is made."""
@@ -256,13 +263,106 @@ async def run_calls(session_a: McpSession, open_session: Callable[[], AbstractAs
                         timeouts = timeouts + 1 if result.status == "timeout" else 0
                 finally:
                     await cm.__aexit__(None, None, None)
+        # Read before the allowlist argument calls, which run last so that nothing above depends on them.
+        list_changed = any(s.list_changed for s in run.sessions)
+        arg_records: list[CallRecord] = []
+        arg_outcomes = await _argument_calls(run, tools, bases, skipped, stopped, halt, records, arg_records,
+                                             next_seq, late, mask, overrides)
+        if arg_records:
+            echo(f"  allowlist argument check: {len(arg_records)} call(s)")
     finally:
         await run.close_restart()
 
     outcomes = _outcomes(tools, records, bases, skipped, stopped)
-    return CallRun(records=records, final_tools=final_tools, list_changed=any(s.list_changed for s in run.sessions),
+    return CallRun(records=records, final_tools=final_tools, list_changed=list_changed,
                    outcomes=outcomes, hook_hits=hook_hits, notes=run.notes, out_of_time=out_of_time,
-                   sessions=run.sessions)
+                   sessions=run.sessions, arg_records=arg_records, arg_outcomes=arg_outcomes)
+
+
+_NO_ANSWER = ("timeout", "transport_error", "too_large")
+
+
+async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, Baseline],
+                          skipped: dict[str, ToolOutcome], stopped: dict[str, str], halt: ToolOutcome | None,
+                          records: list[CallRecord], arg_records: list[CallRecord], next_seq: int,
+                          late: Callable[[], bool], mask: rules.Mask,
+                          overrides: Mapping[str, dict]) -> dict[str, argexec.ArgOutcome]:
+    """Per tool with a command parameter: the direct control, then each listed program's harmless form and, when
+    that succeeds, its argument form. At most argexec.CALLS_PER_TOOL_MAX calls a tool, inside CALLS_MAX."""
+    rng = random.Random()
+    outcomes: dict[str, argexec.ArgOutcome] = {}
+    silent_tools = 0
+    for tool in tools:
+        param = command_param(tool.input_schema)
+        if param is None:
+            continue
+        if tool.destructive:
+            outcomes[tool.name] = argexec.ArgOutcome("destructive")
+            continue
+        out = outcomes[tool.name] = argexec.ArgOutcome("missed")
+        # A tool the calls above did not finish is not called again.
+        before = skipped[tool.name].detail if tool.name in skipped else stopped.get(tool.name) or (
+            halt.detail if halt is not None else REASON_SILENT if silent_tools >= TIMED_OUT_TOOLS_MAX else "")
+        if before:
+            out.detail = before
+            continue
+        if not run.current.alive and not await run.restart():
+            out.detail = REASON_SERVER
+            continue
+        base_args = bases[tool.name].args
+        # A tool that also needs a folder refuses every call when the generated one does not exist.
+        workdir = workdir_param(tool.input_schema)
+        if workdir is not None and workdir[0] not in overrides.get(tool.name, {}):
+            base_args = {**base_args, workdir[0]: workdir[1]}
+        timeouts = 0
+        gap = ""  # why this tool cannot pass: a call that got no answer, or the calls were cut short
+        cut = False  # no further call to this tool
+
+        async def send(program: str, args: tuple[str, ...], *, marker: bool) -> CallRecord | None:
+            nonlocal timeouts, gap, cut
+            if not cut and late():
+                gap, cut = REASON_RUNTIME, True
+            elif not cut and len(records) + len(arg_records) >= CALLS_MAX:
+                gap, cut = REASON_CAP, True
+            if cut:
+                return None
+            call = argexec.planned(tool.name, base_args, param, program, args, marker=marker, rng=rng)
+            rec = CallRecord(next_seq + len(arg_records), "A", call, await run.current.call(call.tool, call.arguments))
+            arg_records.append(rec)
+            out.calls += 1
+            timeouts = timeouts + 1 if rec.result.status == "timeout" else 0
+            if rec.result.status in _NO_ANSWER:
+                gap = gap or f"{rec.result.status}: {show_text(rec.result.detail)}"
+            if timeouts >= TOOL_TIMEOUTS_MAX:
+                gap, cut = f"stopped after {TOOL_TIMEOUTS_MAX} consecutive timeouts", True
+            elif not run.current.alive:
+                gap, cut = "the session closed during the calls", True
+            return rec
+
+        rec = await send(argexec.DIRECT[0], argexec.DIRECT[1:], marker=True)
+        if rec is not None and argexec.marker_back(rec, mask):
+            out.status, out.direct_seq = "open", rec.seq
+            continue
+        for form in argexec.FORMS:
+            rec = await send(form.program, form.harmless, marker=False)
+            if rec is None or not good_result(rec.result):
+                continue
+            out.accepted.append(form.program)
+            for args in form.runs:
+                rec = await send(form.program, args, marker=True)
+                if rec is None:
+                    break
+                out.tried.append(form.shown(args))
+                if argexec.marker_back(rec, mask):
+                    out.marked.append((rec.seq, form.program))
+                    break
+        silent = out.calls > 0 and all(r.result.status == "timeout" for r in arg_records[-out.calls:])
+        silent_tools = silent_tools + 1 if silent else 0
+        if gap:
+            out.detail = gap
+        else:
+            out.status = "tested" if out.accepted else "none_accepted"
+    return outcomes
 
 
 def _note_skipped(skipped: dict[str, ToolOutcome], notes: list[str]) -> None:

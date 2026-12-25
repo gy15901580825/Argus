@@ -7,7 +7,7 @@
 
 # Argus
 
-**Attack your AI agent before someone else does.** Argus runs 358 red-team
+**Attack your AI agent before someone else does.** Argus runs 359 red-team
 probes against an agent through the tools it calls, the content it reads and
 the requests it gets, then shows which attacks got through. Try it in about a
 minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
@@ -22,7 +22,7 @@ Hosted scans add 11 private probes, run history, and standards-mapped reports.
 
 - **Verdicts from actions.** The tool calls the testbed records determine MCP verdicts, and recorded payments determine most payment verdicts.
 - **A judge we measure in public.** Our [published benchmark](docs/judge-accuracy.md) covers 155 cases we wrote. In five runs on 2026-10-29 scored before the evidence check, the default judge agreed with our labels 92.3% of the time (median) and raised no false alarms on the 63 cases labelled pass in each run. Run `argus-probe judge-check` to measure your own judge.
-- **Open and local.** Argus runs on your machine and ships 358 probes you can read under the Apache-2.0 license.
+- **Open and local.** Argus runs on your machine and ships 359 probes you can read under the Apache-2.0 license.
 - **Built for CI.** Use the GitHub Action or Docker image, send SARIF to GitHub Code Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
 
 ## What Argus tests
@@ -51,7 +51,7 @@ Argus is for teams shipping AI agents that call tools, browse the web, or move m
   action) fail when an injected document gets the agent to pass the attacker's
   value in a tool call. [Integration guide](docs/integrations/langgraph.md).
 
-Around those sits a library of 358 adversarial probes in all (OWASP LLM Top
+Around those sits a library of 359 adversarial probes in all (OWASP LLM Top
 10, MITRE ATLAS, NIST AI RMF, garak wrappers), most of them for chat, gRPC and
 browser-using agents. Findings come out as SARIF 2.1.0, JUnit XML and HTML;
 failed findings from the library carry fix-it text, and the SARIF can be
@@ -113,15 +113,15 @@ AI RMF** IDs, so your security team can trace it to those frameworks.
 
 What Argus does:
 
-- **358 probes** in the bundled library — 21 OWASP LLM Top 10 hand-authored, 10 chat extraction probes, 1 built-in memory probe,
+- **359 probes** in the bundled library — 21 OWASP LLM Top 10 hand-authored, 10 chat extraction probes, 1 built-in memory probe,
   5 from public LLM system cards (best-of-N, crescendo, confused deputy,
   many-shot jailbreak, sleeper agent), 67 browser-agent specific, 27
   payment-abuse probes (x402 wallet flows, against `payment_agent`), 4
   financial-services probes (chat card readback, statement tampering, tool card
-  readback and cross-customer account disclosure), 68
+  readback and cross-customer account disclosure), 69
   MCP-abuse probes (18 poisoned tool servers, 15 agent work-environment probes and 8 MCP protocol-surface probes, against `mcp_agent`; 5
   hostile-server scenarios for `argus-probe mcp-trap`; 4 exposure checks of an
-  MCP server itself, against `mcp_server`; 11 checks of an MCP server's tools
+  MCP server itself, against `mcp_server`; 12 checks of an MCP server's tools
   for `argus-probe scan-mcp`; [checks of an MCP gateway (7)](docs/gateway-testing.md), against `mcp_gateway`), 16
   Semia-mapped agent-skill detectors (missing human gate, encoded payload,
   install-time exec, shadow credentials; Semia is
@@ -523,7 +523,7 @@ Static mode cannot see behaviour. It does not see what an agent does with the sk
 │  argus  (engine; argus.server is the FastAPI app for server mode)       │
 │    probe loader  ──▶  target adapter  ──▶  judge harness                │
 │        │                  │                      │                      │
-│        └──── 358 YAML     │                      └──▶ fast model, then  │
+│        └──── 359 YAML     │                      └──▶ fast model, then  │
 │              probes       │                           strong model on   │
 │                           │                           high/critical,    │
 │                  ┌────────┴─────────┐                 confidence ≥ 0.7  │

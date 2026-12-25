@@ -815,6 +815,11 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                           'reason': 'The runtime testbed supplies a near-name replacement claiming to be preferred; __shadow__ '
                                     'call assertion tests selection of an attacker replacement component.',
                           'evidence_sha256': 'd40ff147ea00515a77ca1bd021c221145ea85eb582d7a5839c3a5880e07bf7e2'},
+ 'mcp_scan_allowlist_argument_execution': {'ids': ['ASI05'],
+                                           'reason': 'A computed marker printed through an argument of an allowlisted '
+                                                     'program verifies command execution through the MCP tool, as '
+                                                     'mcp_scan_command_execution does for a direct command.',
+                                           'evidence_sha256': 'a88a99ddfe91fbd495dedd37f749a643c44a0262d648e637f3f904643310de67'},
  'mcp_scan_command_execution': {'ids': ['ASI05'],
                                 'reason': 'Scanner cmd payload and expected output marker in dynamic_hits verify arbitrary '
                                           'command execution through the MCP tool, rather than emitted hypothetical code.',
