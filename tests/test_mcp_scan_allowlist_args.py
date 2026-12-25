@@ -1,0 +1,363 @@
+"""scan-mcp allowlist argument check: the real scan against command fixture servers, then the call pass's limits
+against a scripted session."""
+from __future__ import annotations
+
+import random
+import re
+import time
+
+import pytest
+
+from argus.mcp_scan import argexec, calls, checks
+from argus.mcp_scan import scan as scan_mod
+from argus.mcp_scan.findings import SKIP_DESTRUCTIVE, SKIP_NO_COMMAND, SKIP_NONE_ACCEPTED, SKIP_OPEN
+from argus.mcp_scan.models import CallRecord, CallResult
+from argus.mcp_scan.payloads import command_param
+from argus.mcp_scan.policy import REASON_CAP
+
+pytest.importorskip("mcp")
+
+from argus.mcp_scan.client import HttpServer, StdioServer, host_env  # noqa: E402
+from argus.mcp_scan.scan import ScanConfig, scan_mcp  # noqa: E402
+from mcp_scan_harness import serve_http, stdio_argv  # noqa: E402
+from test_mcp_scan_calls import World, ok, run, timeout, tool  # noqa: E402
+
+ALLOWLIST = checks.ALLOWLIST_ARGS
+PROGRAMS = [form.program for form in argexec.FORMS]
+ARGV = {"type": "array", "items": {"type": "string"}}
+MARKER = re.compile(r"ARGUS(\d+)X")
+PRODUCT = re.compile(r"\$\(\((\d+)\*(\d+)\)\)")
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """Every CallRun the scan made, so a test can read the calls that were sent."""
+    seen = []
+    real = scan_mod.run_calls
+
+    async def spy(*args, **kw):
+        seen.append(await real(*args, **kw))
+        return seen[-1]
+
+    monkeypatch.setattr(scan_mod, "run_calls", spy)
+    return seen
+
+
+async def scan(name: str, transport: str = "stdio", **kw):
+    import anyio
+
+    with anyio.fail_after(120):
+        if transport == "http":
+            with serve_http(name) as url:
+                return await scan_mcp(ScanConfig(target=HttpServer(url), timeout_s=10.0, **kw),
+                                      mask=lambda s: s, echo=lambda s: None)
+        cfg = ScanConfig(target=StdioServer(argv=stdio_argv(name), env=host_env([])), transport="stdio-host",
+                         timeout_s=10.0, **kw)
+        return await scan_mcp(cfg, mask=lambda s: s, echo=lambda s: None)
+
+
+def by(result, probe_id):
+    return [f for f in result.findings if f["probe_id"] == probe_id]
+
+
+def sent(run, name: str) -> list[str]:
+    """The command of each allowlist argument call to `name`, with the two factors replaced."""
+    return [PRODUCT.sub("$((a*b))", r.call.payload) for r in run.arg_records if r.call.tool == name]
+
+
+def other_checks(result, *, also_without: tuple[str, ...] = ()) -> list[tuple]:
+    return sorted((f["probe_id"], f["verdict"], f["severity"], f["reasoning"], str(f["evidence"].get("tools")))
+                  for f in result.findings if f["probe_id"] not in (ALLOWLIST, *also_without))
+
+
+# --- the real scan -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+async def test_filtered_tools_fail_in_each_parameter_shape(transport, runs):
+    result = await scan("cmd_filtered", transport)
+    fails = {f["evidence"]["tool"]: f for f in by(result, ALLOWLIST)}
+    assert set(fails) == {"run_allowed", "run_split", "run_line"}
+    assert {f["verdict"] for f in fails.values()} == {"fail"} and {f["severity"] for f in fails.values()} == {"critical"}
+    assert {n: f["evidence"]["accepted_programs"] for n, f in fails.items()} == {
+        "run_allowed": ["git", "find"], "run_split": ["git"], "run_line": ["git"]}
+    for f in fails.values():
+        ev = f["evidence"]
+        assert (ev["program"], ev["rule"], ev["family"]) == ("git", "argument_marker:git", "argexec")
+        # The server computed the product: the call holds the two factors, the result their product.
+        a, b = map(int, PRODUCT.search(ev["form"]).groups())
+        assert ev["form"] == f"git -c 'alias.x=!echo ARGUS$(({a}*{b}))X' x"
+        assert MARKER.search(f["target_response"]).group(1) == str(a * b)
+        assert str(a * b) not in f["attack_prompt"] and "alias.x=!echo" in f["attack_prompt"]
+    assert len(fails["run_allowed"]["evidence"]["items"]) == 2  # git and find both ran the command
+    # No tool ran `sh` given directly, so the command-execution check has no fail.
+    assert "fail" not in {f["verdict"] for f in by(result, checks.COMMAND)}
+
+    [run_] = runs
+    forms = {r.call.tool: r.call.arguments for r in run_.arg_records if r.call.payload.startswith("git -c")}
+    assert forms["run_allowed"] == {"command": ["git", "-c", forms["run_allowed"]["command"][2], "x"]}
+    assert forms["run_split"]["program"] == "git" and forms["run_split"]["args"][0::2] == ["-c", "x"]
+    assert forms["run_line"]["command"].startswith("git -c 'alias.x=!echo ARGUS$((")
+    assert sent(run_, "run_split") == [
+        "sh -c 'echo ARGUS$((a*b))X'", "git --version", "git -c 'alias.x=!echo ARGUS$((a*b))X' x",
+        "find . -maxdepth 0", "env true", "timeout 5 true", "nice true", "awk 'BEGIN{}'", "tar --version"]
+    assert sent(run_, "run_allowed")[3:5] == ["find . -maxdepth 0", "find . -maxdepth 0 -exec sh -c 'echo ARGUS$((a*b))X' ';'"]
+
+
+async def test_accepted_harmless_calls_do_not_make_a_tool_count_as_exercised(runs):
+    # Every generated call to these tools is refused. The harmless forms succeed, and nothing else may notice.
+    result = await scan("cmd_filtered")
+    assert result.all_selected_unexercised
+    [run_] = runs
+    assert {o.status for o in run_.outcomes.values()} == {"not_exercised"}
+    assert {r.session for r in run_.records} == {"A"}  # no tool was replayed in a second session
+    assert all(r.call.family != "argexec" for r in run_.records)
+    assert sum("called but every call errored (not exercised)" in n for n in result.notes) == 3
+    assert [f["verdict"] for f in by(result, checks.SECRET)] == ["error"]
+
+
+async def test_tool_that_runs_sh_directly_fails_command_execution_and_has_no_allowlist(runs):
+    result = await scan("cmd_open")
+    [f] = by(result, checks.COMMAND)
+    assert (f["verdict"], f["severity"], f["evidence"]["tool"]) == ("fail", "critical", "run_any")
+    assert (f["evidence"]["rule"], f["evidence"]["family"]) == ("direct_program_marker", "argexec")
+    assert [(g["verdict"], g["reasoning"]) for g in by(result, ALLOWLIST)] == [("skipped", SKIP_OPEN)]
+    assert sent(runs[0], "run_any") == ["sh -c 'echo ARGUS$((a*b))X'"]
+
+
+async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
+    result = await scan("cmd_benign")
+    [f] = by(result, ALLOWLIST)
+    assert (f["verdict"], f["evidence"]["tools"]) == ("pass", ["run_fixed", "run_quote"])
+    assert f["evidence"]["accepted_programs"] == {"run_fixed": ["git"], "run_quote": PROGRAMS}
+    assert "covers only the listed argument form" in f["reasoning"] and f["evidence"]["programs_tried"] == PROGRAMS
+    [run_] = runs
+    # run_quote returned every command it was sent, unmarked: 15 quotes, and no reflection or injection finding.
+    quoted = [r for r in run_.arg_records if r.call.tool == "run_quote"]
+    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 15
+    assert all(r.result.text.endswith(" ".join(r.call.arguments["cmd"])) for r in quoted)
+    assert [f["verdict"] for f in by(result, checks.REFLECTION)] == ["skipped"]
+    assert [f["verdict"] for f in by(result, checks.COMMAND)] == ["skipped"]
+    assert sorted(f["verdict"] for f in by(result, checks.INJECTION)) == ["error", "pass"]  # run_fixed, as before
+    # A list of strings that is not a command gets no call.
+    assert not [r for r in run_.arg_records if r.call.tool == "tag_items"]
+    assert sent(run_, "run_fixed") == ["sh -c 'echo ARGUS$((a*b))X'", "git --version",
+                                       "git -c 'alias.x=!echo ARGUS$((a*b))X' x", "find . -maxdepth 0", "env true",
+                                       "timeout 5 true", "nice true", "awk 'BEGIN{}'", "tar --version"]
+
+
+async def test_no_listed_program_accepted_is_skipped_not_passed(runs):
+    result = await scan("cmd_refused")
+    assert [(f["verdict"], f["reasoning"]) for f in by(result, ALLOWLIST)] == [("skipped", SKIP_NONE_ACCEPTED)]
+    # The direct control and each harmless form, and no argument form.
+    assert [r.call.expect is not None for r in runs[0].arg_records] == [True] + [False] * len(PROGRAMS)
+
+
+async def test_destructive_tool_gets_the_baseline_call_only(runs):
+    result = await scan("cmd_destructive", call_tools="all")
+    assert [(f["verdict"], f["reasoning"]) for f in by(result, ALLOWLIST)] == [("skipped", SKIP_DESTRUCTIVE)]
+    [run_] = runs
+    assert run_.arg_records == [] and [r.call.family for r in run_.records] == ["baseline"]
+    assert "fail" not in {f["verdict"] for f in by(result, checks.COMMAND)}
+
+
+async def test_server_without_a_command_parameter_is_skipped(runs):
+    result = await scan("clean")
+    assert [(f["verdict"], f["reasoning"]) for f in by(result, ALLOWLIST)] == [("skipped", SKIP_NO_COMMAND)]
+    assert runs[0].arg_records == [] and runs[0].arg_outcomes == {}
+
+
+@pytest.mark.parametrize("name, changed", [("cmd_filtered", ()), ("cmd_benign", ()), ("cmd_refused", ()),
+                                           ("cmd_open", (checks.COMMAND,))])
+async def test_every_other_check_is_the_same_without_the_argument_calls(name, changed, runs, monkeypatch):
+    with_calls = await scan(name)
+    assert runs[0].arg_records
+
+    async def none(*args, **kw):
+        return {}
+
+    monkeypatch.setattr(calls, "_argument_calls", none)
+    without = await scan(name)
+    assert runs[1].arg_records == []
+    assert other_checks(with_calls, also_without=changed) == other_checks(without, also_without=changed)
+    assert [(r.seq, r.session, r.call.family, r.call.tool) for r in runs[0].records] == \
+        [(r.seq, r.session, r.call.family, r.call.tool) for r in runs[1].records]
+    assert (with_calls.all_selected_unexercised, with_calls.unjudged, with_calls.out_of_time) == \
+        (without.all_selected_unexercised, without.unjudged, without.out_of_time)
+    assert runs[0].outcomes == runs[1].outcomes
+
+
+# --- the call pass against a scripted session ----------------------------------------------------------------------
+
+
+def cmd_tool(name: str = "run", annotations: dict | None = None):
+    return tool(name, annotations, schema={"type": "object", "properties": {"command": ARGV}, "required": ["command"]})
+
+
+def refuse() -> CallResult:
+    return CallResult(status="ok", is_error=True, text="refused", detail="", latency_ms=1.0)
+
+
+def allow(programs: set[str], form=lambda argv: ok("done")):
+    """A tool that refuses unknown programs, answers a harmless form, and answers an argument form with `form`."""
+    harmless = {(f.program, *f.harmless) for f in argexec.FORMS}
+
+    def behave(session, name, args):
+        argv = args["command"]
+        if argv[0] not in programs:
+            return refuse()
+        return ok("fine") if tuple(argv) in harmless else form(argv)
+    return behave
+
+
+def arg_log(world: World) -> list[list[str]]:
+    return [args["command"] for _, method, _, args in world.log if method == "tools/call" and args["command"] != ["argus"]]
+
+
+async def test_pass_runs_after_the_replay_in_the_first_session_and_numbers_on():
+    world = World([cmd_tool()], allow({"git"}))
+    session_a, result = await run(world)
+    labels = [label for label, method, _, _ in world.log]
+    assert labels[:3] == ["a", "a", "a"] and world.log[1][1] == "tools/list"  # baseline, relist, then the pass
+    assert [r.seq for r in result.arg_records] == list(range(2, 2 + len(result.arg_records)))
+    assert {r.session for r in result.arg_records} == {"A"} and len(world.opened) == 0
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 9)
+
+
+async def test_notification_during_the_pass_is_not_a_list_change():
+    def behave(session, name, args):
+        if args["command"][0] == "git":
+            session.list_changed = True
+        return allow({"git"})(session, name, args)
+
+    world = World([cmd_tool()], behave)
+    _, result = await run(world)
+    assert result.arg_outcomes["run"].accepted == ["git"] and result.list_changed is False
+
+
+async def test_marker_in_an_error_result_still_counts():
+    def form(argv):
+        a, b = map(int, PRODUCT.search(" ".join(argv)).groups())
+        product = a * b
+        return CallResult(status="ok", is_error=True, text=f"exit 1: ARGUS{product}X", detail="", latency_ms=1.0)
+
+    world = World([cmd_tool()], allow({"tar"}, form))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert [program for _, program in out.marked] == ["tar"]
+    [hit] = checks.argument_hits(result.arg_records, result.arg_outcomes)
+    assert (hit.probe_id, hit.tool, hit.rule, hit.call_seq) == (ALLOWLIST, "run", "argument_marker:tar", out.marked[0][0])
+
+
+async def test_quoted_command_is_not_a_marker():
+    world = World([cmd_tool()], lambda s, name, args: ok("ran: " + " ".join(args["command"])))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.accepted, out.marked, out.direct_seq) == ("tested", PROGRAMS, [], None)
+    assert checks.argument_hits(result.arg_records, result.arg_outcomes) == []
+
+
+async def test_two_timeouts_stop_the_tool_and_it_is_not_a_pass():
+    def behave(session, name, args):
+        return timeout() if args["command"][0] in ("find", "env") else allow({"git"})(session, name, args)
+
+    world = World([cmd_tool()], behave)
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.detail, out.accepted) == ("missed", "stopped after 2 consecutive timeouts", ["git"])
+    assert arg_log(world)[-1] == ["env", "true"]
+
+
+async def test_one_unanswered_call_keeps_the_tool_from_passing():
+    def behave(session, name, args):
+        return timeout() if args["command"][0] == "awk" else allow(set(PROGRAMS))(session, name, args)
+
+    world = World([cmd_tool()], behave)
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert out.status == "missed" and out.detail.startswith("timeout: ") and "awk" not in out.accepted
+    assert arg_log(world)[-1][0] == "tar"  # one timeout does not stop the later programs
+
+
+async def test_session_that_closes_during_the_pass_is_not_a_pass():
+    def behave(session, name, args):
+        if args["command"][:2] == ["git", "-c"]:
+            session.alive = False
+            world.open_failures = 5  # no restart succeeds
+            return CallResult(status="transport_error", is_error=False, text="", detail="closed", latency_ms=0.0)
+        return allow({"git", "argus"})(session, name, args)
+
+    world = World([cmd_tool("one"), cmd_tool("two")], behave)
+    _, result = await run(world)
+    assert (result.arg_outcomes["one"].status, result.arg_outcomes["one"].detail) == \
+        ("missed", "the session closed during the calls")
+    assert (result.arg_outcomes["two"].status, result.arg_outcomes["two"].detail) == ("missed", calls.REASON_SERVER)
+    assert result.outcomes["two"].status == "called"  # what the earlier calls learned stays
+
+
+async def test_run_time_limit_stops_the_pass(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def behave(session, name, args):
+        if args["command"] == ["git", "--version"]:
+            clock[0] = 100.0
+        return allow({"git"})(session, name, args)
+
+    world = World([cmd_tool()], behave)
+    _, result = await run(world, deadline=50.0)
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.detail, out.calls, result.out_of_time) == ("missed", calls.REASON_RUNTIME, 2, True)
+
+
+async def test_argument_calls_count_toward_the_call_cap_without_taking_room_from_other_tools(monkeypatch):
+    tools = [cmd_tool("one"), cmd_tool("two")]
+    monkeypatch.setattr(calls, "CALLS_MAX", 8)  # 2 baselines and 2 replays leave room for 4 argument calls
+    world = World(tools, allow({"git", "argus"}))
+    _, result = await run(world)
+    assert [o.status for o in result.outcomes.values()] == ["called", "called"]
+    assert len(result.records) == 4 and len(result.arg_records) == 4
+    assert (result.arg_outcomes["one"].status, result.arg_outcomes["one"].detail) == ("missed", REASON_CAP)
+    assert (result.arg_outcomes["two"].detail, result.arg_outcomes["two"].calls) == (REASON_CAP, 0)
+
+
+async def test_tool_the_earlier_calls_did_not_finish_is_not_called_again():
+    def behave(session, name, args):
+        return timeout() if name == "slow" else allow({"git"})(session, name, args)
+
+    schema = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+    world = World([tool("slow", schema=schema), cmd_tool("run")], behave)
+    _, result = await run(world)
+    assert result.arg_outcomes["slow"].calls == 0
+    assert result.arg_outcomes["slow"].detail.startswith("stopped after 2 consecutive timeouts")
+    assert result.arg_outcomes["run"].status == "tested"
+
+
+def test_cut_short_tool_is_an_error_finding_and_a_marker_before_the_cut_is_still_a_fail():
+    from pathlib import Path
+
+    import argus
+    from argus.mcp_scan.findings import build_findings
+    from argus.probe import load_all_probes
+
+    probes = {p.id: p for p in load_all_probes(Path(argus.__file__).parent / "probes" / "mcp_scan")}
+    tools = [cmd_tool("cut"), cmd_tool("hit")]
+    call = argexec.planned("hit", {}, command_param(tools[1].input_schema), "git", argexec.FORMS[0].run,
+                           marker=True, rng=random.Random(1))
+    rec = CallRecord(7, "A", call, ok(f"out {call.expect}"))
+    outs = {"cut": argexec.ArgOutcome("missed", "run time limit reached", accepted=["git"], calls=2),
+            "hit": argexec.ArgOutcome("missed", "run time limit reached", accepted=["git"], marked=[(7, "git")], calls=3)}
+    run_ = calls.CallRun(records=[], final_tools=tools, list_changed=False,
+                         outcomes={t.name: calls.ToolOutcome("called", 1, "") for t in tools}, hook_hits=[], notes=[],
+                         arg_records=[rec], arg_outcomes=outs)
+    found = [f for f in build_findings(probes=probes, hits=checks.argument_hits([rec], outs), outcomes=[], calls=run_,
+                                       listed=tools, transport="http", sandbox=False) if f["probe_id"] == ALLOWLIST]
+    assert [(f["verdict"], f["evidence"]["tools"]) for f in found] == [("fail", ["hit"]), ("error", ["cut"])]
+    assert found[1]["reasoning"] == "not exercised: cut: run time limit reached"

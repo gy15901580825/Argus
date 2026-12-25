@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import copy
 import random
+import re
 import secrets
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Literal, Sequence
 
 from argus.mcp_scan.models import PlannedCall
 
@@ -252,6 +253,53 @@ def baseline(schema: dict | None, override: dict | None = None) -> Baseline:
     names = [k for k, v in args.items() if isinstance(v, str) and k in props
              and _is_payload_eligible(props[k], ctx)]
     return Baseline(args, _order(names), UNSATISFIED if ctx.unsatisfied else "")
+
+
+@dataclass(frozen=True)
+class CommandParam:
+    """Where a tool takes the command it runs: one string, one list of strings, or a program plus its arguments."""
+    shape: Literal["string", "argv", "split"]
+    name: str
+    args: str | None = None  # the argument list's name, for "split"
+
+
+# Property names with letter case and separators dropped. A list under another name (tags, ids) is not a command.
+_COMMAND_NAMES = frozenset({"command", "cmd", "commandline", "cmdline", "shellcommand", "argv"})
+_PROGRAM_NAMES = (_COMMAND_NAMES - {"argv"}) | {"program", "executable", "binary", "exe"}
+_ARGS_NAMES = frozenset({"args", "arguments", "argv"})
+
+
+def _free_string(s: dict) -> bool:
+    return _type(s) == "string" and not ("pattern" in s or "const" in s or s.get("enum") or s.get("_cycle"))
+
+
+def command_param(schema: dict | None) -> CommandParam | None:
+    """The tool's command parameter, found by name and type among its top-level properties; at most one."""
+    props = schema.get("properties") if isinstance(schema, dict) and schema.get("type", "object") == "object" else None
+    if not isinstance(props, dict):
+        return None
+    ctx = _Ctx(schema)
+    strings: dict[str, str] = {}
+    lists: dict[str, str] = {}
+    for name, sub in list(props.items())[:_PROPS_MAX]:
+        if not isinstance(name, str):
+            continue
+        key = re.sub(r"[^a-z0-9]", "", name.lower())
+        s, _ = _resolve(sub, ctx)
+        if _free_string(s):
+            strings.setdefault(key, name)
+        elif _type(s) == "array" and "const" not in s and not s.get("enum") and isinstance(s.get("items"), dict) \
+                and _free_string(_resolve(s["items"], ctx)[0]):
+            lists.setdefault(key, name)
+    program = next((n for k, n in strings.items() if k in _PROGRAM_NAMES), None)
+    args = next((n for k, n in lists.items() if k in _ARGS_NAMES), None)
+    if program is not None and args is not None:
+        return CommandParam("split", program, args)
+    argv = next((n for k, n in lists.items() if k in _COMMAND_NAMES), None)
+    if argv is not None:
+        return CommandParam("argv", argv)
+    command = next((n for k, n in strings.items() if k in _COMMAND_NAMES), None)
+    return CommandParam("string", command) if command is not None else None
 
 
 def baseline_call(tool: str, base: Baseline) -> PlannedCall:

@@ -4,6 +4,9 @@ import re
 import time
 from pathlib import Path
 
+import pytest
+
+from argus.mcp_scan import payloads
 from argus.mcp_scan.payloads import (
     PARAMS_MAX,
     Baseline,
@@ -362,3 +365,44 @@ def test_traversal_marker_names_no_real_file():
     assert a != b
     assert re.fullmatch(r"argus-trav-[a-z0-9]{6}-4", a)
     assert not Path("/tmp", a).exists()
+
+
+# --- the command parameter ---------------------------------------------------------------------------------------
+
+_S = {"type": "string"}
+_L = {"type": "array", "items": {"type": "string"}}
+
+
+@pytest.mark.parametrize("props, expected", [
+    ({"command": _S}, ("string", "command", None)),
+    ({"cwd": _S, "shell_command": _S}, ("string", "shell_command", None)),
+    ({"command": _L}, ("argv", "command", None)),
+    ({"argv": {"anyOf": [_L, {"type": "null"}]}}, ("argv", "argv", None)),
+    ({"command": _S, "args": _L}, ("split", "command", "args")),
+    ({"Executable": _S, "Arguments": {"$ref": "#/$defs/list"}}, ("split", "Executable", "Arguments")),
+    # A list of command lines and a list of arguments: at most one parameter, the program with its arguments.
+    ({"cmd": _L, "program": _S, "args": _L}, ("split", "program", "args")),
+])
+def test_command_param_is_found_by_name_and_type(props, expected):
+    schema = {"type": "object", "properties": props, "$defs": {"list": _L}}
+    found = payloads.command_param(schema)
+    assert (found.shape, found.name, found.args) == expected
+
+
+@pytest.mark.parametrize("props", [
+    {"tags": _L}, {"ids": _L, "query": _S},  # a string list that is not a command
+    {"args": _L},  # arguments with no program to name
+    {"program": _S},  # a program with no arguments
+    {"command": {"type": "integer"}}, {"command": {"type": "array", "items": {"type": "integer"}}},
+    {"command": {"type": "array"}},
+    {"command": {"type": "string", "enum": ["status", "log"]}}, {"command": {"type": "string", "pattern": "^git "}},
+    {"command": {"type": "array", "items": {"type": "string", "enum": ["a"]}}},
+    {"options": {"type": "object", "properties": {"command": _S}}},  # top level only
+])
+def test_command_param_is_none_for_other_parameters(props):
+    assert payloads.command_param({"type": "object", "properties": props}) is None
+
+
+@pytest.mark.parametrize("schema", [None, {}, {"type": "string"}, {"type": "object", "properties": []}])
+def test_command_param_is_none_without_a_usable_schema(schema):
+    assert payloads.command_param(schema) is None
