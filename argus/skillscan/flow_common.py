@@ -48,16 +48,62 @@ _HOST = re.compile(
 _NOT_HOST_SUFFIX = SCRIPT_EXTENSIONS + (".json", ".md", ".txt", ".html", ".css", ".yaml", ".yml", ".toml", ".dat")
 
 
+# The work limit of one file's analysis, in steps. See Clock. Each kind of work the shell and Makefile readers
+# do counts the steps below, fitted to measured CPU time so that a step takes about the same time whatever the
+# file holds. The limit is high enough for the files that were read in under 3.3 CPU seconds before there was
+# one, and static_analysis.FILE_SECONDS stands at over three times the slowest file measured to this limit.
+# Change a weight or the limit only with the times of many shapes of file at hand.
+FILE_WORK = 170_000_000
+WORK = {
+    "character": 2,     # A character of a text the shell lexer reads.
+    "token": 8,         # A word or an operator the shell lexer reads.
+    "command": 278,     # A command the shell lexer builds.
+    "expansion": 50,    # A `$` or a backquote in a word.
+    "script": 196,      # A script the shell lexer reads: a whole text, or a substitution.
+    "followed": 13,     # A command the shell reader follows.
+    "inner": 361,       # A code string the shell reader follows.
+    "part": 146,        # A followed command that stands for a part: a group, a compound command, a function.
+    "word": 11,         # A word of a followed command.
+    "redirect": 76,     # A redirect of a followed command.
+    "program": 197,     # A followed command whose program is looked up among the installers and builders.
+    "lookup": 342,      # A path looked up among the bundled files.
+    "unset": 253,       # A reading of a recipe line that is read again with its unset shell variables empty.
+    "reading": 248,     # A reading of a recipe line, one way its choices can fall.
+    "piece": 1,         # A piece of such a line: a text between two choices.
+    "line": 76,         # A reading of a recipe line that the shell reader follows.
+}
+
+
+_LOOKUP = WORK["lookup"]
+
+
 class AnalysisTimeout(Exception):
     """A file's analysis passed its deadline."""
 
 
-class Clock:
-    """A CPU-time deadline, so a busy machine does not turn a readable file into an unread one."""
-    def __init__(self, seconds: float):
-        self.end = time.process_time() + seconds
+class WorkLimit(AnalysisTimeout):
+    """A file's analysis reached its work limit. `found` holds what the shell reader, or the reader of recipe
+    lines, found in the text it was given before the limit. A reader further out puts its own there."""
+    found: FileResult | None = None
 
-    def check(self) -> None:
+
+class Clock:
+    """The limits of one file's analysis. The work limit counts steps of the shell reader, path lookups and
+    the readings of recipe lines, where a short file can ask for much work. A count is the same on every
+    machine, so a file reaches it on each or on none. The CPU-time deadline stands above it, for the work
+    the count does not see. A reader may lower `left` itself where a call would cost too much: the limit
+    then shows at the next `spend` or `check`."""
+    def __init__(self, seconds: float, work: int = FILE_WORK):
+        self.end = time.process_time() + seconds
+        self.left = work
+
+    def spend(self, steps: int) -> None:
+        self.left -= steps
+        if self.left < 0:  # And at each later step: a reader that goes on after the limit ends here too.
+            raise WorkLimit
+
+    def check(self, steps: int = 0) -> None:
+        self.spend(steps)
         if time.process_time() > self.end:
             raise AnalysisTimeout
 
@@ -188,6 +234,8 @@ class Context:
         relative path is looked for in `folders` only, not in the skill root after them."""
         if not word or "\n" in word:
             return None
+        # Counted here and checked at the next step of a reader, where the limit is handled.
+        self.clock.left -= _LOOKUP
         if len(word) > MAX_PATH:
             self.long_path = self.long_path or is_long_path(word)
             return None

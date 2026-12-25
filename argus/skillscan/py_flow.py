@@ -9,7 +9,7 @@ import tokenize
 import warnings
 
 from argus.skillscan.flow_common import (AnalysisTimeout, Clock, DECODED, FILE, PARAM_COUNT, PARAM_SHIFT, PARAMS, REAL, ROOT, Context,
-                                         EntryPoint, FileResult, code_flag, command_verdict, extension_language,
+                                         EntryPoint, FileResult, WorkLimit, code_flag, command_verdict, extension_language,
                                          interpreter_language, is_blob, is_host, is_success, unread_folders)
 
 _DECODERS = {
@@ -755,6 +755,8 @@ def analyse_python(path: str, text: str, ctx: Context) -> FileResult:
                     raise
                 tree = ast.parse(rewritten)
         return _Python(path, tree, ctx).run()
+    except WorkLimit:  # Of a shell command in the file. It is not a file that does not parse.
+        raise
     except (SyntaxError, ValueError, AnalysisTimeout):
         return FileResult(unread="File does not parse as Python")
     except (RecursionError, MemoryError):

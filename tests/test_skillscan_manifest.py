@@ -717,9 +717,10 @@ def test_deadline_that_fires_inside_a_requirements_file_is_high(build, monkeypat
 class _Expiring(Clock):
     """A deadline that passes at the fourth check."""
     def __init__(self):
+        super().__init__(60.0)
         self.checks = 0
 
-    def check(self) -> None:
+    def check(self, steps: int = 0) -> None:
         self.checks += 1
         if self.checks > 3:
             raise AnalysisTimeout
