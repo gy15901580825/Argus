@@ -149,6 +149,24 @@ def test_machine_three_times_slower_gets_the_same_findings(tmp_path, monkeypatch
     assert seen == [expected] * 3
 
 
+def test_script_just_under_the_full_work_limit_is_read_at_a_third_of_the_speed(tmp_path, monkeypatch):
+    """The deadline of a file stands far enough above the work limit: a script that takes nearly all the
+    steps is read to the end when the clock runs three times as fast."""
+    text = filler(0.97) + PIPE + "\n"
+    assert FILE_WORK * 0.96 < steps(text) < FILE_WORK
+    root = skill(tmp_path, {"SKILL.md": fence("sh run.sh"), "run.sh": text})
+    expected = [("skill_install_dropper", "critical", [("run.sh", PIPE)])]
+    for _ in range(3):  # A loaded machine can slow one scan past the deadline: measured again, up to three times.
+        seen = []
+        for speed in (1, 3):
+            monkeypatch.setattr(flow_common, "time", Faster(speed))
+            monkeypatch.setattr(static_analysis, "time", Faster(speed))
+            seen.append(report(root))
+        if seen == [expected] * 2:
+            break
+    assert seen == [expected] * 2
+
+
 # ---- a file that reaches the limit -----------------------------------------------------------------------------
 def test_clock_past_its_work_limit_stops_every_later_step():
     clock = Clock(60, work=10)
@@ -211,6 +229,14 @@ def test_hit_of_the_reading_with_unset_variables_empty_is_kept_at_the_limit():
     with pytest.raises(WorkLimit) as ended:
         analyse_shell("run.sh", text, Context({"run.sh"}, {"run.sh": text}.get, Clock(60, limit)))
     assert [kind for _, kind in ended.value.found.hits] == ["decode_exec"]
+
+
+def test_commands_in_a_folder_that_grows_count_more_steps_as_it_grows():
+    """Each subshell leaves the reader one folder deeper, and each lookup from a long folder takes longer. The
+    steps follow: twice the lines take more than twice the steps."""
+    def script(lines: int) -> str:
+        return "".join(f"(cd d{n}; cat a) | {{ grep x; wc -l; }} > o{n} 2>&1\n" for n in range(lines))
+    assert steps(script(6000)) > 2.1 * steps(script(3000))
 
 
 def test_makefile_built_to_be_slow_ends_at_the_work_limit(tmp_path, quarter):

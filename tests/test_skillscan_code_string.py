@@ -202,7 +202,7 @@ def test_code_string_of_another_interpreter_with_a_dollar_is_analysed(tmp_path, 
 
 # CPU seconds: the deadline of one file. The steps of the work limit are the bound, the same on every machine.
 # This one only catches work that the steps do not count.
-BACKSTOP = 10.0  # The deadline of one file. The test bounds the cost by counted steps.
+BACKSTOP = 10.0  # A loose bound on CPU time. The test bounds the cost by counted steps.
 # A quarter above what the three texts take: 2,595,089, 48,209 and 49,271,532.
 BOUND_LONG, BOUND_DEEP, BOUND_SCRIPT = 3_250_000, 60_000, 61_500_000
 

@@ -80,7 +80,7 @@ def flow(found: dict[str, dict]) -> dict[str, str]:
 
 # CPU seconds: the deadline of one file. The steps of the work limit are the bound, the same on every machine.
 # This one only catches work that the steps do not count.
-BACKSTOP = 10.0  # The deadline of one file. The tests that use it bound the cost by counted steps.
+BACKSTOP = 10.0  # A loose bound on CPU time. The tests that use it bound the cost by counted steps.
 BOUND_FLAGS, BOUND_WORDS = 83_000_000, 460_000  # A quarter above what the two files take: 66,196,640 and 368,001.
 
 

@@ -34,8 +34,9 @@ __all__ = ["BINARY_EXTENSIONS", "OVERSIZED_CODE", "SCRIPT_EXTENSIONS", "STATIC_F
 # are linear, so 4 MiB stays inside the per-file deadline on ordinary code.
 STATIC_FILE_MAX = 4 * 1024 * 1024
 # One file's analysis deadline, in CPU time. A file that passes it is reported as unread. The work limit of
-# flow_common.Clock ends the reading of commands first, unless the machine is several times slower than most.
-FILE_SECONDS = 10.0
+# flow_common.Clock ends the reading of commands first, unless the machine is several times slower than most:
+# the slowest file found takes 7 CPU seconds to that limit on a warm core, and this is over three times that.
+FILE_SECONDS = 30.0
 WORK_LIMIT = "Analysis work limit reached"  # The same count on every machine, so the same files reach it.
 TOTAL_SECONDS = 90.0  # All files of one skill.
 OVERSIZED_CODE = "Per-file text size limit exceeded"

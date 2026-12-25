@@ -61,6 +61,7 @@ _MAX_LINE_HITS = 8  # Hits that one flow keeps: of a script, or of one recipe li
 _WORD_WORK, _REDIRECT_WORK, _PROGRAM_WORK, _UNSET_WORK = WORK["word"], WORK["redirect"], WORK["program"], WORK["unset"]
 _LINE_WORK, _FOLLOWED_WORK, _INNER_WORK = WORK["line"], WORK["followed"], WORK["inner"]
 _PART_WORK = WORK["part"]
+_FOLDER_SHIFT = 7  # A step of the work limit for each 128 characters of the folder a command runs in.
 _SPACE = re.compile(r"\s")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
@@ -1014,6 +1015,7 @@ class _Flow:
             cwd = self.cwd
             if found.chdir:  # Only this command runs there.
                 cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
+            self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT  # A long folder makes each lookup from it long.
             folders = tuple(dict.fromkeys((cwd, self.home)))
             self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found,
                                              exported=self.exported))
@@ -1352,14 +1354,21 @@ def _without_unset(text: str, known: set[str]) -> str:
     change it, with `unset` or in a way the reader does not follow, so it is then read as empty too."""
     first = _SETS_FIRST.match(text).end()
     sets = set(_SET_NAME.findall(text[:first]))
+    named: dict[str, int] = {}  # Where the text first names a variable again, for the text of one pass.
 
     def unset(use: re.Match) -> str:
         name = use[1] or use[2]
         since = first if name in sets else 0 if name in known else None
-        if since is not None and not re.search(r"(?<![\w${])" + name + r"(?!\w)", text[since:use.start()]):
-            return use[0]
+        if since is not None:
+            again = named.get(name)
+            if again is None:  # Found once for each name: a slice of the text for each use is slow in a long one.
+                found = re.compile(r"(?<![\w${])" + name + r"(?!\w)").search(text, since)
+                again = named[name] = found.end() if found else len(text) + 1
+            if again > use.start():
+                return use[0]
         return use[4] if use[3] in ("-", "=") else ""
     for _ in range(_MAX_NESTING):  # ${A:-$B} is $B, which may be empty too.
+        named.clear()
         text, before = _SHELL_USE.sub(unset, text), text
         if text == before:
             break

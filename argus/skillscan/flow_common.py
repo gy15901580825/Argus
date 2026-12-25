@@ -50,9 +50,10 @@ _NOT_HOST_SUFFIX = SCRIPT_EXTENSIONS + (".json", ".md", ".txt", ".html", ".css",
 
 # The work limit of one file's analysis, in steps. See Clock. Each kind of work the shell and Makefile readers
 # do counts the steps below, fitted to measured CPU time so that a step takes about the same time whatever the
-# file holds. The limit is then about as far below the deadline of a file for every file: a third of it or less
-# where it was measured. Change a weight only with the times of many shapes of file at hand.
-FILE_WORK = 110_000_000
+# file holds. The limit is high enough for the files that were read in under 3.3 CPU seconds before there was
+# one, and static_analysis.FILE_SECONDS stands at over three times the slowest file measured to this limit.
+# Change a weight or the limit only with the times of many shapes of file at hand.
+FILE_WORK = 170_000_000
 WORK = {
     "character": 2,     # A character of a text the shell lexer reads.
     "token": 8,         # A word or an operator the shell lexer reads.
