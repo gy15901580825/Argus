@@ -43,7 +43,8 @@ WORK_LIMIT = "Analysis work limit reached"  # The same count on every machine, s
 SKILL_WORK = 12 * FILE_WORK
 SKILL_WORK_LIMIT = "Analysis work limit of the skill reached"
 # Steps a reading counts for each character it is given, for the work its reader does not count itself:
-# fitted to the slowest text measured for each reader. The shell reader counts every character.
+# fitted to the slowest text measured for each reader. The shell reader counts every character. A code string
+# given to an interpreter, and a file a reader asks for while it reads another, count the same on the skill.
 _READ_WORK = {"shell": 0, "python": 80, "js": 32}
 _OTHER_READ_WORK = 20
 # All files of one skill, in CPU time. It stands above the work limit of the skill, for the work no step covers.
@@ -473,7 +474,7 @@ class _Analysis:
         self.lookup = lookup
         self.named: set[str] = set()    # Hook files another hook file names.
         self.served: set[str] = set()   # Server files a hook file names.
-        self.ctx = Context(paths, read, Clock(FILE_SECONDS))
+        self.ctx = Context(paths, self.asked, Clock(FILE_SECONDS))
         self.granted, self.short = self.ctx.clock.left, False
         # By name, or by the zip signature the reader found under another name.
         self.archives = self.ctx.archives = {path for path in paths
@@ -518,6 +519,21 @@ class _Analysis:
         self.short, clock.left = self.granted < clock.left, self.granted
         return remaining
 
+    def charge(self, steps: int) -> None:
+        """Take steps off the work limit of the skill inside a reading, for text the reading hands to a reader
+        that counts none. The limit of the file is not touched."""
+        self.end.left -= steps
+        if self.end.left < 0:
+            self.short = True
+            raise WorkLimit
+
+    def asked(self, path: str) -> str | None:
+        """The text of a file a reader asks for while it reads another: an included Makefile, a package file."""
+        text = self.read(path)
+        if text is not None:
+            self.charge(_OTHER_READ_WORK * len(text))
+        return text
+
     # ---- one file ----------------------------------------------------------------------------------------
     def dispatch(self, language: str | None, file: str, text: str, arg: str | None) -> FileResult:
         if language == "js":
@@ -552,6 +568,7 @@ class _Analysis:
             return FileResult()
         self.depth += 1
         try:
+            self.charge(_READ_WORK.get(language, _OTHER_READ_WORK) * len(code))
             return self.dispatch(language, file, _clean(code), None)
         finally:
             self.depth -= 1
@@ -622,7 +639,10 @@ class _Analysis:
             return []
         text = _clean(raw).translate(_INVISIBLE)
         folder = posixpath.dirname(file)
-        self.start()
+        self.start(_OTHER_READ_WORK * len(text))
+        if self.end.left < 0:  # The skill has no work left for this file.
+            self.signals.append(Signal(file, None, "unread_instructions", SKILL_WORK_LIMIT))
+            return []
         prefix = (parent, file) if parent else (file,)
         # The command reader cuts or drops a line this long, so part of the file is not analysed.
         long = any(end - start >= _MAX_COMMAND for start, end in _line_spans(text))
@@ -634,7 +654,7 @@ class _Analysis:
         commands = itertools.chain(hooks, _markdown_commands(text, self.ctx.clock))
         self.commands(file, commands, folder, prefix, long)
         for other, lines in _front_readings(text):
-            self.start()
+            self.start(_OTHER_READ_WORK * len(other))
             again = itertools.chain(_front_hooks(other) if parent is None else (),
                                     _markdown_commands(other, self.ctx.clock))
             self.commands(file, (replace(command, line=command.line and lines[command.line - 1] + 1)
@@ -813,7 +833,10 @@ class _Analysis:
             text = _clean(raw).lstrip("\ufeff")
             commands = itertools.tee(self.hook_commands(file, text, pending))
             for folder, again in zip(dict.fromkeys(("", posixpath.dirname(file))), commands):
-                self.start()
+                self.start(_OTHER_READ_WORK * len(text))
+                if self.end.left < 0:  # The skill has no work left for this file.
+                    self.signals.append(Signal(file, None, "unread_instructions", SKILL_WORK_LIMIT))
+                    break
                 self.ctx.long_path = False
                 self.commands(file, again, folder, (file,))
         self.signals = list(dict.fromkeys(self.signals))  # The second folder repeats a file's own reports.
@@ -834,8 +857,10 @@ class _Analysis:
     def emit(self, key: tuple, result: FileResult, origin: Signal | None, flows_only: bool = False) -> None:
         file = key[0]
         chain = self.chain(key) if origin is not None else ()
-        if result.unread and not flows_only and (file, "unread_code") not in self.seen:
-            self.seen.add((file, "unread_code"))
+        # One report for a file, and one more when the work of the skill ends a later reading of it.
+        mark = (file, SKILL_WORK_LIMIT if result.unread == SKILL_WORK_LIMIT else "unread_code")
+        if result.unread and not flows_only and mark not in self.seen:
+            self.seen.add(mark)
             # A statement-level language on the chain is reported at medium, not as unread install code.
             weak = key[1] in _WEAK and file not in self.archives and file not in self.ctx.documents \
                 and result.unread not in (GIT_CONTENT, LINKED_FOLDER, UNREADABLE, SKILL_WORK_LIMIT)
