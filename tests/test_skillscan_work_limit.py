@@ -265,7 +265,8 @@ def test_hit_of_the_recipe_line_that_the_limit_ends_is_kept():
 
 def test_hit_of_the_instruction_command_that_the_limit_ends_is_kept(tmp_path, monkeypatch):
     """One command of the instructions holds the decode pipe and then a pipeline long enough to pass the
-    limit while it is followed. What the command found is reported next to the limit."""
+    limit while it is followed. What the command found is reported next to the limit, and no command after it
+    is looked at: the one that is too long to read is not named."""
     limit, clocks = [FILE_WORK], []
 
     class Kept(Clock):
@@ -278,12 +279,14 @@ def test_hit_of_the_instruction_command_that_the_limit_ends_is_kept(tmp_path, mo
     def scan(name: str, *commands: str) -> tuple[int, list[tuple]]:
         clocks.clear()
         found = report(skill(tmp_path / name, {"SKILL.md": fence(*commands)}))
-        return max(limit[0] - clock.left for clock in clocks), [each[:2] for each in found]
+        return max(limit[0] - clock.left for clock in clocks), found
     before = scan("before", ":")[0]
-    both, found = scan("both", ":", last)
-    assert found == [("skill_install_dropper", "critical")]
+    both, found = scan("both", ":", last, "x" * 70_000)
+    assert [each[:2] for each in found] == [("skill_install_dropper", "critical"), ("skill_unread_code", "medium")]
     limit[0] = before + (both - before) * 9 // 10  # Lexing the command takes about six steps in ten of it.
-    assert scan("limit", ":", last)[1] == [("skill_install_dropper", "critical"), ("skill_unread_code", "high")]
+    found = scan("limit", ":", last, "x" * 70_000)[1]
+    assert [each[:2] for each in found] == [("skill_install_dropper", "critical"), ("skill_unread_code", "high")]
+    assert found[1][2] == [("SKILL.md", WORK_LIMIT)]
 
 
 def test_makefile_built_to_be_slow_ends_at_the_work_limit(tmp_path, quarter):
