@@ -360,7 +360,7 @@ def test_hook_file_above_the_skill_that_cannot_be_read_is_high(tmp_path):
     finally:
         (root / ".claude").chmod(0o755)
         (root / "hooks/hooks.json").chmod(0o644)
-    assert found == [(".claude/settings.json", UNREADABLE), (".claude/settings.local.json", UNREADABLE),
+    assert found == [(".claude/commands", UNREADABLE), (".claude/settings.json", UNREADABLE), (".claude/settings.local.json", UNREADABLE),
                      ("hooks.json", UNREADABLE), ("hooks/hooks.json", UNREADABLE)]
     assert stat.S_IMODE(os.lstat(root / "hooks/hooks.json").st_mode) == 0o644  # The scan changes no mode.
 

@@ -478,9 +478,24 @@ def _above_signals(origin: SkillOrigin, budget: list[int], end: float) -> tuple[
                     chain=tuple(name if name == "..." else prefix + name for name in signal.chain))
             return done[id(signal)]
 
-        found, hooked = analyse_hook_folder(lookup, read, reasons, unlisted, end)
+        def below(relative: str) -> list[str] | None:
+            """The Markdown files below one folder of command files, by path. None when it holds more entries
+            than a skill may. No link is followed and nothing is opened."""
+            found = [name for name in reasons if name.startswith(relative + "/" if relative else "")
+                     and name.lower().endswith(".md")]
+            if not relative or _place(folder, states, relative, strict=True) == "folder":
+                seen = 0
+                for dirpath, dirnames, filenames in _walk(folder / relative):
+                    seen += len(dirnames) + len(filenames)
+                    if seen > _MAX_FILES:
+                        return None
+                    inside = Path(dirpath).relative_to(folder)
+                    found += [(inside / name).as_posix() for name in filenames if name.lower().endswith(".md")]
+            return sorted(set(found))
+
+        found, hooked = analyse_hook_folder(lookup, read, reasons, unlisted, below, end)
         signals += [moved(signal) for signal in found]
-        for name in sorted(hooked):
+        for name in hooked:  # Hook files first, so command files do not take their share of the text.
             if name in text and left > 0:
                 data = text[name].encode("utf-8", "replace")[:min(_TEXT_FILE_MAX, left)]
                 left -= len(data)
@@ -642,9 +657,9 @@ def _above_notes(static_files, findings: list[dict] = ()) -> list[str]:
                  if isinstance(f.get("evidence"), dict) for item in f["evidence"].get("items") or [])
     if not getattr(static_files, "above", "") or not (static_files.above_reported or listed):
         return []
-    return ["A hook file above the skill folder is reported. Its path, and each path in a chain that starts at "
-            f"it, is from the source root. The skill folder is {static_files.above!r} in the source, and the paths "
-            "of the skill's own files are from there."]
+    return ["A hook file or a command file above the skill folder is reported. Its path, and each path in a chain "
+            f"that starts at it, is from the source root. The skill folder is {static_files.above!r} in the source, "
+            "and the paths of the skill's own files are from there."]
 
 
 def _scan_static(source: str, subpath: str | None) -> dict:
