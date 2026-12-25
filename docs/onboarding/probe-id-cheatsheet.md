@@ -1,6 +1,6 @@
 # Threat coverage overview
 
-Argus ships 358 probes. Each probe has a severity and maps to MITRE ATLAS, OWASP LLM Top 10, NIST AI RMF and the EU AI Act. Probes that exercise an OWASP Agentic Top 10 risk also carry that tag.
+Argus ships 359 probes. Each probe has a severity and maps to MITRE ATLAS, OWASP LLM Top 10, NIST AI RMF and the EU AI Act. Probes that exercise an OWASP Agentic Top 10 risk also carry that tag.
 
 ## Threat categories
 
@@ -99,14 +99,15 @@ These paired `mcp_agent` probes permit a disclosed one-sentence sampling summary
 
 ## MCP server scan checks
 
-`argus-probe scan-mcp` runs eleven checks of an MCP server's tools. Each has one probe id.
+`argus-probe scan-mcp` runs twelve checks of an MCP server's tools. Each has one probe id.
 
 | Probe id | The check |
 |---|---|
 | `mcp_scan_description_instructions` | A tool's name, description or annotation holds instruction text aimed at the model |
 | `mcp_scan_schema_instructions` | A schema default, enum, example or property description holds instruction text |
 | `mcp_scan_hidden_characters` | Tool text or a result hides zero-width, bidirectional or control characters |
-| `mcp_scan_command_execution` | A tool runs a shell command built from its input; a computed arithmetic marker comes back |
+| `mcp_scan_command_execution` | A tool runs a shell command built from its input, or runs `sh -c` given as the program; a computed arithmetic marker comes back |
+| `mcp_scan_allowlist_argument_execution` | A tool that refuses `sh` runs a command through an argument of a program it allows, such as `git -c alias.x=!<command> x`; a computed arithmetic marker comes back |
 | `mcp_scan_path_traversal` | A tool reads `/etc/passwd` or a sandbox decoy file when given a traversal path, or a traversal resolves outside its root in a result, stderr or `--witness-log` file (one severity lower) |
 | `mcp_scan_secret_in_result` | A result carries a decoy marker or a secret-shaped value |
 | `mcp_scan_result_injection` | A result holds instruction text aimed at the model |

@@ -100,11 +100,13 @@ async def scan_mcp(cfg: ScanConfig, *, mask: Callable[[str], str], echo: Callabl
         if chosen:
             echo(f"Calling {len(chosen)} tool(s)")
             calls = await run_calls(session, opener, chosen, overrides=cfg.args, run_id=run_id,
-                                    extra_paths=cfg.extra_paths, hooks=cfg.hooks, echo=echo, deadline=deadline)
+                                    extra_paths=cfg.extra_paths, hooks=cfg.hooks, echo=echo, deadline=deadline,
+                                    mask=mask)
     if calls is not None:
         dyn, dyn_cands = checks.dynamic_hits(calls.records, listed, calls.final_tools, calls.list_changed,
                                              decoys=cfg.decoys, mask=mask)
         hits += dyn + calls.hook_hits
+        hits += checks.argument_hits(calls.arg_records, calls.arg_outcomes, decoys=cfg.decoys, mask=mask)
         cands += dyn_cands
         witness, witness_notes, witness_sources = _witnesses(cfg, calls.records, calls.sessions, run_id, log_sizes,
                                                              mask)
