@@ -20,8 +20,8 @@ BENIGN = "echo done\n"
 # looks for sub/k.sh from the folder `other`. A hook command is read from the skill root and from the folder
 # of the hook file, so that folder has one too.
 BUNDLE = {"sub/k.sh": "echo ZWNobyBoaQ== | base64 -d | sh\n", "k.sh": BENIGN, "other/k.sh": BENIGN,
-          "other/sub/k.sh": BENIGN, "hooks/other/sub/k.sh": BENIGN, "a": "text\n", "sub/a": "text\n",
-          "other/a": "text\n"}
+          "other/sub/k.sh": BENIGN, "hooks/other/sub/k.sh": BENIGN, "sub/sub/k.sh": BENIGN, "a": "text\n",
+          "sub/a": "text\n", "other/a": "text\n"}
 CLEAN = {**BUNDLE, "sub/k.sh": BENIGN, "docs/Makefile": "html:\n\techo done\n"}
 
 
@@ -251,6 +251,37 @@ def test_cd_in_a_subshell_after_a_pipe_holds_inside_it(tmp_path, inner, where):
     under every shell, and the k.sh there is harmless."""
     found = place(tmp_path / "a", ["cd sub", "cat a | (" + inner + ")"], where)
     assert levels(found) == levels(place(tmp_path / "b", [":", "sh k.sh"], where))
+
+
+# What stands before the `|`, and the part after it that holds the `cd` and the run. The part is undone as
+# a whole, and inside it each `cd` holds for the run, whatever stands before the pipe.
+BEFORE = {"command": "true", "subshell": "(true)", "group": "{ true; }", "substitution": "echo $(true)",
+          "redirected subshell": "(true) > o"}
+AFTER = {"subshell": "(%s)", "group": "{ %s; }"}
+PIPED = [(before, part) for before in BEFORE for part in AFTER]
+
+
+def piped(before: str, part: str, commands: str) -> str:
+    return BEFORE[before] + " | " + AFTER[part] % commands
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("before,part", PIPED)
+def test_part_after_a_pipe_runs_from_the_folder_of_its_own_cd(tmp_path, before, part, where):
+    alone = levels(place(tmp_path / "a", ["sh k.sh"], where))
+    assert "skill_install_dropper" not in alone
+    # Two `cd` in the part: the run is in sub/sub, where k.sh is harmless.
+    assert levels(place(tmp_path / "b", [piped(before, part, "cd sub; cd sub; sh k.sh")], where)) == alone
+    # A `cd` before the pipeline and one back in the part: the run is in the folder the shell started in.
+    assert levels(place(tmp_path / "c", ["cd sub", piped(before, part, "cd ..; sh k.sh")], where)) == alone
+    assert levels(place(tmp_path / "d", [piped(before, part, "cd sub; sh k.sh")], where)) == CRITICAL
+    assert levels(place(tmp_path / "e", ["cd other", piped(before, part, "cd ../sub; sh k.sh")], where)) == CRITICAL
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("before", BEFORE)
+def test_plain_cd_after_a_pipe_is_a_last_part(tmp_path, before, where):
+    assert levels(place(tmp_path, [BEFORE[before] + " | cd sub", "sh k.sh"], where)) == CRITICAL
 
 
 HARMLESS = {

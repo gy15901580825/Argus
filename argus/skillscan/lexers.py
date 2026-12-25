@@ -95,8 +95,7 @@ def lex_js(text: str, clock: Clock) -> list[Token]:
 
 
 class Command:
-    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "mark", "enters", "leaves",
-                 "last")
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "mark", "own", "scope")
 
     def __init__(self, start: int):
         self.words: list[str] = []
@@ -108,12 +107,13 @@ class Command:
         # a loop): the shell this script runs in may never make an assignment found here.
         self.unsure = False
         self.group = (0, 0)  # How many ( ) subshells the command stands in, and a number for the innermost.
-        # A `cd` in a part of a pipeline or in a list put in the background ends with that part. `enters`
-        # counts such parts that start at this command, and `leaves` those that end with it.
-        self.enters = self.leaves = 0
-        # The innermost part that ends with this command is the last part of its pipeline and no subshell:
-        # some shells run it in the shell itself, where its `cd` stays.
-        self.last = False
+        # A `cd` in a part of a pipeline or in a list put in the background ends with that part. Shells differ
+        # on the last part of a pipeline that is no subshell: some run it in the shell itself, where its `cd`
+        # stays. `own`: the command is such a part by itself, 2 when it is the last part of its pipeline, else 1.
+        # `scope`: None, or for parts of more than one command [how many start at this command, how many end
+        # with it, whether the innermost that ends is the last part of its pipeline].
+        self.own = 0
+        self.scope: list | None = None
         # None for most commands, or (body, defines, inlet, opens, feeds).
         # `body`: the command takes the output of a group, a subshell or a compound command. It is the `}`,
         # `fi`, `done` or `esac` that ends one, or it stands after `) |` or holds the redirects after `)`. The
@@ -125,6 +125,12 @@ class Command:
         # of their own, by number, the command that holds them: the `}`, `fi`, `done` or `esac`, or the
         # command without words after `)`. It is filled when the part ends, after the mark is made.
         self.mark: tuple[int | None, str, int | None, tuple[int, ...], dict[int, Command] | None] | None = None
+
+
+def _scope(command: Command) -> list:
+    if command.scope is None:
+        command.scope = [0, 0, False]
+    return command.scope
 
 
 Script = list[list[Command]]  # Pipelines in order.
@@ -202,6 +208,7 @@ class _Shell:
         scopes: list[tuple[Command, bool, Command]] = []
         joint = False  # `&&` or `||` was the last thing read: the list goes on in the next line.
         joined = False  # The command stands after the `|` of a subshell.
+        level = 0  # How many subshells were open where the last one ended.
         inside = False  # The command is the first of a subshell that is a part of a pipeline, and no part itself.
 
         def track() -> None:
@@ -218,29 +225,33 @@ class _Shell:
                 worded = first in _MARKED  # Most commands are not, and need none of the checks on the word.
                 if worded and not tracking:
                     track()
-                grew = len(parts.opened) if parts is not None else 0
+                grew = len(parts.opened) if worded and parts is not None else 0
                 if worded or defines or parts is not None and (tracking or parts.function):
                     parts = self.mark(command, first, defines, parts or _Parts(), len(pipelines), not pipeline,
                                       tracking)
-                grew = (len(parts.opened) if parts is not None else 0) - grew
-                fed, joined, inside, tail = bool(pipeline) and not inside or joined, False, False, command
+                if worded:  # Only these open or end a compound command.
+                    grew = (len(parts.opened) if parts is not None else 0) - grew
+                fed = joined or bool(pipeline) and not inside
+                joined = inside = False
+                tail = command
                 if grew < 0 and scopes:
                     # { ...; } | P, P | { ...; }: the compound command that ends here is a part of a pipeline.
                     opener, undone, head = scopes.pop()
                     if undone or not end_pipeline:
-                        opener.enters += 1
-                        command.leaves += 1
-                        command.last = end_pipeline
+                        _scope(opener)[0] += 1
+                        _scope(command)[1] += 1
+                        command.scope[2] = end_pipeline
                 else:
                     if head is None:
                         head = command
                     if grew > 0:  # A list inside the compound command starts at its first command.
                         scopes.extend([(command, fed, head)] + [(command, False, command)] * (grew - 1))
                         head = command
-                    if not end_pipeline or fed and grew <= 0:  # The command itself is a part of a pipeline.
-                        command.enters += 1
-                        command.leaves += 1
-                        command.last = end_pipeline
+                        fed = False
+                    if not end_pipeline:  # The command itself is a part of a pipeline.
+                        command.own = 1
+                    elif fed:
+                        command.own = 2
                 command.unsure = bool(closer or parens or blocks or chained or worded and first in _OPENERS)
                 command.group = (len(parens), parens[-1] if parens else 0)
                 if worded:
@@ -321,6 +332,7 @@ class _Shell:
                         closed = starts.pop()
                         head = heads.pop()
                         ended = pos + 1
+                        level = len(parens)
                         shut = 0
                         if parts is not None:
                             if tracking:
@@ -351,9 +363,11 @@ class _Shell:
                 end_command(True)
                 chained = joint = text.startswith("&", pos + 1)
                 if not chained:
-                    if head is not None:  # A list in the background: its `cd` ends with it.
-                        head.enters += 1
-                        tail.leaves += 1
+                    if head is not None and head is tail:  # A command in the background: its `cd` ends with it.
+                        head.own = 1
+                    elif head is not None:  # A list in the background.
+                        _scope(head)[0] += 1
+                        _scope(tail)[1] += 1
                     head = None
                 self.pos = pos + (2 if text.startswith("&", pos + 1) else 1)
             elif ch in "<>&0123456789" and (operator := _REDIRECT.match(text, pos)):
@@ -378,10 +392,11 @@ class _Shell:
                     if closed is not None:
                         # ( ... ) | sh, and ( ... ) > k: the command reads or holds the output of the subshell.
                         if piped:
-                            command.mark, piped, joined = (closed, "", None, (), None), False, True
+                            # ( ... ) | ( cd d; sh ): the second subshell is the part, not its first command.
+                            command.mark, piped, joined = (closed, "", None, (), None), False, len(parens) == level
                         elif (taken := _TAKES.match(text, ended)) and taken.end() == pos and (taken[1] or redirect):
                             command.mark = (closed, "", None, (), None)
-                            joined = bool(taken[1])
+                            joined = bool(taken[1]) and len(parens) == level
                             if shut > 0 and redirect:  # ( ... ) < k: the redirects of the subshell.
                                 self.feeds[shut] = command
                         closed = None

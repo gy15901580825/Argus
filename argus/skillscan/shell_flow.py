@@ -880,10 +880,11 @@ class _Flow:
         return None
 
     def search(self, words: list[str]) -> None:
-        found = _search_paths(words, self.cwd, self.home, self.ctx)
-        if self.kept_cwd != self.cwd:
-            found += [entry for entry in _search_paths(words, self.kept_cwd, self.home, self.ctx) if entry not in found]
-        self.deps.extend(found)
+        """The search paths of these words, from the folder a `cd` in the last part of a pipeline was kept in."""
+        found = _search_paths(words, self.kept_cwd, self.home, self.ctx)
+        if found:
+            first = _search_paths(words, self.cwd, self.home, self.ctx)
+            self.deps.extend(entry for entry in found if entry not in first)
 
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
@@ -928,12 +929,16 @@ class _Flow:
         source = packed = False  # Decoded data comes down the pipe, and only from programs that unpack.
         own = False  # A command of this pipeline put it there: not only the input of the shell.
         previous: Invocation | None = None
-        ends = 0  # Parts that end with the command before this one: see Command.leaves.
+        ends = 0  # Parts that end with the command before this one: see Command.scope.
+        undo = None  # The folders before a `cd` that is a part of its own, and Command.own.
         for command in pipeline:
             words = command.words
             mark = command.mark
+            if undo is not None:
+                undo = self.undone(undo)
             if ends:
                 self.back(ends)
+                ends = 0
             if self.ctx.clock.left < 0:  # Here and not once a pipeline: one pipeline can be most of a file.
                 raise WorkLimit
             self.ctx.clock.left -= (_FOLLOWED_WORK + _WORD_WORK * len(words) + _REDIRECT_WORK * len(command.redirects)
@@ -979,9 +984,11 @@ class _Flow:
                             self.inputs[part] = level
             while len(self.left) < depth:
                 self.left.append((group, self.where, self.cwd, self.kept_where, self.kept_cwd))
-            for _ in range(command.enters):
-                self.parts.append((len(self.left), self.where, self.cwd, self.kept_where, self.kept_cwd))
-            ends = command.leaves if not command.last else -command.leaves
+            if command.scope is not None:
+                enters, ends, last = command.scope
+                self.parts += [(len(self.left), self.where, self.cwd, self.kept_where, self.kept_cwd)] * enters
+                if last:
+                    ends = -ends
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             if self.held and (tainted := self.held.pop(command, None)) is not None:
                 redirects = [(operator, word, each) for (operator, word, _), each in zip(command.redirects, tainted)]
@@ -989,7 +996,9 @@ class _Flow:
                 redirects = [(operator, word, self.opaque_word(word, subs))
                              for operator, word, subs in command.redirects]
             found = invocation(words)
-            self.search(words[:found.skip] if found else words)
+            self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
+            if self.kept_cwd != self.cwd:
+                self.search(words[:found.skip] if found else words)
             if words[:1] == ["for"] and len(words) > 1 and _ENVIRONMENT.match(words[1] + "="):
                 # for X in cat sh: X may hold each word, or what it held before when the list is empty.
                 for word in words[3:] if words[2:3] == ["in"] else ["$@"]:
@@ -1011,7 +1020,9 @@ class _Flow:
                 # text is more often a list of variables: env $(D | xargs) app.
                 self.hit(command)
             if program in ("export", "local", "declare", "readonly", "typeset"):
-                self.search(words[found.skip + 1:])
+                self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
+                if self.kept_cwd != self.cwd:
+                    self.search(words[found.skip + 1:])
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
@@ -1024,6 +1035,8 @@ class _Flow:
                             self.exported[word] = self.values[word]
                 previous = None
                 continue
+            if command.own and program in ("cd", "pushd", "popd", "eval"):
+                undo = command.own, self.where, self.cwd, self.kept_where, self.kept_cwd
             if program in ("cd", "pushd") and len(words) > found.skip + 1:
                 target = words[found.skip + 1]
                 relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
@@ -1036,17 +1049,21 @@ class _Flow:
                 same = self.kept_where == self.where
                 self.where = self.change(found, command, self.where)
                 self.kept_where = self.where if same else self.change(found, command, self.kept_where)
-            # The folders the command may run in: two after a pipeline whose last part changed folder.
-            lookups = []
-            for cwd in dict.fromkeys((self.cwd, self.kept_cwd)):
-                if found.chdir:  # Only this command runs there.
-                    cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
-                self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT  # A long folder makes each lookup from it long.
-                lookups.append(tuple(dict.fromkeys((cwd, self.home))))
-            folders = lookups[0]
+            cwd = self.cwd
+            if found.chdir:  # Only this command runs there.
+                cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
+            self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT  # A long folder makes each lookup from it long.
+            folders = tuple(dict.fromkeys((cwd, self.home)))
+            lookups = (folders,)
             entries = command_entries(words, folders, self.ctx, bare=self.bare, found=found, exported=self.exported)
-            for other in lookups[1:]:
-                entries += [entry for entry in command_entries(words, other, self.ctx, bare=self.bare, found=found,
+            if self.kept_cwd != self.cwd:
+                # After a pipeline whose last part changed folder: the command may run in that folder too.
+                cwd = self.kept_cwd
+                if found.chdir:
+                    cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
+                self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT
+                lookups = (folders, tuple(dict.fromkeys((cwd, self.home))))
+                entries += [entry for entry in command_entries(words, lookups[1], self.ctx, bare=self.bare, found=found,
                                                                exported=self.exported) if entry not in entries]
             self.deps.extend(entries)
             args = range(found.skip + 1, len(words))
@@ -1156,9 +1173,19 @@ class _Flow:
                         if into or program != "dd":  # mv k bin: bin/k when bin is a folder.
                             self.wrote(posixpath.join(target[0], posixpath.basename(word)), target[1], copy=True)
             previous = found
+        if undo is not None:
+            self.undone(undo)
         if ends:
             self.back(ends)
         return 0 if not own else 1 if packed else 2
+
+    def undone(self, undo: tuple) -> None:
+        """A command that is a part of a pipeline, or in the background, changed folder: the folder is the one
+        before it. Of the last part of a pipeline, the `cd` stays in the kept folders."""
+        if undo[0] == 2:
+            self.where, self.cwd = undo[1:3]
+        else:
+            self.where, self.cwd, self.kept_where, self.kept_cwd = undo[1:]
 
     def back(self, count: int) -> None:
         """This many parts of a pipeline or lists in the background ended: the folder is the one before the
