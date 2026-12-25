@@ -95,7 +95,8 @@ def lex_js(text: str, clock: Clock) -> list[Token]:
 
 
 class Command:
-    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "mark", "enters", "leaves")
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "mark", "enters", "leaves",
+                 "last")
 
     def __init__(self, start: int):
         self.words: list[str] = []
@@ -110,6 +111,9 @@ class Command:
         # A `cd` in a part of a pipeline or in a list put in the background ends with that part. `enters`
         # counts such parts that start at this command, and `leaves` those that end with it.
         self.enters = self.leaves = 0
+        # The innermost part that ends with this command is the last part of its pipeline and no subshell:
+        # some shells run it in the shell itself, where its `cd` stays.
+        self.last = False
         # None for most commands, or (body, defines, inlet, opens, feeds).
         # `body`: the command takes the output of a group, a subshell or a compound command. It is the `}`,
         # `fi`, `done` or `esac` that ends one, or it stands after `) |` or holds the redirects after `)`. The
@@ -225,6 +229,7 @@ class _Shell:
                     if undone or not end_pipeline:
                         opener.enters += 1
                         command.leaves += 1
+                        command.last = end_pipeline
                 else:
                     if head is None:
                         head = command
@@ -234,6 +239,7 @@ class _Shell:
                     if not end_pipeline or fed and grew <= 0:  # The command itself is a part of a pipeline.
                         command.enters += 1
                         command.leaves += 1
+                        command.last = end_pipeline
                 command.unsure = bool(closer or parens or blocks or chained or worded and first in _OPENERS)
                 command.group = (len(parens), parens[-1] if parens else 0)
                 if worded:

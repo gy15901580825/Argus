@@ -1,6 +1,7 @@
 """A `cd` that the shell itself undoes does not move the reader for the commands after it: one in a subshell, in
 a part of a pipeline, in a command put in the background, or in a command or process substitution. A bundled file
-that a later command runs is looked for in the folder the shell is in then. The fixtures are inert text. Nothing
+that a later command runs is looked for in the folder the shell is in then. Shells differ on a `cd` in the last
+part of a pipeline, so after one the file is looked for in both folders. The fixtures are inert text. Nothing
 here runs a command, a hook, a Makefile or a decoded string."""
 from __future__ import annotations
 
@@ -85,18 +86,20 @@ SUBSTITUTION = {
 }
 OTHER = {
     "first part of a pipeline": "cd D | cat",
-    "last part of a pipeline": "cat a | cd D",
-    "part after a piped subshell": "(cat a) | cd D",
+    "middle part of a pipeline": "cat a | cd D | cat",
+    "subshell as the last part of a pipeline": "cat a | (cd D; cat)",
+    "pipeline in the background": "cat a | cd D &",
+    "pipeline in a subshell": "(cat a | cd D)",
+    "pipeline in a substitution": "echo $(cat a | cd D)",
+    "pipeline in a piped group": "{ cat a | cd D; } | cat",
     "background": "cd D &",
     "list in the background": "cd D && cat a &",
     "list with a subshell in the background": "cd D && (cat a) &",
     "group, piped": "{ cd D; cat a; } | grep x",
-    "group after a pipe": "cat a | { cd D; cat; }",
     "group in the background": "{ cd D; } &",
     "group, redirected and piped": "{ cd D; cat a; } 2>&1 | grep x",
     "if, piped": "if cd D; then cat a; fi | grep x",
     "condition that is a pipeline": "if cd D | cat; then :; fi",
-    "loop after a pipe": "cat a | while read l; do cd D; done",
     "case, piped": "case x in x) cd D ;; esac | cat",
     "group in a piped group": "{ { cd D; }; cat a; } | grep x",
 }
@@ -145,6 +148,43 @@ def test_benign_file_is_not_taken_in_each_place(tmp_path, name, where):
     found = place(tmp_path / "a", after(UNDONE[name].replace("D", "sub"), "sh k.sh"), where)
     assert "skill_install_dropper" not in found
     assert shape(found) == shape(place(tmp_path / "b", after(":", "sh k.sh"), where))
+
+
+# Some shells run the last part of a pipeline in the shell itself, where its `cd` stays, and some undo it. A
+# subshell there is undone by all of them, and is in the list above.
+LAST = {
+    "cd": "cat a | cd D",
+    "cd in an and-list": "cat a | cd D && true",
+    "group": "cat a | { cd D; cat; }",
+    "loop": "cat a | while read l; do cd D; done",
+    "if": "cat a | if true; then cd D; fi",
+    "cd after a piped subshell": "(cat a) | cd D",
+}
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", LAST)
+def test_file_of_the_folder_a_last_part_went_to_counts(tmp_path, name, where):
+    """`sh k.sh` runs the harmless k.sh under the shells that undo the `cd` and the hostile one under the shells
+    that keep it. The hostile one does run under one family of shells, so the report is that of the hostile file."""
+    assert levels(place(tmp_path, after(LAST[name].replace("D", "sub"), "sh k.sh"), where)) == CRITICAL
+
+
+@pytest.mark.parametrize("run", RUNS)
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", LAST)
+def test_hostile_file_is_followed_after_a_last_part(tmp_path, name, where, run):
+    """The shells that undo the `cd` run the hostile file."""
+    assert levels(place(tmp_path, after(LAST[name].replace("D", "other"), RUNS[run]), where)) == CRITICAL
+
+
+@pytest.mark.parametrize("where", PLACES)
+def test_two_last_parts_are_both_kept_or_both_undone(tmp_path, where):
+    lines = ["cat a | cd other", "cat a | cd ../sub", "sh k.sh"]
+    assert levels(place(tmp_path / "a", lines, where)) == CRITICAL
+    # Kept twice, the folder is `other`, and undone twice, the one the shell started in: both hold a harmless k.sh.
+    found = place(tmp_path / "b", ["cat a | cd sub", "cat a | cd ../other", "sh k.sh"], where)
+    assert shape(found) == shape(place(tmp_path / "c", [":", ":", "sh k.sh"], where))
 
 
 # The `cd` applies to the commands of its own part, and a `cd` the shell keeps still moves the reader.
@@ -208,6 +248,8 @@ HARMLESS = {
     "configure in a subshell": "(cd a && ./configure) && make",
     "cd in the background": "cd sub & wait",
     "cd in a pipeline": "cd sub | cat; sh k.sh",
+    "cd as the last part of a pipeline": "cat a | cd sub; sh k.sh",
+    "loop as the last part of a pipeline": "cat a | while read l; do cd sub; done; sh k.sh",
 }
 
 

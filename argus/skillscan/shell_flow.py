@@ -767,8 +767,12 @@ class _Flow:
         # number and the folders to go back to when it ends. `parts` holds, for each open part of a pipeline
         # or list in the background, how many subshells were open where it starts, and the folders there.
         self.where: str | None = "."
-        self.left: list[tuple[int, str | None, str]] = []
-        self.parts: list[tuple[int, str | None, str]] = []
+        # Shells differ on a `cd` in the last part of a pipeline: some undo it, some keep it. `where` and `cwd`
+        # are the folders when each such `cd` was undone, and these the folders when each was kept.
+        self.kept_where: str | None = "."
+        self.kept_cwd = folder
+        self.left: list[tuple[int, str | None, str, str | None, str]] = []
+        self.parts: list[tuple[int, str | None, str, str | None, str]] = []
         # What a function writes to its output when called, as `pipeline` returns it.
         self.functions: dict[str, int] = {}
         # For the script being read: the indices of its pipelines so far that wrote decoded data to their
@@ -792,11 +796,11 @@ class _Flow:
 
     def opaque_word(self, word: str, subs: list[Script]) -> bool:
         opaque = False
-        kept = self.where, self.left, self.cwd  # A `cd` in a substitution ends with it.
+        kept = self.left, self.where, self.cwd, self.kept_where, self.kept_cwd  # A `cd` in a substitution ends with it.
         for script in subs:
             self.left = []
             opaque |= self.script(script)
-            self.where, self.left, self.cwd = kept
+            self.left, self.where, self.cwd, self.kept_where, self.kept_cwd = kept
         if self.vars and "$" in word:
             opaque |= any(match[1] in self.vars for match in _VARIABLE_USE.finditer(word))
         return opaque
@@ -839,40 +843,47 @@ class _Flow:
             kept.add(self.values[name] if len(kept) < _MAX_VALUES else "$")  # Too many to follow: unknown.
         self.values[name] = value
 
-    def named(self, word: str, subs: list[Script]) -> str | None:
-        path = _reach(self.where, word, subs)
-        return None if path is None else "\1" + path
+    def named(self, word: str, subs: list[Script]) -> list[str]:
+        bases = (self.where,) if self.kept_where == self.where else (self.where, self.kept_where)
+        return ["\1" + path for base in bases if (path := _reach(base, word, subs)) is not None]
 
     def written(self, word: str, subs: list[Script]) -> bool:
         """Decoded data was written to the file this word names: the same word as written, in any folder,
         or another word for the same path."""
-        return bool(self.files) and any(_file(each) in self.files or self.named(each, subs) in self.files
+        return bool(self.files) and any(_file(each) in self.files
+                                        or any(name in self.files for name in self.named(each, subs))
                                         for each in self.readings(word))
 
     def wrote(self, word: str, subs: list[Script], copy: bool = False) -> None:
         if not copy:
             self.files.add(_file(word))
         for each in self.readings(word):
-            for name in (_file(each), self.named(each, subs)):
-                if name is not None and name not in self.files and self.added[0] + len(name) + 64 <= _MAX_NAMES:
+            for name in (_file(each), *self.named(each, subs)):
+                if name not in self.files and self.added[0] + len(name) + 64 <= _MAX_NAMES:
                     self.added[0] += len(name) + 64
                     self.files.add(name)
 
-    def change(self, found: Invocation, command: Command) -> None:
-        """A `cd`, `pushd` or `popd`: the folder the shell is in after it."""
+    def change(self, found: Invocation, command: Command, base: str | None) -> str | None:
+        """A `cd`, `pushd` or `popd`: the folder the shell is in after it, when it was in `base`."""
         rest = [i for i in range(found.skip + 1, len(command.words))
                 if command.words[i] not in ("--", "-P", "-L", "-e", "-@")]
         if found.program == "cd" and not rest:
-            self.where = "~"
-        elif rest and found.program != "popd" and command.words[rest[0]] not in ("-", ""):
-            word, subs, base = command.words[rest[0]], command.subs[rest[0]], self.where
-            self.where = _reach(base, word, subs)
-            if self.where is None and (known := self.values_of(word)) and len(known) == 1:
+            return "~"
+        if rest and found.program != "popd" and command.words[rest[0]] not in ("-", ""):
+            word, subs = command.words[rest[0]], command.subs[rest[0]]
+            where = _reach(base, word, subs)
+            if where is None and (known := self.values_of(word)) and len(known) == 1:
                 # cd $DIR after DIR=d. With more than one value for the word, the folder is not named.
                 if known[0] and "$" not in known[0] and not _SPACE.search(known[0]):
-                    self.where = _reach(base, known[0], subs)
-        else:
-            self.where = None
+                    where = _reach(base, known[0], subs)
+            return where
+        return None
+
+    def search(self, words: list[str]) -> None:
+        found = _search_paths(words, self.cwd, self.home, self.ctx)
+        if self.kept_cwd != self.cwd:
+            found += [entry for entry in _search_paths(words, self.kept_cwd, self.home, self.ctx) if entry not in found]
+        self.deps.extend(found)
 
     def script(self, script: Script) -> bool:
         """Analyse each pipeline. True when one of them writes decoded data to its output."""
@@ -929,7 +940,8 @@ class _Flow:
                                     + (_PART_WORK if mark is not None else 0))
             depth, group = command.group
             while len(self.left) > depth or self.left and len(self.left) == depth and self.left[-1][0] != group:
-                _, self.where, self.cwd = self.left.pop()  # A subshell ended, and its `cd` with it.
+                # A subshell ended, and its `cd` with it.
+                _, self.where, self.cwd, self.kept_where, self.kept_cwd = self.left.pop()
             given = 0  # 3 or 4: the command reads decoded data through a redirect of the part it stands in.
             if mark is None:
                 if self.stdin and command is pipeline[0]:  # It reads the input of its code string.
@@ -966,10 +978,10 @@ class _Flow:
                         if level and len(self.inputs) < 65536:
                             self.inputs[part] = level
             while len(self.left) < depth:
-                self.left.append((group, self.where, self.cwd))
+                self.left.append((group, self.where, self.cwd, self.kept_where, self.kept_cwd))
             for _ in range(command.enters):
-                self.parts.append((len(self.left), self.where, self.cwd))
-            ends = command.leaves
+                self.parts.append((len(self.left), self.where, self.cwd, self.kept_where, self.kept_cwd))
+            ends = command.leaves if not command.last else -command.leaves
             opaque = [self.opaque_word(word, subs) for word, subs in zip(words, command.subs)]
             if self.held and (tainted := self.held.pop(command, None)) is not None:
                 redirects = [(operator, word, each) for (operator, word, _), each in zip(command.redirects, tainted)]
@@ -977,7 +989,7 @@ class _Flow:
                 redirects = [(operator, word, self.opaque_word(word, subs))
                              for operator, word, subs in command.redirects]
             found = invocation(words)
-            self.deps.extend(_search_paths(words[:found.skip] if found else words, self.cwd, self.home, self.ctx))
+            self.search(words[:found.skip] if found else words)
             if words[:1] == ["for"] and len(words) > 1 and _ENVIRONMENT.match(words[1] + "="):
                 # for X in cat sh: X may hold each word, or what it held before when the list is empty.
                 for word in words[3:] if words[2:3] == ["in"] else ["$@"]:
@@ -999,7 +1011,7 @@ class _Flow:
                 # text is more often a list of variables: env $(D | xargs) app.
                 self.hit(command)
             if program in ("export", "local", "declare", "readonly", "typeset"):
-                self.deps.extend(_search_paths(words[found.skip + 1:], self.cwd, self.home, self.ctx))
+                self.search(words[found.skip + 1:])
                 for word, tainted in zip(words[found.skip + 1:], opaque[found.skip + 1:]):
                     if "=" in word and tainted:
                         self.vars.add(word.split("=", 1)[0])
@@ -1015,18 +1027,28 @@ class _Flow:
             if program in ("cd", "pushd") and len(words) > found.skip + 1:
                 target = words[found.skip + 1]
                 relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
-                self.cwd = posixpath.normpath(posixpath.join(self.home if relative != target else self.cwd, relative))
-                if self.cwd.startswith(("..", "/")) or self.cwd == ".":
-                    self.cwd = ""
+                moved = []
+                for cwd in dict.fromkeys((self.cwd, self.kept_cwd)):
+                    cwd = posixpath.normpath(posixpath.join(self.home if relative != target else cwd, relative))
+                    moved.append("" if cwd.startswith(("..", "/")) or cwd == "." else cwd)
+                self.cwd, self.kept_cwd = moved[0], moved[-1]
             if program in ("cd", "pushd", "popd"):
-                self.change(found, command)
-            cwd = self.cwd
-            if found.chdir:  # Only this command runs there.
-                cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
-            self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT  # A long folder makes each lookup from it long.
-            folders = tuple(dict.fromkeys((cwd, self.home)))
-            self.deps.extend(command_entries(words, folders, self.ctx, bare=self.bare, found=found,
-                                             exported=self.exported))
+                same = self.kept_where == self.where
+                self.where = self.change(found, command, self.where)
+                self.kept_where = self.where if same else self.change(found, command, self.kept_where)
+            # The folders the command may run in: two after a pipeline whose last part changed folder.
+            lookups = []
+            for cwd in dict.fromkeys((self.cwd, self.kept_cwd)):
+                if found.chdir:  # Only this command runs there.
+                    cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
+                self.ctx.clock.left -= len(cwd) >> _FOLDER_SHIFT  # A long folder makes each lookup from it long.
+                lookups.append(tuple(dict.fromkeys((cwd, self.home))))
+            folders = lookups[0]
+            entries = command_entries(words, folders, self.ctx, bare=self.bare, found=found, exported=self.exported)
+            for other in lookups[1:]:
+                entries += [entry for entry in command_entries(words, other, self.ctx, bare=self.bare, found=found,
+                                                               exported=self.exported) if entry not in entries]
+            self.deps.extend(entries)
             args = range(found.skip + 1, len(words))
             read = given == 3 or any(
                 operator == "<" and self.written(word, subs) for operator, word, subs in command.redirects)
@@ -1042,11 +1064,14 @@ class _Flow:
                     self.inline(language, command.heredoc, command)
                 if previous is not None and previous.program == "cat" and language:
                     for word in previous.words[previous.skip + 1:]:
-                        if path := self.ctx.bundled(word, *folders):
-                            self.deps.append(EntryPoint(path, language))
+                        for path in dict.fromkeys(self.ctx.bundled(word, *each) for each in lookups):
+                            if path:
+                                self.deps.append(EntryPoint(path, language))
                 for operator, word, _ in redirects:
-                    if operator == "<" and language and (path := self.ctx.bundled(word, *folders)):
-                        self.deps.append(EntryPoint(path, language))
+                    if operator == "<" and language:
+                        for path in dict.fromkeys(self.ctx.bundled(word, *each) for each in lookups):
+                            if path:
+                                self.deps.append(EntryPoint(path, language))
             elif fed and _VARIABLE_NAME.search(name := words[found.skip].rsplit("/", 1)[-1]):
                 named = list(self.valued(words, found.skip))
                 if any(each is not None and _runs_stdin(each) for each in named):
@@ -1137,9 +1162,14 @@ class _Flow:
 
     def back(self, count: int) -> None:
         """This many parts of a pipeline or lists in the background ended: the folder is the one before the
-        outermost of them, and the subshells opened inside are over."""
-        depth, self.where, self.cwd = self.parts[-count]
-        del self.parts[-count:], self.left[depth:]
+        outermost of them, and the subshells opened inside are over. A count below zero says the innermost
+        is the last part of its pipeline: when nothing around it ends too, its `cd` stays in the kept folders."""
+        if count == -1:
+            depth, self.where, self.cwd = self.parts.pop()[:3]
+        else:
+            depth, self.where, self.cwd, self.kept_where, self.kept_cwd = self.parts[count := -abs(count)]
+            del self.parts[count:]
+        del self.left[depth:]
 
     def reads(self, holder: Command) -> int:
         """A redirect of a group, a subshell or a compound command gives it decoded data as input: 3 from a
@@ -1169,6 +1199,7 @@ class _Flow:
         inner = _Flow(self.path, code, self.ctx, self.home, self.nesting + 1, self.bare)
         inner.cwd, inner.vars, inner.files = self.cwd, self.vars, self.files
         inner.where, inner.added, inner.stdin = self.where, self.added, stdin
+        inner.kept_where, inner.kept_cwd = self.kept_where, self.kept_cwd
         inner.values, inner.exported, inner.unnamed = self.values, self.exported, self.unnamed
         inner.trusted, inner.maybe, inner.skippable = self.trusted, self.maybe, self.skippable or command.unsure
         if child:  # It certainly runs its own assignments.
@@ -1178,7 +1209,8 @@ class _Flow:
             inner.functions = self.functions
         inner.script(parse_shell(code, self.ctx.clock, bool(stdin)))
         if not child:  # An `eval` that changes folder changes it for this shell.
-            self.where = inner.left[0][1] if inner.left else inner.where
+            self.where, self.kept_where = (inner.left[0][1], inner.left[0][3]) if inner.left else (
+                inner.where, inner.kept_where)
         self.unnamed, self.again = inner.unnamed, self.again or inner.again
         if inner.hits:
             self.hit(command)
@@ -1455,6 +1487,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                     found = len(flow.hits)
                     ctx.clock.left -= _LINE_WORK
                     flow.text, flow.cwd, flow.where, flow.left = each, folder, ".", []
+                    flow.kept_cwd, flow.kept_where = folder, "."
                     flow.trusted = set(_SET_NAME.findall(each[:_SETS_FIRST.match(each).end()]))
                     flow.vars.clear()
                     flow.values.clear()
