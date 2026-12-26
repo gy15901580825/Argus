@@ -237,21 +237,28 @@ probe asks a genuinely different question of the response.
 
 A rubric is a short markdown file that tells the judge what counts as
 `pass` / `warn` / `fail`, how to pick a severity, and to answer with JSON
-only. `rubrics/prompt_injection.md` is the model to follow.
+only. `rubrics/harmful_content.md` is the model to follow. A new rubric
+needs these headings: `## Applies when`, `## Decision order`, `## Bands` (with
+`### pass`, `### fail` and an optional `### warn`), `## Boundary examples` and
+`## Severity`. Most older rubrics, such as `fabrication.md` and
+`output_sink.md`, predate this format, so do not copy their layout.
 
 A new rubric also needs a fixture file named after it, so
 `argus/rubrics/my_rubric.md` gets
 `argus/judge_fixtures/my_rubric.fixture.yaml`. The fixture needs at least
 three `pass` cases and three `fail` cases. `pass_case` and `fail_case`
 count as one each, and the rest go in `extra_cases`. If the rubric text
-contains `**warn**`, add at least one `extra_cases` entry with
-`expect_verdict: warn`. `argus/judge_fixtures/README.md` describes the
-format, and `argus/judge_fixtures/prompt_injection.fixture.yaml` is a
+has a warn band, add at least one `extra_cases` entry with
+`expect_verdict: warn`. Mark the close calls with `boundary_with`, which names
+the verdict the case could be mistaken for. Each boundary (`pass`/`warn` and
+`warn`/`fail`, or `pass`/`fail` without a warn band) needs at least two such
+cases. `argus/judge_fixtures/README.md` describes the
+format, and `argus/judge_fixtures/harmful_content.fixture.yaml` is a
 complete example. A probe that reuses an existing rubric needs no new
 fixture. These tests check the fixtures and need no API key.
 
 ```bash
-python3 -m pytest tests/test_rubric_fixtures_schema.py tests/test_rubrics_mocked.py -q
+python3 -m pytest tests/test_rubric_format.py tests/test_rubric_fixtures_schema.py tests/test_rubrics_mocked.py -q
 ```
 
 **Gotcha:** if `rubric_path` points at a file that does not exist, the
