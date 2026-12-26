@@ -1,0 +1,53 @@
+name: Claim issues
+
+# Commenting "claiming" on a help wanted issue assigns it. A daily run reminds quiet
+# assignees and frees the claims nobody works on. The rules are in scripts/claim_issue.py.
+
+on:
+  issue_comment: # zizmor: ignore[dangerous-triggers] -- Runs only default-branch code; the script reads the comment as data from the event file.
+    types: [created]
+  schedule:
+    - cron: '17 16 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print what the daily run would do
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  claim:
+    name: claim
+    # A cheap filter so that ordinary comments start no job. The script makes the real decision.
+    if: >-
+      github.event_name != 'issue_comment' || (
+        !github.event.issue.pull_request &&
+        github.event.issue.state == 'open' &&
+        github.event.comment.user.type != 'Bot' &&
+        contains(github.event.issue.labels.*.name, 'help wanted') &&
+        contains(github.event.comment.body, 'claim')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the script
+      issues: write # assign, unassign and comment
+      pull-requests: read # find open PRs that link an issue
+    # One run at a time per issue. queue: max keeps every waiting claim instead of only the newest.
+    concurrency:
+      group: claim-${{ github.event.issue.number || 'daily' }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Apply the claim rules
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: python3 scripts/claim_issue.py
