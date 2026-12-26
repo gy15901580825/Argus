@@ -33,6 +33,41 @@ _CLAIM = re.compile(r"(?:/?claim|claiming)[\s.,!:;…。！，]*|claiming(?:\s*[
 # An unclosed HTML comment hides the rest of the text, as it does on GitHub.
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 
+# Plain sentences such as "I'd like to take this one". A missed claim costs a second comment, a
+# wrong one takes the issue from everybody else, so anything unclear is not a claim.
+_THIS = r"(?:this|it)(?:\s+(?:one|issue|probe))?"
+_INTENT = re.compile(
+    # Starts a sentence or a clause, so "when can I ..." and "he'd be happy to ..." do not match.
+    r"(?:^|[,;:!\u2014\u2013]\s*|\s-\s+|\b(?:and|so)\s+"
+    r"|^(?:(?:hi|hello|hey|yes|sure|ok|okay|thanks|also|please)(?:\s+@?[\w-]+)?|@[\w-]+)\s+)"
+    r"(?:(?P<ask>(?:can|could|may)\s+i)"
+    r"|(?:i'd|i\s+would)\s+(?:(?:really|also)\s+)?(?:like|love)\s+to|i\s+want\s+to|i'll|i\s+will|let\s+me"
+    r"|(?:(?:i'm|i\s+am|i'd\s+be|i\s+would\s+be)\s+)?happy\s+to)\s+"
+    rf"(?:take(?:\s+on)?\s+{_THIS}(?:\s+on)?|pick\s+{_THIS}\s+up"
+    rf"|(?:work\s+on|pick\s+up|claim|do|tackle|implement)\s+{_THIS})"
+    r"(?:\s+(?:please|now|today|tomorrow|next|this\s+week(?:end)?))?"
+    # The object has to end here: not "take this opportunity" or "take it up with them".
+    r"(?=\s*(?:$|[.,!?;:\u2026\u2014\u2013\u2600-\u27bf\U0001f300-\U0001faff])|\s+-\s"
+    r"|\s+and\s+(?:i|will|add|open|send|submit|write|start|implement)\b)",
+    re.IGNORECASE,
+)
+_POLITE_END = re.compile(
+    r"[\s,]*(?:(?:please|thanks|(?:is|would)\s+(?:that|it)(?:\s+be)?\s+(?:ok|okay|fine|alright))[\s,]*)?[.!?]*",
+    re.IGNORECASE,
+)
+# A negation, a condition or another person anywhere in the sentence.
+_DOUBT = re.compile(
+    r"\b(?:not|\w+n't|cant|dont|wont|never|cannot|no|if|unless|once|after|when|whenever|until|till|before|assuming"
+    r"|provided|but|however|though|although|maybe|perhaps|eventually|someday|later|else"
+    r"|(?:some|any|no|every)(?:one|body))\b",
+    re.IGNORECASE,
+)
+# Said before the claim, these make "it" something other than this issue, or the words someone else's.
+_OTHER_TOPIC = re.compile(
+    r"\b(?:prs?|pull\s+requests?|review(?:s|ed|ing)?|said|says|asked|wrote|told)\b|#\d|/(?:issues|pull)/\d",
+    re.IGNORECASE,
+)
+
 
 # --- Decisions: plain data in, plain data out ---------------------------------
 
@@ -46,7 +81,41 @@ class Action:
 
 def is_claim(text: str | None) -> bool:
     lines = (text or "").strip().splitlines()
-    return bool(lines) and _CLAIM.fullmatch(lines[0].strip()) is not None
+    if not lines:
+        return False
+    return _CLAIM.fullmatch(lines[0].strip()) is not None or wants_the_work(text)
+
+
+def first_paragraph(text: str) -> str:
+    """The writer's own words in the first paragraph, on one line, without quotes and code."""
+    words: list[str] = []
+    for line in _HTML_COMMENT.sub(" ", text).splitlines():
+        if not line.strip():
+            if words:
+                break
+            continue
+        # Markdown keeps the lines after a quote marker in the quote, up to the next blank line.
+        if line.lstrip().startswith((">", "```", "~~~")) or (not words and line.startswith(("    ", "\t"))):
+            break
+        words.append(line.strip())
+    paragraph = " ".join(words).replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    return re.sub(r'`[^`]*`|"[^"]*"|~~[^~]*~~', "(quoted)", paragraph).replace("*", "")
+
+
+def wants_the_work(text: str) -> bool:
+    paragraph = first_paragraph(text)
+    if len(paragraph) > 2000 or re.search(r"<\w", paragraph):
+        return False
+    before = ""
+    for sentence in re.split(r"(?<=[.!?\u2026])\s+", paragraph):
+        found = _INTENT.search(sentence)
+        if found and not _DOUBT.search(sentence) and not _OTHER_TOPIC.search(before + sentence[: found.start()]):
+            asks = found["ask"] or sentence.endswith("?")
+            # A question that goes on is about the issue: "Can I do this, or is it blocked?"
+            if not asks or _POLITE_END.fullmatch(sentence[found.end() :]):
+                return True
+        before += sentence + " "
+    return False
 
 
 def login_of(item: dict) -> str:

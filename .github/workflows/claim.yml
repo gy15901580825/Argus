@@ -1,6 +1,6 @@
 name: Claim issues
 
-# Commenting "claiming" on a help wanted issue assigns it. A daily run reminds quiet
+# Commenting "claiming" or "I'd like to take this one" on a help wanted issue assigns it. A daily run reminds quiet
 # assignees and frees the claims nobody works on. The rules are in scripts/claim_issue.py.
 
 on:
@@ -20,14 +20,13 @@ permissions: {}
 jobs:
   claim:
     name: claim
-    # A cheap filter so that ordinary comments start no job. The script makes the real decision.
+    # Whether the comment is a claim is decided in the script. "Not a claim" ends in seconds.
     if: >-
       github.event_name != 'issue_comment' || (
         !github.event.issue.pull_request &&
         github.event.issue.state == 'open' &&
         github.event.comment.user.type != 'Bot' &&
-        contains(github.event.issue.labels.*.name, 'help wanted') &&
-        contains(github.event.comment.body, 'claim')
+        contains(github.event.issue.labels.*.name, 'help wanted')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -35,7 +34,8 @@ jobs:
       contents: read # check out the script
       issues: write # assign, unassign and comment
       pull-requests: read # find open PRs that link an issue
-    # One run at a time per issue. queue: max keeps every waiting claim instead of only the newest.
+    # One run at a time per issue. queue: max keeps every waiting claim instead of only the newest:
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency
     concurrency:
       group: claim-${{ github.event.issue.number || 'daily' }}
       cancel-in-progress: false

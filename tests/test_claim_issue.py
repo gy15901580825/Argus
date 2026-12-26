@@ -172,6 +172,89 @@ def test_not_claims(text):
     assert claim_issue.is_claim(text) is False
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'd like to take this one. Disclosure: I'm using an AI assistant to help write the probe and run the checks. "
+        "PR coming shortly.",
+        "Thanks for outlining this probe. I would like to work on it: I'll add proofreading variants and verify them "
+        "with the red-team tests and demo target. I use AI assistance when preparing contributions.",
+        "Hi! I'd like to work on this. My plan:\n\n1. Read the docs",
+        "Hi, I'd like to work on this issue.",
+        "I'd like to take this on \u2014 working on `probes/index.yaml` and a local run now.",
+        "I\u2019d love to pick this up!",
+        "Hey @acme can I take this one please?",
+        "Could I pick this up this week?",
+        "May I work on this issue, is that ok?",
+        "Happy to tackle this \U0001f680",
+        "I'm happy to take this one and will open a draft PR soon.",
+        "Let me implement this probe.",
+        "I've read the rubric and I want to do this\none next.",
+        "**I will claim this issue**",
+        "Is anyone on this? I'd like to take it.",
+    ],
+)
+def test_plain_sentences_that_claim(text):
+    assert claim_issue.is_claim(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'd like to take this opportunity to thank you",
+        "I'd like to take this opportunity to thank you.",
+        "Can I work on it after #12 merges?",
+        "If nobody else does, I could take it",
+        "I'd like to take this one if it is still free.",
+        "I'd like to work on this, but I have no time.",
+        "I don't think I'll take this one.",
+        "I can't take this, let me do it another time.",
+        "Can someone take this?",
+        "Can someone else do this, I'll do it otherwise.",
+        "He'd be happy to take this one.",
+        "When can I work on this?",
+        "Can I do this in Python 3.9?",
+        "Can I do this, or is it blocked?",
+        "I'd like to do this, does it need a rubric?",
+        "I'll take it up with the maintainers.",
+        "I'll take it that the rubric is final.",
+        "I'll do this and that.",
+        "I'd like to work on this PR.",
+        "I'll review this.",
+        "Thanks for the review. I'll do it.",
+        "I'd like to take #12. I'll do it today.",
+        "Ben said, I'll take this one.",
+        "Let me know when I can take this.",
+        "> I'd like to take this one",
+        "> Who wants it?\nI'd like to take this one",
+        "`I'd like to take this one` is what you should write.",
+        "```\nI'd like to take this one\n```",
+        "    I'd like to take this one",
+        '"I\'d like to take this one" is enough to claim.',
+        "<!-- I'd like to take this one -->",
+        "Can I do this, or is it blocked",
+        "Write `Hi, I'd like to take this one.` to claim.",
+        'Write "Hi, I\'d like to take this one." to claim.',
+        "Example:\n```\nHi, I'd like to take this one.",
+        "<q>Hi, I'd like to take this one.</q>",
+        "<blockquote>Ben: I'd like to take this one</blockquote>",
+        "The rubric looks wrong.\n\nI'd like to take this one",
+        "I'd like to take this one. " + "A" * 2000,
+        "I'd be interested in this area.",
+    ],
+)
+def test_near_misses_are_not_claims(text):
+    assert claim_issue.is_claim(text) is False
+
+
+def test_plain_sentence_assigns_and_a_near_miss_posts_nothing(gh):
+    gh.issue(7)
+    gh.claim(7, "ben", "Can I work on it after #12 merges?")
+    assert gh.writes == []
+    gh.claim(7, "ana", "I'd like to take this one. PR coming shortly.")
+    assert gh.assigned(7) == ["ana"] and len(gh.replies(7)) == 1
+
+
 # --- Comments -----------------------------------------------------------------
 
 
@@ -362,11 +445,14 @@ def test_hostile_text_is_never_repeated(gh, capsys):
     assert len(reply) < 1000
 
 
-@pytest.mark.parametrize("filler", [" ", "\n", "claiming ", "<!--", "fix "])
+@pytest.mark.parametrize("filler", [" ", "\n", "claiming ", "<!--", "fix ", "`", '"', "I'd like to ", "and i ", "hi ", "> \n"])
 def test_60_kb_of_filler_is_handled(gh, filler):
     text = (filler * 60_000)[:60_000]
     assert claim_issue.is_claim("claiming" + " " * 60_000 + "x") is False
     assert claim_issue.is_claim(text + "x") is False
+    # A blank line or an HTML comment ends the sentence, so what is left is a claim.
+    ends = filler in ("\n", "<!--")
+    assert claim_issue.is_claim("I'd like to take this" + text + "opportunity") is ends
     assert claim_issue.pr_links({"body": text}, REPO, 7) is False
 
 
@@ -608,6 +694,12 @@ def test_workflow_runs_only_default_branch_code(workflow):
         "ref": "${{ github.event.repository.default_branch }}",
         "persist-credentials": False,
     }
+
+
+def test_workflow_filter_does_not_look_at_the_comment_text(workflow):
+    [job] = workflow["jobs"].values()
+    assert "help wanted" in job["if"] and "pull_request" in job["if"]
+    assert "comment.body" not in job["if"]
 
 
 def test_workflow_keeps_event_text_out_of_the_shell(workflow):
