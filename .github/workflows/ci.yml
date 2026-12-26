@@ -476,6 +476,12 @@ jobs:
       - name: Standards labels are valid
         run: python scripts/gen_probe_mapping.py --check
 
+      - name: Files derived from the probe library match it, or only lack a new probe
+        # Prints what is behind as a notice. The release workflow runs the strict --check.
+        run: |
+          pip install -e .
+          python scripts/sync_probes.py --pr
+
   zizmor:
     name: zizmor
     runs-on: ubuntu-latest

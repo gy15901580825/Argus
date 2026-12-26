@@ -21,8 +21,27 @@ permissions:
   contents: read
 
 jobs:
+  probe-sync:
+    name: files derived from the probe library are current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Strict probe sync check
+        # Its own job: the check needs the runtime dependencies, which must not reach the build environment.
+        run: |
+          pip install -e .
+          python scripts/sync_probes.py --check
+
   build:
     name: build + check packages
+    needs: probe-sync
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}

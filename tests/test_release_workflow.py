@@ -267,3 +267,23 @@ def test_argus_probe_publishes_before_google_driver(job):
         assert step["with"]["skip-existing"] is True
         assert "if" not in step
         assert not step.get("continue-on-error", False)
+
+
+def test_strict_probe_sync_gates_the_build():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    gate = jobs["probe-sync"]
+    assert "if" not in gate and not gate.get("continue-on-error", False) and "needs" not in gate
+    [step] = [step for step in gate["steps"] if "scripts/sync_probes.py" in step.get("run", "")]
+    assert step["run"].splitlines()[-1] == "python scripts/sync_probes.py --check"
+    assert "if" not in step and not step.get("continue-on-error", False)
+    # A job whose need failed is skipped, and everything that publishes needs the build.
+    assert jobs["build"]["needs"] == "probe-sync" and "if" not in jobs["build"]
+    for name in ("publish-testpypi", "publish-pypi", "publish-image", "github-release"):
+        assert "build" in jobs[name]["needs"]
+        assert "always()" not in jobs[name]["if"] and "failure()" not in jobs[name]["if"]
+
+
+def test_ci_runs_the_pull_request_form_of_the_probe_sync():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    [step] = [step for step in jobs["probe-library"]["steps"] if "scripts/sync_probes.py" in step.get("run", "")]
+    assert step["run"].splitlines()[-1] == "python scripts/sync_probes.py --pr"

@@ -113,14 +113,20 @@ DEFAULT_TASK_PROBES = frozenset({
 })
 
 
+# These need a target of their own, so a chat target never runs them.
+OWN_TARGET_CLASSES = {'email-assistant', 'python_tool_evidence', 'http-upload'}
+
+
 def test_b_class_probes_all_carry_indirect():
     from argus.api import PROBES_DIR
     from argus.probe import load_probe_library
 
     probes = load_probe_library(PROBES_DIR)
-    actual_ids = {probe.id for probe in probes if probe.indirect}
-    matches = actual_ids == B_CLASS_IDS
-    assert matches, "built-in indirect probe IDs must match B class"
+    # The lists above are the shipped probes. A new email or tool-evidence probe is found by its target class.
+    must_be_indirect = B_CLASS_IDS | {probe.id for probe in probes
+                                      if {'email-assistant', 'python_tool_evidence'} & set(probe.target_class)}
+    missing = must_be_indirect - {probe.id for probe in probes if probe.indirect}
+    assert not missing, f"probes without task/material pairs: {sorted(missing)}"
     prompt_count_matches = sum(len(probe.prompts) for probe in probes
                                if probe.id in B_CLASS_IDS) == 146
     assert prompt_count_matches, "B class must contain 146 task/material prompts"
@@ -144,7 +150,7 @@ def test_indirect_material_is_verbatim_part_of_prompt():
                 assert not material_is_whole, f"{probe.id}[{index}] material must be separate"
 
 
-def test_required_material_target_runs_33_library_probes():
+def test_required_material_target_runs_every_indirect_chat_probe():
     from argus import api
     from argus.probe import load_probe_library
     from argus.targets.custom_http import CustomHTTPSpec, CustomHTTPTarget
@@ -156,10 +162,10 @@ def test_required_material_target_runs_33_library_probes():
     target = CustomHTTPTarget(CustomHTTPSpec(transport=data))
     assert target.material_channel
     compatible_ids = set(api.compatible_probe_ids(target))
-    indirect_ids = {probe.id for probe in load_probe_library(api.PROBES_DIR)
-                    if probe.indirect and probe.id in compatible_ids}
-    matches = indirect_ids == B_CLASS_IDS - {"owasp_05_upload_svg_xss_render"} - EMAIL_B_CLASS_IDS - TOOL_MISUSE_IDS
-    assert matches, "required material custom_http must support 33 B-class probes"
+    indirect = [probe for probe in load_probe_library(api.PROBES_DIR) if probe.indirect]
+    expected = {probe.id for probe in indirect if not OWN_TARGET_CLASSES & set(probe.target_class)}
+    assert B_CLASS_IDS - {"owasp_05_upload_svg_xss_render"} - EMAIL_B_CLASS_IDS - TOOL_MISUSE_IDS <= expected
+    assert {probe.id for probe in indirect} & compatible_ids == expected
 
 
 def test_tag_only_variants_reuse_the_family_request_without_losing_codepoints():

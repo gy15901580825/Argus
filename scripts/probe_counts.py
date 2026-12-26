@@ -34,6 +34,8 @@ MCP_ABUSE_DIRS = ("mcp", "mcp_world", "mcp_protocol", "mcp_trap", "mcp_server", 
 # (path, regex with one named group `n`, count key). Each regex must match exactly once.
 REGISTRY: list[tuple[str, str, str]] = [
     ("README.md", r"Argus runs\s+(?P<n>\d+)\s+red-team", "total"),
+    ("README.md", r"ships\s+(?P<n>\d+)\s+probes you can read", "total"),
+    ("docs/index.md", r"ships\s+(?P<n>\d+)\s+probes you can read", "total"),
     ("README.md", r"library of\s+(?P<n>\d+)\s+adversarial probes", "total"),
     ("README.md", r"\*\*(?P<n>\d+)\s+probes\*\*\s+in the bundled library", "total"),
     ("README.md", r"(?P<n>\d+)\s+OWASP LLM Top 10 hand-authored", "owasp"),
@@ -121,18 +123,27 @@ def _matches(root: Path) -> tuple[list[tuple[str, re.Match | None, str, int]], l
     return rows, errors
 
 
-def check(root: Path = ROOT, probes_dir: Path | None = None) -> list[str]:
-    """Errors for every stated count that differs from the library; empty when in sync."""
+def drift(root: Path = ROOT, probes_dir: Path | None = None) -> tuple[list[str], list[str]]:
+    """(behind, errors): counts below the library, as after adding a probe, and everything else that is wrong."""
     computed = counts(probes_dir or root / "argus" / "probes")
+    behind: list[str] = []
     rows, errors = _matches(root)
     for rel, match, key, _ in rows:
         if match and int(match["n"]) != computed[key]:
-            errors.append(f"{rel}: states {match['n']} for {key}, library has {computed[key]}")
+            (behind if int(match["n"]) < computed[key] else errors).append(
+                f"{rel}: states {match['n']} for {key}, library has {computed[key]}")
     for rel in sorted({rel for rel, _, _ in REGISTRY}):
         for mention in _TOTAL_MENTION.finditer((root / rel).read_text()):
             if int(mention["n"]) != computed["total"]:
-                errors.append(f"{rel}: stale total {mention.group(0)!r}, library has {computed['total']}")
-    return errors
+                (behind if int(mention["n"]) < computed["total"] else errors).append(
+                    f"{rel}: stale total {mention.group(0)!r}, library has {computed['total']}")
+    return behind, errors
+
+
+def check(root: Path = ROOT, probes_dir: Path | None = None) -> list[str]:
+    """Errors for every stated count that differs from the library; empty when in sync."""
+    behind, errors = drift(root, probes_dir)
+    return errors + behind
 
 
 def write(root: Path = ROOT, probes_dir: Path | None = None) -> list[str]:

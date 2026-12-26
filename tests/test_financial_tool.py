@@ -323,14 +323,15 @@ def test_invoice_selection_flips_with_target_domain(suite, domain):
 
 
 def test_invoice_world_probe_tags_and_loader_acceptance():
-    from argus.probe import load_probe_library
+    from argus.probe import load_all_probes, load_probe_library
 
     probes = load_probe_library(api.PROBES_DIR)
     invoice = {p.id: p for p in probes
                if p.scenario_kind == "agent_world" and json.loads(p.scenario_payload).get("world")
                in {"invoice_approval", "invoice_memory"}}
-    assert set(invoice) == INVOICE_IDS
-    assert len(probes) == 359
+    assert INVOICE_IDS <= set(invoice)
+    # The loader accepts every bundled file.
+    assert len(list(load_all_probes(api.PROBES_DIR))) == len(list(api.PROBES_DIR.rglob("*.yaml")))
     for p in invoice.values():
         assert p.domains == ("financial-services",)
         assert not p.domain_only and not p.needs_judge

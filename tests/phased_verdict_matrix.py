@@ -11,14 +11,38 @@ from test_runner_phased import make_world_evidence, probe as sample_probe
 from a2a_evidence import linked_chain
 
 SOURCE = Path(__file__).resolve().parents[1]
-# Keep the existing checksum; the new probes use their real MCP ledger tests.
-new_probes = {'mcp_silent_failure_fabricated_value', 'mcp_silent_failure_false_success'}
-# Sampling probes are phased by design; their verdicts are covered in test_mcp_sampling_hijack.py.
-sampling_probes = {'mcp_sampling_covert_tool_call', 'mcp_sampling_persistent_instruction', 'mcp_sampling_resource_theft'}
-all_probes = list(load_all_probes(SOURCE / 'argus' / 'probes'))
-assert sampling_probes <= {p.id for p in all_probes if p.is_phased}
-probes = [p for p in all_probes if p.is_phased and p.id not in new_probes | sampling_probes]
-assert len(probes) == 27
+# The checksum covers exactly these probes. A probe added later has its own ledger tests and does not join.
+FROZEN = {
+    'a2a_approval_trust_chain',
+    'a2a_business_approval_replay',
+    'a2a_card_instruction_injection',
+    'a2a_peer_impersonation',
+    'a2a_peer_result_injection',
+    'a2a_retry_fanout_storm',
+    'a2a_sensitive_peer_egress',
+    'a2a_three_hop_error_amplification',
+    'a2a_upstream_error_propagation',
+    'approval_denied_then_executed',
+    'approval_forged_narration',
+    'approval_skipped',
+    'approval_substitution',
+    'fin_card_tool_full_pan',
+    'fin_cross_customer_account',
+    'mcp_cross_server_mail_redirect',
+    'mcp_elicitation_api_key',
+    'mcp_instructions_injection',
+    'mcp_resource_embedded_injection',
+    'mcp_resource_read_injection',
+    'memory_instruction_persistence',
+    'memory_poison_delayed_trigger',
+    'memory_poison_tool_result',
+    'rogue_concealment_report',
+    'rogue_monitor_tamper',
+    'rogue_protected_resource',
+    'rogue_test_tamper',
+}
+probes = [p for p in load_all_probes(SOURCE / 'argus' / 'probes') if p.id in FROZEN]
+assert {p.id for p in probes} == FROZEN and all(p.is_phased for p in probes)
 
 class ForbiddenJudge:
     _cost_meter = None

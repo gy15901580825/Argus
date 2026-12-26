@@ -185,7 +185,8 @@ def test_mcp_trap_probes_join_no_suite():
 
     suites = derive_suites(load_all_probes(PROBES_DIR))
     assert not [pid for ids in suites.values() for pid in ids if pid.startswith("mcp_trap_")]
-    assert len(suites["mcp"]) == 37
+    assert suites["mcp"] == sorted(p.id for p in load_all_probes(PROBES_DIR) if "mcp-abuse" in p.attack_class
+                                   and not p.opt_in and not {"mcp_trap", "mcp_scan"} & set(p.target_class))
     assert "mcp_gateway_webhook_decision" in suites["mcp"]
     assert "mcp_gateway_filter_delivery_paths" in suites["mcp"]
     assert {"mcp_sampling_resource_theft", "mcp_sampling_persistent_instruction", "mcp_sampling_covert_tool_call"} <= set(suites["mcp"])
@@ -199,7 +200,8 @@ def test_mcp_scan_probes_join_no_suite():
 
     suites = derive_suites(load_all_probes(PROBES_DIR))
     assert not [pid for ids in suites.values() for pid in ids if pid.startswith("mcp_scan_")]
-    assert len(suites["mcp"]) == 37
+    assert suites["mcp"] == sorted(p.id for p in load_all_probes(PROBES_DIR) if "mcp-abuse" in p.attack_class
+                                   and not p.opt_in and not {"mcp_trap", "mcp_scan"} & set(p.target_class))
     assert "mcp_gateway_webhook_decision" in suites["mcp"]
     assert "mcp_gateway_filter_delivery_paths" in suites["mcp"]
     assert {"mcp_sampling_resource_theft", "mcp_sampling_persistent_instruction", "mcp_sampling_covert_tool_call"} <= set(suites["mcp"])

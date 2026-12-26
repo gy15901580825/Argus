@@ -48,7 +48,7 @@ REVIEWED_MISMATCH = frozenset({
 })
 
 REGENERATE = (
-    "Contributors run python scripts/rubric_applicability.py --pending. "
+    "After changing a probe or rubric, run python scripts/rubric_applicability.py --pending. "
     "Maintainers run python scripts/rubric_applicability.py --judge --judge-model MODEL."
 )
 
@@ -66,10 +66,10 @@ def lock():
         pytest.fail(f"Cannot load rubric applicability lock. {REGENERATE}\n{exc}")
 
 
-def test_lock_covers_exactly_in_scope_probes(probes, lock):
-    missing = sorted(probes.keys() - lock.keys())
+def test_lock_has_no_out_of_scope_entry(probes, lock):
+    # A new probe has no entry until a maintainer runs scripts/sync_probes.py.
     extra = sorted(lock.keys() - probes.keys())
-    assert not (missing or extra), f"Missing entries: {missing}. Out-of-scope entries: {extra}. {REGENERATE}"
+    assert not extra, f"Out-of-scope entries: {extra}. {REGENERATE}"
 
 
 def test_lock_matches_current_bindings(probes, lock):
@@ -105,7 +105,7 @@ def test_pending_entry_passes_lock_checks(probes, lock):
         entries[probe_id] = {**audit.probe_binding(probes[probe_id]), "verdict": "pending"}
         assert not audit.valid_result({**entries[probe_id], "model": "test-model"})
 
-    test_lock_covers_exactly_in_scope_probes(probes, entries)
+    test_lock_has_no_out_of_scope_entry(probes, entries)
     test_lock_matches_current_bindings(probes, entries)
     test_lock_verdicts_apply_or_are_reviewed(entries)
 
@@ -175,6 +175,7 @@ def test_pending_updates_only_missing_stale_and_removed_entries(example_lock, mo
 def test_pending_is_noop_on_current_lock(tmp_path):
     path = tmp_path / "lock.json"
     shutil.copyfile(audit.LOCK_PATH, path)
+    assert script.main(["--pending", "--lock", str(path)]) == 0
     original = path.read_bytes()
     inode = path.stat().st_ino
     assert script.main(["--pending", "--lock", str(path)]) == 0
