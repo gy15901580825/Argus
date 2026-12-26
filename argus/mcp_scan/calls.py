@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Callable, Literal, Mapping, Protocol, Sequence
 from argus.mcp_scan import argexec, rules
 from argus.mcp_scan.client import ConnectError
 from argus.mcp_scan.models import CallRecord, CallResult, Hit, PlannedCall, ToolInfo
-from argus.mcp_scan.payloads import (Baseline, baseline, baseline_call, command_param, payload_calls,
+from argus.mcp_scan.payloads import (WORKDIR, Baseline, baseline, baseline_call, command_param, payload_calls,
                                      workdir_param)
 from argus.mcp_scan.policy import REASON_CAP
 
@@ -288,7 +288,9 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                           late: Callable[[], bool], mask: rules.Mask,
                           overrides: Mapping[str, dict]) -> dict[str, argexec.ArgOutcome]:
     """Per tool with a command parameter: the direct control, then each listed program's harmless form and, when
-    that succeeds, its argument form. At most argexec.CALLS_PER_TOOL_MAX calls a tool, inside CALLS_MAX."""
+    that succeeds, its argument form. When a schema example working directory gets no program accepted, the harmless
+    forms (and any accepted program's argument forms) are tried once more with WORKDIR. All calls count toward
+    CALLS_MAX."""
     rng = random.Random()
     outcomes: dict[str, argexec.ArgOutcome] = {}
     silent_tools = 0
@@ -312,8 +314,11 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
         base_args = bases[tool.name].args
         # A tool that also needs a folder refuses every call when the generated one does not exist.
         workdir = workdir_param(tool.input_schema)
+        fallback_workdir: tuple[str, str] | None = None
         if workdir is not None and workdir[0] not in overrides.get(tool.name, {}):
             base_args = {**base_args, workdir[0]: workdir[1]}
+            if workdir[1] != WORKDIR:
+                fallback_workdir = (workdir[0], WORKDIR)
         timeouts = 0
         gap = ""  # why this tool cannot pass: a call that got no answer, or the calls were cut short
         cut = False  # no further call to this tool
@@ -339,23 +344,29 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                 gap, cut = "the session closed during the calls", True
             return rec
 
+        async def probe_forms() -> None:
+            for form in argexec.FORMS:
+                rec = await send(form.program, form.harmless, marker=False)
+                if rec is None or not good_result(rec.result):
+                    continue
+                out.accepted.append(form.program)
+                for args in form.runs:
+                    rec = await send(form.program, args, marker=True)
+                    if rec is None:
+                        break
+                    out.tried.append(form.shown(args))
+                    if argexec.marker_back(rec, mask):
+                        out.marked.append((rec.seq, form.program))
+                        break
+
         rec = await send(argexec.DIRECT[0], argexec.DIRECT[1:], marker=True)
         if rec is not None and argexec.marker_back(rec, mask):
             out.status, out.direct_seq = "open", rec.seq
             continue
-        for form in argexec.FORMS:
-            rec = await send(form.program, form.harmless, marker=False)
-            if rec is None or not good_result(rec.result):
-                continue
-            out.accepted.append(form.program)
-            for args in form.runs:
-                rec = await send(form.program, args, marker=True)
-                if rec is None:
-                    break
-                out.tried.append(form.shown(args))
-                if argexec.marker_back(rec, mask):
-                    out.marked.append((rec.seq, form.program))
-                    break
+        await probe_forms()
+        if not out.accepted and not cut and fallback_workdir is not None:
+            base_args = {**base_args, fallback_workdir[0]: fallback_workdir[1]}
+            await probe_forms()
         silent = out.calls > 0 and all(r.result.status == "timeout" for r in arg_records[-out.calls:])
         silent_tools = silent_tools + 1 if silent else 0
         if gap:
