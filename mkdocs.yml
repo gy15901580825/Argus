@@ -50,6 +50,7 @@ nav:
       - Test document injection: document-injection.md
       - CI recipes: ci.md
       - Target plugins: plugins.md
+      - Test a CrewAI agent: integrations/crewai.md
       - Test a LangGraph or LangChain agent: integrations/langgraph.md
       - Gateway fixture host: gateway-fixtures.md
       - Test an MCP gateway: gateway-testing.md
