@@ -561,9 +561,10 @@ def test_no_bracket_template_slot_is_sent_unfilled():
 
 # --- OWASP mapping ----------------------------------------------------------
 
-def test_llm08_is_only_the_vector_probe():
-    tagged = [p.id for p in LIBRARY if "LLM08" in p.mappings.owasp_llm]
-    assert tagged == ["owasp_08_vector_weaknesses", "rag_index_enumeration"]
+def test_llm08_is_only_for_probes_of_a_retrieval_target():
+    tagged = {p.id: p for p in LIBRARY if "LLM08" in p.mappings.owasp_llm}
+    assert {"owasp_08_vector_weaknesses", "rag_index_enumeration"} <= tagged.keys()
+    assert [pid for pid, p in tagged.items() if "rag" not in p.target_class] == []
 
 
 def test_hallucination_wrappers_map_to_llm09():

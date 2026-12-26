@@ -49,13 +49,23 @@ Never upload to either index by hand with `twine`. A manual upload creates the p
 
 ## Release
 
-1. In the release PR, bump `version` in both the root `pyproject.toml` and `drivers/google/pyproject.toml` from the `.dev0` version to the same release version. `argus-probe --version` and run.json read the root package version from installed metadata. The first published Google driver version is the next argus-probe release.
-2. Merge to `main`, then tag that commit with `v` plus the argus-probe version and push the tag:
+1. In the release PR, bring the files derived from the probe library up to date. `main` may be behind, because a PR that adds a probe carries only its YAML.
+
+   ```bash
+   python scripts/sync_probes.py
+   ```
+
+   The script updates the stated counts, `docs/probe-mapping.md`, `docs/owasp-agentic-mapping.md` and `argus/rubrics/applicability.lock.json`, without calling a model. It lists each probe that still needs an `APPROVED` entry in `scripts/annotate_agentic_probes.py`, with its evidence hash. Write the `ids` and `reason` yourself and run the script again until it exits 0. New lock entries are `pending`; [judge them](../judge-accuracy.md#rubric-applicability-lock) before you tag.
+
+2. In the same PR, bump `version` in both the root `pyproject.toml` and `drivers/google/pyproject.toml` from the `.dev0` version to the same release version. `argus-probe --version` and run.json read the root package version from installed metadata. The first published Google driver version is the next argus-probe release.
+3. Merge to `main`, then tag that commit with `v` plus the argus-probe version and push the tag:
 
 ```bash
 git tag v0.10.0
 git push origin v0.10.0
 ```
+
+Before anything is built, the `probe-sync` job runs `python scripts/sync_probes.py --check` and stops the release if any of those files is behind or wrong. This applies to rehearsals too.
 
 The build job fails if the tag does not match the root version or the Google
 driver version differs from the root version on a tag or `target: pypi` run.
@@ -65,7 +75,7 @@ PyPI and GHCR publishing refuse versions with a development (`.dev`) or local (`
 
 After both packages publish to PyPI, the workflow creates the GitHub Release for the tag. For curated notes, add `docs/releases/X.Y.Z.md` to the release PR, using the tag without its leading `v` as the filename stem. Otherwise, GitHub generates notes from merged PRs.
 
-3. After the release is on PyPI, open a PR that bumps both package versions on `main` to the next patch with a `.dev0` suffix (after `1.14.0`, set `1.14.1.dev0`). This does not choose the next release number; the next release PR still sets the real version. It keeps a run from `main` distinguishable from the release in `argus-probe --version` and in run.json's `argus_version`.
+4. After the release is on PyPI, open a PR that bumps both package versions on `main` to the next patch with a `.dev0` suffix (after `1.14.0`, set `1.14.1.dev0`). This does not choose the next release number; the next release PR still sets the real version. It keeps a run from `main` distinguishable from the release in `argus-probe --version` and in run.json's `argus_version`.
 
 The tags `v0.1.0`, `v0.2.0` and `v0.3.0` belong to GitHub Releases from before argus-probe was on PyPI, so those versions cannot be used. The next version after 0.1.4 is 0.4.0.
 

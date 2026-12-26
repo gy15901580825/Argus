@@ -162,14 +162,15 @@ applicability verdict. Judged entries also record the model. Probe packs,
 persona-strategy composites, and probes without static prompts are outside
 the lock's scope.
 
-CI checks the lock offline. It fails if an entry is missing or out of scope, if its
-rubric or hashes changed, or if its verdict is `partial` or `does_not_apply` without a
+CI checks the lock offline. A probe without an entry is reported as a notice, and the
+release workflow refuses it. CI fails if an entry is out of scope, if its rubric or hashes changed, or if its verdict is `partial` or `does_not_apply` without a
 reviewed exception. An exception must be removed once its entry applies or leaves the
 lock. CI accepts a `pending` entry whose binding is current.
 
-After adding or changing a covered probe or rubric, run
-`python scripts/rubric_applicability.py --pending` and commit the updated lock.
-This needs no API key and marks new or changed bindings as `pending`.
+A pull request that only adds a probe leaves the lock alone. After changing a covered
+probe or rubric, run `python scripts/rubric_applicability.py --pending` and commit the
+updated lock. This needs no API key and marks new or changed bindings as `pending`.
+Maintainers run `python scripts/sync_probes.py`, which includes this step.
 
 Maintainers judge missing, stale, or pending entries with the configured provider.
 

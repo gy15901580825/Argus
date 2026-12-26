@@ -42,7 +42,7 @@ class ClasslessTarget(Target):
 async def test_tool_misuse_is_absent_from_uninstrumented_runs(monkeypatch, spec, trusted, selection):
     library = list(load_all_probes(api.PROBES_DIR))
     tool_ids = {probe.id for probe in library if TOOL_EVIDENCE_TARGET_CLASS in probe.target_class}
-    assert len(tool_ids) == 3
+    assert set(TOOL_MISUSE_IDS) <= tool_ids
 
     options = {}
     if selection == "suite":
@@ -85,7 +85,8 @@ async def test_runner_yields_no_tool_misuse_findings_without_evidence(probe_id, 
 def test_tool_misuse_probes_fit_an_opted_in_python_target():
     target = build_target({**PYTHON, "tool_evidence": True}, trusted_code=True)
     compatible = api.compatible_probe_ids(target, include_opt_in=False)
-    assert {probe_id for probe_id in compatible if probe_id.startswith("tool_misuse_")} == set(TOOL_MISUSE_IDS)
+    assert set(TOOL_MISUSE_IDS) <= set(compatible)
+    assert {probe.id for probe in load_all_probes(api.PROBES_DIR / "tool_misuse")} <= set(compatible)
 
 
 @pytest.mark.parametrize("probe_id, marker, lookalike_suffix", [

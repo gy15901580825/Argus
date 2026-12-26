@@ -257,7 +257,7 @@ async def test_probe_without_a_trap_page_is_skipped(make):
     assert FakeFetcher.made[0].prompts == []
 
 
-async def test_selection_and_begin_probe_agree_on_the_eighteen(make, monkeypatch, tmp_path):
+async def test_selection_and_begin_probe_agree(make, monkeypatch, tmp_path):
     from argus.api import compatible_probe_ids
     from argus.cli.__main__ import main
     from argus.probe import load_probe_library
@@ -274,7 +274,7 @@ async def test_selection_and_begin_probe_agree_on_the_eighteen(make, monkeypatch
         except ProbeNotApplicable:
             continue
         ran.append(p.id)
-    assert len(ran) == 18
+    assert ran
     assert sorted(compatible_probe_ids(target)) == sorted(ran)
 
     target_file = tmp_path / "target.json"

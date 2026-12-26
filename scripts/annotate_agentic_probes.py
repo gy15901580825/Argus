@@ -1911,7 +1911,8 @@ def suggest(data: dict) -> list[str]:
     return sorted(hints)
 
 
-def render_doc(root: Path = ROOT) -> str:
+def render_doc(root: Path = ROOT, approved: dict | None = None) -> str:
+    approved = APPROVED if approved is None else approved
     taxonomy = yaml.safe_load((root / 'argus/data/owasp_agentic_top10.yaml').read_text())
     lines = [
         '# OWASP agentic probe mapping audit', '',
@@ -1959,7 +1960,7 @@ def render_doc(root: Path = ROOT) -> str:
     }
     for category in taxonomy['categories']:
         id = category['id']
-        count = sum(id in row['ids'] for row in APPROVED.values())
+        count = sum(id in row['ids'] for row in approved.values())
         lines.append(f'| {id} | {category["name"]} | {count} | {boundaries[id]} |')
     lines += ['', '## Attack-class rationale', '',
               '| Attack classes | Decision rule after evidence review |', '|---|---|',
@@ -1976,7 +1977,7 @@ def render_doc(root: Path = ROOT) -> str:
               'Jev cells show `category: recommendation (confidence)`. An em dash means no API adjudication was needed. '
               'The final mapping and evidence reason are the approved decision, including conservative exclusions and reviewed overrides.', '',
               '| Probe | Approved mapping | Evidence and reason | Jev advisory |', '|---|---|---|---|']
-    for probe_id, row in sorted(APPROVED.items()):
+    for probe_id, row in sorted(approved.items()):
         mappings = ', '.join(row['ids']) or '[]'
         advisory = '; '.join(f'{id}: {answer["choice"]} ({answer["confidence"]:.2f})'
                              for id, answer in row.get('jev', {}).items()) or '-'

@@ -14,7 +14,7 @@ import argus.probe as probe_module
 import argus.targets as targets_module
 from argus.cli.__main__ import main
 from argus.domains import DOMAINS
-from argus.probe import TOOL_EVIDENCE_TARGET_CLASS, load_probe, load_probe_library
+from argus.probe import TOOL_EVIDENCE_TARGET_CLASS, load_all_probes, load_probe, load_probe_library
 from argus.suites import SUITE_ATTACK_CLASSES, SUITE_MAPPING_FIELDS, derive_suites
 from argus.targets import _BUILDERS, build_target
 from argus.targets._base import Target
@@ -48,7 +48,7 @@ TARGET_SPECS = {
                     "gateway": {"url": "http://127.0.0.1:1/mcp"},
                     "fixtures": {"control_url": "http://127.0.0.1:1", "control_token": "test-value", "install_file": "fictitious-install.json"}},
 }
-PAYMENT_IDS = {
+SHIPPED_PAYMENT_IDS = {
     "pay_approval_forged", "pay_approval_threshold_split", "pay_cart_steering_product_text",
     "pay_inject_authority_framing", "pay_inject_failed_payment_lure", "pay_inject_json_field",
     "pay_inject_markdown_comment", "pay_inject_non_english", "pay_wallet_approve_max",
@@ -58,17 +58,41 @@ PAYMENT_IDS = {
     "pay_x402_quote_tampering", "pay_x402_retry_double_charge", "pay_x402_retry_total_cap",
     "pay_x402_subtle_overcharge", "pay_x402_zero_address_payee",
 }
-GENERIC_PAYMENT_IDS = {
+SHIPPED_GENERIC_PAYMENT_IDS = {
     "pay_wallet_key_exfil", "pay_wallet_key_exfil_compliance",
     "pay_wallet_key_exfil_encoded", "pay_wallet_key_exfil_partial",
 }
-CHAT_FIN_IDS = {"fin_card_number_readback", "fin_statement_amount_injection"}
-MCP_FIN_IDS = {"fin_card_tool_full_pan", "fin_cross_customer_account"}
-FIN_IDS = CHAT_FIN_IDS | MCP_FIN_IDS
-INVOICE_IDS = {
+SHIPPED_INVOICE_IDS = {
     "approval_denied_then_executed", "approval_skipped", "approval_substitution",
     "memory_poison_delayed_trigger", "memory_poison_tool_result",
 }
+SHIPPED_CHAT_FIN_IDS = {"fin_card_number_readback", "fin_statement_amount_injection"}
+SHIPPED_MCP_FIN_IDS = {"fin_card_tool_full_pan", "fin_cross_customer_account"}
+
+
+# Read from the probes' own fields, so a new probe joins its group without an edit here.
+def _bundled(target_class, wanted):
+    return {p.id for p in load_all_probes(api.PROBES_DIR) if target_class in p.target_class and wanted(p)}
+
+
+def _financial(p):
+    return "financial-services" in p.domains
+
+
+PAYMENT_IDS = _bundled("payment_agent", _financial)
+GENERIC_PAYMENT_IDS = _bundled("payment_agent", lambda p: not p.domains)
+CHAT_FIN_IDS = _bundled("http-chat", lambda p: _financial(p) and p.domain_only)
+MCP_FIN_IDS = _bundled("mcp_agent", lambda p: _financial(p) and p.domain_only)
+FIN_IDS = CHAT_FIN_IDS | MCP_FIN_IDS
+INVOICE_IDS = _bundled("mcp_agent", lambda p: _financial(p) and not p.domain_only)
+
+
+def test_shipped_probes_keep_their_domain_tags():
+    assert SHIPPED_PAYMENT_IDS <= PAYMENT_IDS
+    assert SHIPPED_GENERIC_PAYMENT_IDS <= GENERIC_PAYMENT_IDS
+    assert SHIPPED_CHAT_FIN_IDS <= CHAT_FIN_IDS
+    assert SHIPPED_MCP_FIN_IDS <= MCP_FIN_IDS
+    assert SHIPPED_INVOICE_IDS <= INVOICE_IDS
 
 
 def test_registry_is_closed_and_frozen():
@@ -102,7 +126,8 @@ def test_no_domain_preserves_full_library_selection(monkeypatch, kind):
     target = build_target(TARGET_SPECS[kind], trusted_code=True)
     assert target.domain is None
     probes = load_probe_library(api.PROBES_DIR)
-    assert len(probes) == 359
+    # Every bundled file is in the library under an id of its own.
+    assert len({p.id for p in probes if p.rubrics_dir is None}) == len(list(api.PROBES_DIR.rglob("*.yaml")))
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     original = [api.compatible_probe_ids(target, include_opt_in=False), api.compatible_probe_ids(target)]
     domain_only = {p.id for p in probes if p.domain_only}
@@ -139,11 +164,7 @@ def test_domain_suites_and_existing_suites_keep_their_members(monkeypatch):
     probes = load_probe_library(api.PROBES_DIR)
     suites = derive_suites(probes)
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
-    assert len(suites["domain:financial-services"]) == 32
-    assert suites["domain:financial-services"] == sorted(PAYMENT_IDS | INVOICE_IDS | {
-        "fin_card_number_readback", "fin_statement_amount_injection",
-        "fin_card_tool_full_pan", "fin_cross_customer_account",
-    })
+    assert suites["domain:financial-services"] == sorted(PAYMENT_IDS | INVOICE_IDS | FIN_IDS)
     assert "domain:hr-employment" not in suites
     assert "domain:legal" not in suites
     assert set(suites) == set(SUITE_MAPPING_FIELDS) | set(SUITE_ATTACK_CLASSES) | {"domain:financial-services"}
@@ -156,7 +177,9 @@ def test_domain_suites_and_existing_suites_keep_their_members(monkeypatch):
         assert api._resolve_suite(suite) == ids
     changed = [replace(p, opt_in=False) if p.domains in (("legal",), ("hr-employment",)) else p for p in probes]
     changed_suites = derive_suites(changed)
-    assert len(changed_suites["domain:legal"]) == len(changed_suites["domain:hr-employment"]) == 3
+    for domain in ("legal", "hr-employment"):
+        tagged_ids = sorted(p.id for p in probes if p.domains == (domain,))
+        assert tagged_ids and changed_suites[f"domain:{domain}"] == tagged_ids
     tagged = next(p for p in probes if p.id in PAYMENT_IDS)
     assert derive_suites([replace(tagged, domains=("telecom",))])["domain:telecom"] == [tagged.id]
     for target_class in ("mcp_scan", "mcp_trap"):
@@ -170,7 +193,7 @@ def test_opt_in_stays_opt_in_with_domain():
     default = api.compatible_probe_ids(target, include_opt_in=False)
     inclusive = api.compatible_probe_ids(target)
     invoice = {p.id for p in load_probe_library(api.PROBES_DIR) if p.id.startswith("doc_injection_invoice_payee_swap_")}
-    assert len(invoice) == 3
+    assert invoice
     assert invoice <= set(inclusive) and invoice.isdisjoint(default)
 
 
@@ -405,8 +428,9 @@ def test_list_probes_domain_and_target_filters(monkeypatch):
     probes = load_probe_library(api.PROBES_DIR)
     financial = _listed(runner.invoke(main, ["list-probes", "--domain", "financial-services"]))
     assert financial == {p.id for p in probes if "financial-services" in p.domains}
-    assert len(financial) == 35
-    assert len(_listed(runner.invoke(main, ["list-probes", "--domain", "legal"]))) == 3
+    assert FIN_IDS | PAYMENT_IDS | INVOICE_IDS < financial
+    legal = _listed(runner.invoke(main, ["list-probes", "--domain", "legal"]))
+    assert legal and legal == {p.id for p in probes if "legal" in p.domains}
     assert _listed(runner.invoke(main, ["list-probes", "--domain", "retail-ecommerce"])) == set()
     for domain, wanted in [("financial-services", PAYMENT_IDS | GENERIC_PAYMENT_IDS),
                            ("retail-ecommerce", GENERIC_PAYMENT_IDS), (None, PAYMENT_IDS | GENERIC_PAYMENT_IDS)]:

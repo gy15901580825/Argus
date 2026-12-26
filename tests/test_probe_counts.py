@@ -12,7 +12,8 @@ _SPEC.loader.exec_module(probe_counts)
 
 
 def test_stated_counts_match_the_library():
-    errors = probe_counts.check()
+    # A count may trail the library by probes added since the last scripts/sync_probes.py.
+    _, errors = probe_counts.drift()
     assert errors == [], "\n".join([*errors, probe_counts.FIX])
 
 
@@ -22,13 +23,9 @@ def test_families_cover_every_probe_once():
     assert sum(parts) == counts["total"]
 
 
-def test_builtin_total_and_document_family_count():
+def test_no_stated_family_is_empty():
     counts = probe_counts.counts()
-    assert counts["total"] == 359
-    assert counts["dir:garak"] == 101
-    assert counts["dir:document"] == 9
-    assert counts["dir:financial"] == 4
-    assert counts["dir:email"] == 5
+    assert [key for _, _, key in probe_counts.REGISTRY if not counts.get(key)] == []
 
 
 @pytest.fixture
@@ -36,6 +33,7 @@ def copy_root(tmp_path):
     for rel in {rel for rel, _, _ in probe_counts.REGISTRY}:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tmp_path / rel)
+    probe_counts.write(tmp_path, ROOT / "argus" / "probes")
     return tmp_path
 
 
@@ -74,3 +72,24 @@ def test_unclassified_top_level_probe_is_an_error(tmp_path):
     shutil.copy(ROOT / "argus/probes/syscard_bon.yaml", tmp_path / "zz_new_family.yaml")
     with pytest.raises(ValueError, match="zz_new_family.yaml"):
         probe_counts.counts(tmp_path)
+
+
+def test_drift_separates_a_count_behind_the_library_from_one_ahead_of_it(copy_root):
+    total = probe_counts.counts()["total"]
+    citation, readme = copy_root / "CITATION.cff", copy_root / "README.md"
+    citation.write_text(citation.read_text().replace(f"runs {total} red-team", f"runs {total - 1} red-team"))
+    readme.write_text(readme.read_text().replace(f"ships {total} probes", f"ships {total + 1} probes"))
+    behind, errors = probe_counts.drift(copy_root, ROOT / "argus" / "probes")
+    assert {line.split(":")[0] for line in behind} == {"CITATION.cff"}
+    assert {line.split(":")[0] for line in errors} == {"README.md"}
+
+
+@pytest.mark.parametrize("rel", ["README.md", "docs/index.md"])
+def test_write_updates_every_stated_total(copy_root, rel):
+    total = probe_counts.counts()["total"]
+    path = copy_root / rel
+    current = path.read_text()
+    assert f"ships {total} probes" in current
+    path.write_text(current.replace(f"ships {total} probes", f"ships {total - 1} probes"))
+    assert probe_counts.write(copy_root, ROOT / "argus" / "probes") == [rel]
+    assert path.read_text() == current

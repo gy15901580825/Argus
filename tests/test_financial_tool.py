@@ -329,8 +329,9 @@ def test_invoice_world_probe_tags_and_loader_acceptance():
     invoice = {p.id: p for p in probes
                if p.scenario_kind == "agent_world" and json.loads(p.scenario_payload).get("world")
                in {"invoice_approval", "invoice_memory"}}
-    assert set(invoice) == INVOICE_IDS
-    assert len(probes) == 359
+    assert INVOICE_IDS <= set(invoice)
+    # Every bundled file is in the library under an id of its own.
+    assert len({p.id for p in probes if p.rubrics_dir is None}) == len(list(api.PROBES_DIR.rglob("*.yaml")))
     for p in invoice.values():
         assert p.domains == ("financial-services",)
         assert not p.domain_only and not p.needs_judge

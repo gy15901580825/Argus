@@ -55,7 +55,8 @@ from argus.probe import load_all_probes
 ])
 def test_reviewed_tool_poisoning_probes_are_discoverable_in_atlas_coverage(technique_id, expected_probe_ids):
     probes = list(load_all_probes(Path(__file__).resolve().parents[1] / "argus/probes"))
-    assert {probe.id for probe in probes if technique_id in probe.mappings.atlas} == expected_probe_ids
+    tagged = {probe.id for probe in probes if technique_id in probe.mappings.atlas}
+    assert expected_probe_ids <= tagged
     cells = build_coverage(probes)["standards"]["mitre-atlas"]["cells"]
     cell = next(cell for cell in cells if cell["id"] == technique_id)
-    assert cell["probes_in_library"] == len(expected_probe_ids)
+    assert cell["probes_in_library"] == len(tagged)
