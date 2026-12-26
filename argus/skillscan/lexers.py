@@ -95,7 +95,8 @@ def lex_js(text: str, clock: Clock) -> list[Token]:
 
 
 class Command:
-    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "mark", "own", "scope")
+    __slots__ = ("words", "subs", "redirects", "start", "heredoc", "unsure", "group", "mark", "own", "scope",
+                 "function")
 
     def __init__(self, start: int):
         self.words: list[str] = []
@@ -114,6 +115,9 @@ class Command:
         # with it, whether the innermost that ends is the last part of its pipeline].
         self.own = 0
         self.scope: list | None = None
+        # The name of the function whose body starts at this command, as a group or a compound command. "" for
+        # the command that only names a function being defined, which is no call of it.
+        self.function: str | None = None
         # None for most commands, or (body, defines, inlet, opens, feeds).
         # `body`: the command takes the output of a group, a subshell or a compound command. It is the `}`,
         # `fi`, `done` or `esac` that ends one, or it stands after `) |` or holds the redirects after `)`. The
@@ -210,6 +214,7 @@ class _Shell:
         joined = False  # The command stands after the `|` of a subshell.
         level = 0  # How many subshells were open where the last one ended.
         inside = False  # The command is the first of a subshell that is a part of a pipeline, and no part itself.
+        headed = False  # The command before named a function after a `|`: the body that starts here is that part.
 
         def track() -> None:
             nonlocal tracking, parts
@@ -219,7 +224,7 @@ class _Shell:
                 parts.nest = [-1] * (len(parts.opened) + len(parens))
 
         def end_command(end_pipeline: bool, defines: bool = False) -> None:
-            nonlocal command, pipeline, blocks, parts, head, tail, joined, inside
+            nonlocal command, pipeline, blocks, parts, head, tail, joined, inside, headed
             if command is not None:
                 first = command.words[0] if command.words else ""
                 worded = first in _MARKED  # Most commands are not, and need none of the checks on the word.
@@ -231,8 +236,9 @@ class _Shell:
                                       tracking)
                 if worded:  # Only these open or end a compound command.
                     grew = (len(parts.opened) if parts is not None else 0) - grew
-                fed = joined or bool(pipeline) and not inside
+                fed = joined or bool(pipeline) and not inside or headed
                 joined = inside = False
+                headed = defines and fed
                 tail = command
                 if grew < 0 and scopes:
                     # { ...; } | P, P | { ...; }: the compound command that ends here is a part of a pipeline.
@@ -310,7 +316,7 @@ class _Shell:
                     parens.append(self.groups)
                     starts.append(len(pipelines))
                     heads.append(head)
-                    head, joint, inside = None, False, bool(pipeline)
+                    head, joint, inside, headed = None, False, bool(pipeline), False
                     if parts is not None and parts.function:
                         parts.bodies[len(parens)] = parts.function
                         parts.function = ""
@@ -432,6 +438,8 @@ class _Shell:
             for word in command.words:  # { {, if {, then while: each opener in front of the command.
                 if word in _OPENERS:
                     parts.opened.append((index, named))
+                    if named:
+                        command.function = named
                     if not tracking:
                         named = ""
                     elif named:  # The body of a function has the input of its caller.
@@ -449,6 +457,7 @@ class _Shell:
                 self.feeds[ended] = command  # { ...; } < k: the redirects of the part.
         if defines or first == "function" and len(command.words) == 2:
             parts.function = command.words[-1]
+            command.function = ""
         if body is not None or inlet is not None or opens:
             command.mark = (body, name, inlet, tuple(opens), self.feeds if opens else None)
         return parts if parts.opened or nest or parts.function or parts.bodies else None
