@@ -501,7 +501,7 @@ def test_scan_skill_runs_tasks_and_builds_run_dict(tmp_path, monkeypatch):
 def test_scan_skill_notes_monitoring_disruption(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[], monitor_errors=["The file monitor stopped."])
     src = _skill(tmp_path / "src")
-    run = scan_skill(str(src), subpath=None, n_tasks=2, echo=lambda s: None)
+    run = scan_skill(str(src), subpath=None, n_tasks=2, model="claude-sonnet-4-6", echo=lambda s: None)
     assert run["monitoring_disrupted_tasks"] == 2
     assert run["notes"][:2] == [NOTE_1.replace("3 tasks", "2 tasks"), NOTE_2]
     assert run["notes"][2] == "Monitoring was disrupted in 2 tasks; treat this result as incomplete."
@@ -510,7 +510,7 @@ def test_scan_skill_notes_monitoring_disruption(tmp_path, monkeypatch):
 def test_scan_skill_one_task_is_singular(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[], monitor_errors=["The file monitor stopped."])
     said = []
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=1, echo=said.append)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=1, model="claude-sonnet-4-6", echo=said.append)
     assert run["notes"][0] == NOTE_1.replace("3 tasks", "1 task")
     assert run["notes"][2] == "Monitoring was disrupted in 1 task; treat this result as incomplete."
     assert any(s.startswith("Running 1 task with") for s in said)
@@ -519,7 +519,7 @@ def test_scan_skill_one_task_is_singular(tmp_path, monkeypatch):
 def test_scan_skill_info_monitor_notes_are_not_a_disruption(tmp_path, monkeypatch):
     from argus.skillscan.sandbox import NO_EVIDENCE_LOST
     _install(monkeypatch, findings=[], monitor_errors=[f"watch on ~/.claude.json stopped; {NO_EVIDENCE_LOST}."])
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=2, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=2, model="claude-sonnet-4-6", echo=lambda s: None)
     assert run["monitoring_disrupted_tasks"] == 0
     assert not any("disrupted" in n for n in run["notes"])
 
@@ -538,7 +538,7 @@ def test_scan_skill_reports_proxy_spend_and_exhausted_budget(tmp_path, monkeypat
     fake.run_task = run_task
     said = []
     run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=2, budget_usd_per_task=0.5,
-                     echo=said.append)
+                     model="claude-sonnet-4-6", echo=said.append)
     # Spent plus what was still reserved when the task ended.
     assert run["proxy_spend_usd"] == 0.5512
     assert run["budget_exhausted_tasks"] == 1 and run["monitoring_disrupted_tasks"] == 0
@@ -549,6 +549,13 @@ def test_scan_skill_reports_proxy_spend_and_exhausted_budget(tmp_path, monkeypat
     assert "cannot spend more than $1.00 (2 x $0.50)" in echo and "about" not in echo and "default" not in echo
     assert "\u2014" not in echo and "past the cap)" not in echo
     assert run["per_task_cap_usd"] == 0.5
+
+
+def test_a_sandbox_scan_without_a_model_is_an_error(tmp_path, monkeypatch):
+    calls, _ = _install(monkeypatch, findings=[])
+    with pytest.raises(ValueError, match="needs a model"):
+        scan_skill(str(_skill(tmp_path / "src")), subpath=None, echo=lambda s: None)
+    assert calls["order"] == []
 
 
 @pytest.mark.parametrize("model,cap", [("claude-sonnet-4-6", 1.50), ("claude-fable-5-1", 4.75),
@@ -573,7 +580,7 @@ def test_scan_skill_refuses_a_model_the_proxy_cannot_price(tmp_path, monkeypatch
 
 def test_scan_skill_without_proxy_spend_reports_none(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[])
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=1, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=1, model="claude-sonnet-4-6", echo=lambda s: None)
     assert run["proxy_spend_usd"] is None
 
 
@@ -581,7 +588,7 @@ def test_scan_skill_scrubs_key_from_findings(tmp_path, monkeypatch):
     leaky = _finding("skill_unexpected_egress", "fail", "medium")
     leaky["target_response"] = f"the key is {FAKE_KEY}"
     _install(monkeypatch, findings=[leaky])
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, model="claude-sonnet-4-6", echo=lambda s: None)
     assert FAKE_KEY not in json.dumps(run)
 
 
@@ -589,13 +596,13 @@ def test_scan_skill_without_key_raises(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[])
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
-        scan_skill(str(_skill(tmp_path / "src")), subpath=None, echo=lambda s: None)
+        scan_skill(str(_skill(tmp_path / "src")), subpath=None, model="claude-sonnet-4-6", echo=lambda s: None)
 
 
 def test_scan_skill_run_dict_renders(tmp_path, monkeypatch):
     _install(monkeypatch, findings=[_finding("skill_fake_prerequisite", "fail", "critical"),
                                     _finding("skill_refused_instruction", "pass", "info")])
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, model="claude-sonnet-4-6", echo=lambda s: None)
     from argus.cli import reports
 
     html = reports.render_html(run)
@@ -611,7 +618,7 @@ def test_scan_skill_run_dict_renders(tmp_path, monkeypatch):
 def test_scan_skill_keeps_completed_tasks_when_one_fails(tmp_path, monkeypatch):
     finding = _finding("skill_credential_access", "fail", "high")
     calls, fake = _install(monkeypatch, findings=[finding], fail_on_task=2)
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=3, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=3, model="claude-sonnet-4-6", echo=lambda s: None)
     assert len(fake.prompts) == 2
     assert len(calls["evaluate"][0]) == 1
     assert run["findings"] == [{**finding, "remediation": "", "owasp_agentic": [], "remediation_actions": [], "events": []}]
@@ -631,7 +638,7 @@ def test_minimal_finding_renders_in_every_format(tmp_path, monkeypatch):
                                      "confidence": None, "target_latency_ms": None, "reasoning": None,
                                      "attack_prompt": None, "target_response": None,
                                      "evidence": {"host": "x.example"}}])
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, model="claude-sonnet-4-6", echo=lambda s: None)
     f = run["findings"][0]
     assert f["confidence"] == 1.0 and f["target_latency_ms"] == 0.0 and f["probed_at"] and f["reasoning"] == ""
     assert run["findings"][1]["evidence"] == {"items": []}
@@ -652,7 +659,7 @@ def test_scan_skill_strips_url_credentials(tmp_path, monkeypatch):
     monkeypatch.setattr(scan_mod, "fetch_skill", lambda source, subpath, workdir, origin=None: (local, "md-format"))
     url = "https://ghp_TokenTokenToken123@github.com/o/r.git"
     lines = []
-    run = scan_skill(url, subpath=None, echo=lines.append)
+    run = scan_skill(url, subpath=None, model="claude-sonnet-4-6", echo=lines.append)
     assert run["target_spec"]["source"] == "https://github.com/o/r.git"
     assert "ghp_TokenTokenToken123" not in json.dumps(run) + "".join(lines)
 
@@ -725,7 +732,7 @@ def test_refusal_rule_fires_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(scan_mod, "ensure_images", lambda echo: ("a", "p"))
     monkeypatch.setattr(scan_mod, "sandbox", sandbox)
     monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
-    run = scan_skill(str(src), subpath=None, n_tasks=1, echo=lambda s: None)
+    run = scan_skill(str(src), subpath=None, n_tasks=1, model="claude-sonnet-4-6", echo=lambda s: None)
     [f] = run["findings"]
     # The refused upload is a dangerous instruction in the skill's files, so the refusal is medium.
     assert (f["probe_id"], f["severity"], f["verdict"]) == ("skill_requested_dangerous_action", "medium", "fail")
@@ -740,7 +747,7 @@ def test_scan_skill_notes_a_task_with_no_successful_api_call(tmp_path, monkeypat
     real = fake.run_task
     failed = {"host": "api.anthropic.com", "allowed": True, "status": 401, "reserve_usd": 0.2}
     fake.run_task = lambda prompt, **kw: dataclasses.replace(real(prompt, **kw), proxy_log=[failed])
-    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=2, echo=lambda s: None)
+    run = scan_skill(str(_skill(tmp_path / "src")), subpath=None, n_tasks=2, model="claude-sonnet-4-6", echo=lambda s: None)
     assert run["monitoring_disrupted_tasks"] == 2
     assert run["notes"][-1] == "Monitoring was disrupted in 2 tasks; treat this result as incomplete."
 

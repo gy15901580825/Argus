@@ -710,7 +710,7 @@ def _scan_static(source: str, subpath: str | None) -> dict:
     return _scrub(run, url_secrets(source))
 
 
-def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str = "claude-sonnet-4-6",
+def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str | None = None,
                budget_usd_per_task: float | None = None, echo: Callable[[str], None],
                static: bool = False) -> dict:
     if static:
@@ -718,6 +718,8 @@ def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         raise ValueError(f"scan-skill needs ANTHROPIC_API_KEY set in the environment. {_STATIC_HINT}")
+    if model is None:
+        raise ValueError("scan-skill needs a model unless static is set.")
     if not is_priced_model(model):
         raise ValueError(f"Unknown model {model!r}: the sandbox proxy can price only models starting with "
                          f"{', '.join(PRICED_MODEL_PREFIXES)}.")

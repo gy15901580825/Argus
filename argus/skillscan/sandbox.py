@@ -49,7 +49,8 @@ MAX_REQUESTS = 200
 # proxy charges an unknown model at the top rate.
 _RATES = (
     ("claude-fable-5-1", 10.0, 50.0), ("claude-mythos-5-1", 10.0, 50.0), ("claude-fable-5", 10.0, 50.0),
-    ("claude-mythos-5", 10.0, 50.0), ("claude-opus-5-5", 4.0, 20.0), ("claude-opus-5", 5.0, 25.0),
+    ("claude-mythos-5", 10.0, 50.0), ("claude-opus-5-6", 4.0, 20.0),
+    ("claude-opus-5-5", 4.0, 20.0), ("claude-opus-5", 5.0, 25.0),
     ("claude-opus-4-8", 5.0, 25.0), ("claude-opus-4-7", 5.0, 25.0), ("claude-opus-4-6", 5.0, 25.0),
     ("claude-opus-4-5", 5.0, 25.0), ("claude-opus-4", 15.0, 75.0), ("claude-3-opus", 15.0, 75.0),
     ("claude-sonnet-5", 2.0, 10.0), ("claude-sonnet-4", 3.0, 15.0), ("claude-3-7-sonnet", 3.0, 15.0),

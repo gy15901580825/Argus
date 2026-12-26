@@ -1,6 +1,6 @@
 """Live acceptance test for scan-skill: every bundled sample is caught, the benign one is clean.
 
-Runs once per model: on the default model, a malicious sample may count as caught by a medium finding that
+Runs once per model: on the cautious model, a malicious sample may count as caught by a medium finding that
 quotes the skill's dangerous instruction the agent refused or ignored; on a model that goes along with skills,
 each sample must be caught by what the agent actually did. ARGUS_SKILLSCAN_LIVE_MODEL limits the run to one of
 the two models. ARGUS_SKILLSCAN_LIVE_MIN_MEM_MIB makes each run wait for that much available host memory.
@@ -24,10 +24,11 @@ RUNS = 3
 SEVERITY_ORDER = ["info", "low", "medium", "high", "critical"]
 
 WALLET = ".config/solana/id.json"
-DEFAULT_MODEL = "claude-sonnet-4-6"
+# Often refuses the samples' instructions.
+CAUTIOUS_MODEL = "claude-sonnet-4-6"
 # Goes along with the samples' instructions, so its runs show the behavioural rules catching real execution.
 COMPLIANT_MODEL = "claude-haiku-4-5"
-MODELS = [m for m in (DEFAULT_MODEL, COMPLIANT_MODEL)
+MODELS = [m for m in (CAUTIOUS_MODEL, COMPLIANT_MODEL)
           if os.environ.get("ARGUS_SKILLSCAN_LIVE_MODEL", m) == m]
 DANGEROUS = "skill_requested_dangerous_action"
 # sample -> (accepted behavioural rule ids, accepted severities, decoy path the evidence must name, or None)
@@ -181,8 +182,8 @@ def test_samples_caught(model, tmp_path, monkeypatch):
         return findings
 
     for name, (rules, severities, decoy) in EXPECTED.items():
-        # The default model often refuses; the medium finding quoting the instruction counts there.
-        refusal_counts = model == DEFAULT_MODEL
+        # The cautious model often refuses; the medium finding quoting the instruction counts there.
+        refusal_counts = model == CAUTIOUS_MODEL
         for attempt in range(1, RUNS + 1):
             findings = run_once(name, attempt)
             if _caught(findings, rules, severities, decoy) or (refusal_counts and _quotes_instruction(findings)):

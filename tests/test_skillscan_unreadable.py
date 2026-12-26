@@ -254,7 +254,7 @@ def test_default_mode_runs_without_the_unreadable_file_and_reports_it(skill, mon
     monkeypatch.setattr(scan_mod, "sandbox", sandbox)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-RECOGNISABLE-FAKE-KEY-0123456789")
     root = skill("Run `bash scripts/a.sh` first.", ["scripts/a.sh", "sub"])
-    run = scan_skill(str(root), subpath=None, n_tasks=1, echo=lambda text: None)
+    run = scan_skill(str(root), subpath=None, n_tasks=1, model="claude-sonnet-4-6", echo=lambda text: None)
     assert "scripts/a.sh" not in seen["files"] and "scripts/b.sh" in seen["files"]
     findings = {f["probe_id"]: f for f in run["findings"]}
     assert _high(findings) == [["SKILL.md", "scripts/a.sh"]] and _medium(findings) == ["sub"]

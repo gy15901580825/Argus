@@ -68,7 +68,7 @@ def _cli(tmp_path, *args, fmt="html"):
 def test_guard_fails_the_sandbox_path(no_sandbox):
     # The guard itself must trip when the key is read, or the tests below prove nothing.
     with sample_path("benign-markdown") as path, pytest.raises(AssertionError, match="ANTHROPIC_API_KEY"):
-        scan_skill(str(path), subpath=None, echo=lambda text: None)
+        scan_skill(str(path), subpath=None, model="claude-sonnet-4-6", echo=lambda text: None)
 
 
 def test_install_dropper_is_critical_and_exits_3(tmp_path, no_sandbox):
@@ -170,7 +170,7 @@ def test_dynamic_run_says_its_mode_and_that_file_checks_ran(tmp_path, monkeypatc
     monkeypatch.setattr(scan, "ensure_images", lambda echo: None)
     monkeypatch.setattr(scan, "sandbox", lambda *args: contextlib.nullcontext(Sandbox()))
     with sample_path("benign-markdown") as path:
-        run = scan_skill(str(path), subpath=None, n_tasks=1, echo=lambda text: None)
+        run = scan_skill(str(path), subpath=None, n_tasks=1, model="claude-sonnet-4-6", echo=lambda text: None)
     assert run["mode"] == "dynamic"
     notes = " ".join(run["notes"])
     assert "file checks that --static runs were also run as part of this scan" in notes
@@ -180,7 +180,7 @@ def test_dynamic_run_says_its_mode_and_that_file_checks_ran(tmp_path, monkeypatc
 def test_missing_key_in_scan_skill_points_to_static(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     with pytest.raises(ValueError, match="--static"):
-        scan_skill("./nowhere", subpath=None, echo=lambda text: None)
+        scan_skill("./nowhere", subpath=None, model="claude-sonnet-4-6", echo=lambda text: None)
 
 
 def test_run_json_carries_mode_only_when_the_run_has_one():
