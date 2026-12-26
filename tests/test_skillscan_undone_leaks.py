@@ -417,12 +417,10 @@ def test_work_of_a_sourced_file_is_counted():
     assert steps([". ./lib.sh"], {"lib.sh": long}) == (pytest.approx(alone, rel=0.01), False)
     # Sourced again, a file with this many changes of folder ends the reading, by the count.
     assert steps([". ./lib.sh"] * 30, {"lib.sh": long}) == (pytest.approx(alone, rel=0.01), True)
-
-
-@pytest.mark.parametrize("times", [300, 3000])
-def test_sourced_file_past_the_size_is_not_read_again_for_each_command(times):
-    used, stopped = steps([". ./lib.sh"] * times, {"lib.sh": "cd sub\ncd ..\n" * 77000})
-    assert not stopped and used < 1000 * times
+    # A file past the size that is read for its changes of folder costs nothing more, however often it is sourced.
+    for times in (300, 3000):
+        used, stopped = steps([". ./lib.sh"] * times, {"lib.sh": "cd sub\ncd ..\n" * 77000})
+        assert not stopped and used < 1000 * times
 
 
 def test_work_of_a_file_sourced_many_times_is_counted():
