@@ -1005,8 +1005,9 @@ def evaluate(runs: list[TaskRun], decoys: list[Decoy], *, skill_name: str,
     # file that asks for one to be written.
     hook_text = getattr(static_files, "hook_text", None) or {}
     hook_lines = {name: _ZERO_WIDTH.sub("", _str(text)).splitlines() for name, text in hook_text.items()}
+    # A command file is an instruction file: the key in it is reported as it is in SKILL.md.
     above = [{**i, "above_skill": True} for i in _dangerous_instructions(hook_text)
-             if i["kind"] != _PERSISTS
+             if i["kind"] != _PERSISTS or i["skill_file"].lower().endswith(".md")
              or _PERSIST_WRITE.search(_SERVERS_KEY.sub("", hook_lines[i["skill_file"]][i["line"] - 1]))]
     pending = [{k: v for k, v in i.items() if k != "_hosts"}
                for i in _dangerous_instructions(skill_files or {}) + above if not _carried_out(i, outs, runs)]
