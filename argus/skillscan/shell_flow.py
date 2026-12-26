@@ -65,9 +65,13 @@ _FOLDER_SHIFT = 7  # A step of the work limit for each 128 characters of the fol
 _SPACE = re.compile(r"\s")
 _UNSET = object()   # In the record of what a part changed: the name had no entry before.
 _ABSENT = object()  # In a reading of its own for the shells that keep a last part: they do not have the name.
-_MAX_MOVES = 64    # Changes of folder that a call of one function makes. With more, the folder is not named.
+# Past these the reader stops and the file is reported as one whose analysis reached its work limit.
+_MAX_MOVES = 64    # Changes of folder in the body of one function that is called, or in a file sourced again.
+_MAX_CALLS = 64    # Functions that call one another, one inside the other.
+_MAX_SOURCED = 1 << 17  # Characters of a sourced file that is read for its changes of folder. A longer one is not.
+_FUNCTION_NAME = re.compile(r"[A-Za-z_][\w.:-]*")
 # A text that may change folder: with a `cd`, or with a file it sources in its turn.
-_MOVES = re.compile(r"\b(?:cd|pushd|popd|source)\b|(?:^|[\s;&|({])\.[ \t]")
+_MOVES = re.compile(r"\b(?:cd|pushd|popd|source|function)\b|\(\s*\)|(?:^|[\s;&|({])\.[ \t]")
 # Programs that give a file another name, with the short options that take a value: mv k j, install -m 755 k j.
 _COPIERS = {"mv": "tS", "cp": "tS", "ln": "tS", "install": "tSmog", "dd": ""}
 _COPY_LONG = {"--target-directory", "--suffix", "--mode", "--owner", "--group"}
@@ -804,6 +808,9 @@ class _Flow:
         self.moves: dict[str, tuple] = {}
         self.bodies: list[tuple] = []
         self.recording = False
+        self.moved = [False]  # Some function changes folder: until then a call costs nothing more.
+        self.calling: list[str] = []  # The functions whose calls are open.
+        self.sources: dict[str, tuple] = {}  # By sourced file, its changes of folder.
         self.sourcing: tuple[str, ...] = (path,)  # The files being read for their `cd`, the outermost first.
         # For the script being read: the indices of its pipelines so far that wrote decoded data to their
         # output, and of those that wrote more than unpacked data. None until there is one.
@@ -1178,7 +1185,14 @@ class _Flow:
                             self.export(word, command)
                 previous = None
                 continue
-            moves = self.moves.get(words[found.skip]) if self.moves and command.function != "" else None
+            moves = None
+            if command.function != "" and program not in ("cd", "pushd", "popd") and _FUNCTION_NAME.fullmatch(
+                    name := words[found.skip]):
+                if self.bodies or self.recording:
+                    # A call in a body or a sourced file: what it calls is looked up when the body runs.
+                    self.log.append((None, name, 0))
+                if self.moved[0]:
+                    moves = self.moves.get(name)
             if command.own and (program in ("cd", "pushd", "popd", "eval", "source", ".") or moves):
                 undo = command.own, self.where, self.cwd, self.kept_where, self.kept_cwd, len(self.log)
             if program in ("cd", "pushd") and len(words) > found.skip + 1:
@@ -1196,7 +1210,9 @@ class _Flow:
                 if self.bodies or self.recording:
                     self.log.append((None, (found, command), 0))
             elif moves:
+                self.calling.append(words[found.skip])
                 self.called(moves)
+                self.calling.pop()
             cwd = self.cwd
             if found.chdir:  # Only this command runs there.
                 cwd = posixpath.normpath(posixpath.join(cwd, found.chdir))
@@ -1390,21 +1406,40 @@ class _Flow:
                 found = [(pair, world) for holder, pair, world in self.log[mark:] if holder is None]
                 if found:
                     self.log[mark:] = [entry for entry in self.log[mark:] if entry[0] is not None]
-                    moves = tuple(found) if len(found) <= _MAX_MOVES else _LOST
+                    moves = _summary(found)
                 self.where, self.cwd, self.kept_where, self.kept_cwd = folders
                 break
         if moves or name in self.moves:
             self.put(self.moves, name, moves, None)
+            if any(type(pair) is not str for pair, _ in moves):
+                self.moved[0] = True
 
-    def called(self, moves: tuple) -> None:
+    def called(self, moves: tuple, only: int = 0) -> None:
         """A call of a function whose body changes folder: each such command of the body, from the folder
-        the shell is in now."""
-        recording = self.bodies or self.recording
-        for (found, command), world in moves:
-            self.ctx.clock.left -= _PART_WORK
+        the shell is in now, and each function the body calls, as it is defined now. `only` is the reading
+        the call counts in: 1 for the shells that undo the last part of a pipeline, 2 for those that keep it."""
+        clock = self.ctx.clock
+        for pair, world in moves:
+            if only:
+                if world and world != only:
+                    continue
+                world = only
+            if pair is None or len(self.calling) > _MAX_CALLS:
+                raise WorkLimit
+            if type(pair) is str:
+                clock.left -= _FOLLOWED_WORK
+                inner = self.moves.get(pair)
+                if inner and pair not in self.calling:  # A function that calls itself moves once.
+                    self.calling.append(pair)
+                    self.called(inner, world)
+                    self.calling.pop()
+                continue
+            found, command = pair
+            # The work of a change of folder that is run again: more than that of a part the reader passes.
+            clock.left -= 3 * _PART_WORK + (len(self.cwd) + len(self.kept_cwd) >> _FOLDER_SHIFT)
+            if clock.left < 0:
+                raise WorkLimit
             words = command.words
-            if recording:
-                self.log.append((None, (found, command), world))
             if found.program != "popd" and len(words) > found.skip + 1:
                 target = words[found.skip + 1]
                 relative = re.sub(r"^(?:\0|\$\{?\w+\}?)(?:/|$)", "", target)
@@ -1436,7 +1471,21 @@ class _Flow:
             paths = [ctx.bundled(word, *folders) for folders in lookups]
         for path in dict.fromkeys(paths):
             text = ctx.read(path) if path else None
-            if not text or path in self.sourcing or not (self.moves or _MOVES.search(text)):
+            if not text or path in self.sourcing:
+                continue
+            # After a pipeline whose last part changed folder, the word may name one file in each folder.
+            world = 0 if paths.count(path) == len(paths) else 1 + paths.index(path)
+            recording = bool(self.bodies or self.recording)
+            if (moves := self.sources.get(path)) is not None:
+                # Sourced before: the file is read once, and its changes of folder are run again from here.
+                if recording:
+                    self.log += [(None, pair, world or each) for pair, each in moves if not world or each in (0, world)]
+                self.calling.append(path)
+                self.called(moves, world)
+                self.calling.pop()
+                continue
+            if len(text) > _MAX_SOURCED or not (self.moved[0] or _MOVES.search(text)):
+                self.sources[path] = ()
                 continue
             ctx.clock.left -= _INNER_WORK + len(self.files)
             inner = _Flow(path, text, ctx, self.home, self.nesting + 1, self.bare)
@@ -1449,7 +1498,8 @@ class _Flow:
             inner.kept_functions = dict(self.kept_functions)
             inner.files, inner.added = set(self.files), [self.added[0]]
             inner.trusted, inner.skippable = self.trusted, self.skippable or command.unsure
-            inner.moves, inner.log, inner.recording = self.moves, self.log, bool(self.bodies or self.recording)
+            inner.moves, inner.log, inner.recording = self.moves, self.log, True
+            inner.moved, inner.calling, inner.sources = self.moved, self.calling, self.sources
             inner.sourcing = (*self.sourcing, path)
             inner.scoped = 1 if self.left or self.parts or self.scoped or command.own else 0
             mark, long, data = len(self.log), ctx.long_path, len(ctx.unread_data)
@@ -1457,13 +1507,15 @@ class _Flow:
             ctx.long_path = long
             del ctx.unread_data[data:]
             folders = inner.finish()
-            # After a pipeline whose last part changed folder, the word may name one file in each folder.
-            world = 0 if paths.count(path) == len(paths) else 1 + paths.index(path)
             if world != 2:
                 self.where, self.cwd = folders[:2]
             if world != 1:
                 self.kept_where, self.kept_cwd = folders[2:]
-            if world and len(self.log) > mark:
+            # The changes of folder the file made, for the next time it is sourced.
+            self.sources[path] = _summary([entry[1:] for entry in self.log[mark:] if entry[0] is None])
+            if not recording:
+                self.log[mark:] = [entry for entry in self.log[mark:] if entry[0] is not None]
+            elif world:
                 self.log[mark:] = [entry if entry[0] is not None else (None, entry[1], world)
                                    for entry in self.log[mark:] if entry[0] is not None or entry[2] in (0, world)]
 
@@ -1517,6 +1569,7 @@ class _Flow:
             inner.functions, inner.kept_functions, inner.moves = self.functions, self.kept_functions, self.moves
             inner.sourcing = self.sourcing
             inner.recording = bool(self.bodies or self.recording)
+            inner.moved, inner.calling, inner.sources = self.moved, self.calling, self.sources
         inner.script(parse_shell(code, self.ctx.clock, bool(stdin)))
         folders = inner.finish()
         if not child:  # An `eval` that changes folder changes it for this shell.
@@ -1532,19 +1585,18 @@ def _kept(holder: dict, over: dict, name: str):
     return over[name] if name in over else holder.get(name, _ABSENT)
 
 
+def _summary(found: list) -> tuple:
+    """The changes of folder and the calls of a body, or a change to a folder the reader cannot name when
+    the body changes folder too often."""
+    return tuple(found) if sum(type(pair) is not str for pair, _ in found) <= _MAX_MOVES else _LOST
+
+
 def _only(moves: tuple, world: int) -> tuple:
     """The changes of folder that count in one reading, as changes of that reading alone."""
     return tuple((pair, world) for pair, each in moves if each in (0, world))
 
 
-def _lost() -> tuple:
-    """A change of folder to one the reader cannot name."""
-    command = Command(0)
-    command.words, command.subs = ["cd", "$_"], [[], []]
-    return (((invocation(command.words), command), 0),)
-
-
-_LOST = _lost()
+_LOST = ((None, 0),)  # In place of the changes of folder of a body that has too many.
 
 
 def _file(word: str) -> str:
@@ -1827,6 +1879,7 @@ def analyse_lines(path: str, rows: list[tuple[int, str]], ctx: Context, folder: 
                                  flow.kept_functions):
                         kept.clear()
                     flow.moves.clear()
+                    flow.moved[0] = False
                     flow.log.clear()
                     flow.bodies.clear()
                     flow.inputs.clear()

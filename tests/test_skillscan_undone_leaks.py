@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from argus.skillscan.flow_common import FILE_WORK, WORK, Clock, Context, WorkLimit
 from argus.skillscan.scan import scan_skill
+from argus.skillscan.shell_flow import analyse_shell
 
 FRONT = "---\nname: a\ndescription: Formats markdown.\n---\n"
 PLAIN = FRONT + "Formats markdown files.\n"
@@ -263,6 +265,9 @@ CALLED = {
     "called in an and-list": ("f() { C; }", "f && true"),
     "called in a group": ("f() { C; }", "{ f; }"),
     "called by a function": ("f() { C; }; g() { f; }", "g"),
+    "called by a function defined before it": ("g() { f; }; f() { C; }", "g"),
+    "called through two functions, each defined before the one it calls": ("h() { g; }; g() { f; }; f() { C; }", "h"),
+    "defined again after the function that calls it": ("f() { cd a; }; g() { f; }; f() { C; }", "g"),
     "called by eval": ("f() { C; }", "eval f"),
     "eval in the body": ("f() { eval 'C'; }", "f"),
     "defined again": ("f() { cd a; }; f() { C; }", "f"),
@@ -284,6 +289,14 @@ def test_cd_in_a_function_counts_where_the_function_is_called(tmp_path, name):
 def test_cd_in_a_function_of_a_sourced_file_counts_where_the_function_is_called(tmp_path):
     lines = [". ./go_up.sh", "cd other", "go", "sh k.sh"]
     assert level(place(tmp_path, lines, "script")) == "critical"
+
+
+@pytest.mark.parametrize("file", ["to_sub.sh", "to_sub_by_function.sh", "to_sub_by_file.sh"])
+def test_file_sourced_twice_changes_folder_each_time(tmp_path, file):
+    lines = [f". ./{file}", "cd ..", f". ./{file}", "sh k.sh"]
+    assert same(tmp_path / "back", lines, ["cd sub", "cd ..", "cd sub", "sh k.sh"], "script") == "critical"
+    lines = [f". ./{file}", f". ../{file}", "sh k.sh"]  # To sub/sub, where k.sh is harmless.
+    assert same(tmp_path / "on", lines, ["cd sub", "cd sub", "sh k.sh"], "script") is None
 
 
 # The function is defined and nothing calls it in the shell that runs the last line.
@@ -361,3 +374,66 @@ def test_last_parts_that_set_two_things_used_together_are_reported(tmp_path, nam
     assert level(place(tmp_path / "a", undone, where)) is None
     assert level(place(tmp_path / "b", kept, where)) is None
     assert level(place(tmp_path / "c", lines, where)) == "critical"
+
+
+LIMIT = "Analysis work limit reached"
+CAPPED = {
+    "a body with more changes of folder than the reader runs again": ["f() { " + "cd sub; cd ..; " * 33 + "}", "f"],
+    "functions that call one another deeper than the reader follows": [
+        "; ".join(f"f{n}() {{ f{n + 1}; }}" for n in range(70)) + "; f70() { cd sub; }", "f0"],
+    "a file with more changes of folder than the reader runs again, sourced twice": [". ./many.sh", ". ./many.sh"],
+}
+
+
+@pytest.mark.parametrize("where", PLACES)
+@pytest.mark.parametrize("name", CAPPED)
+def test_past_a_cap_the_reading_ends_and_is_reported_high(tmp_path, monkeypatch, name, where):
+    monkeypatch.setitem(BUNDLE, "many.sh", "cd sub\ncd ..\n" * 33)
+    found = place(tmp_path, [*CAPPED[name], "sh k.sh"], where)
+    # In a script and a recipe the reason stands with the file the instruction leads to.
+    assert [f["severity"] for f in found.values() for item in f["evidence"]["items"]
+            if LIMIT in (item["excerpt"], item.get("signal", {}).get("excerpt"))] == ["high"]
+
+
+def steps(lines: list[str], files: dict[str, str]) -> tuple[int, bool]:
+    """The steps the reader counts for a script, and whether it stopped at the work limit. The deadline is
+    far off, so only the count can stop it."""
+    clock = Clock(3600)
+    try:
+        analyse_shell("run.sh", "\n".join(lines) + "\n", Context(set(files), files.get, clock))
+    except WorkLimit:
+        return FILE_WORK - clock.left, True
+    return FILE_WORK - clock.left, False
+
+
+MOVE = 3 * WORK["part"]  # What the reader counts for a change of folder that it runs again.
+SIXTY = "cd sub\ncd ..\n" * 30
+BODY = "f() { " + "cd sub; cd ..; " * 30 + "}"
+
+
+def test_work_of_a_sourced_file_is_counted():
+    long = "cd sub\ncd ..\n" * 5000
+    alone, _ = steps(long.splitlines(), {})
+    assert steps([". ./lib.sh"], {"lib.sh": long}) == (pytest.approx(alone, rel=0.01), False)
+    # Sourced again, a file with this many changes of folder ends the reading, by the count.
+    assert steps([". ./lib.sh"] * 30, {"lib.sh": long}) == (pytest.approx(alone, rel=0.01), True)
+
+
+@pytest.mark.parametrize("times", [300, 3000])
+def test_sourced_file_past_the_size_is_not_read_again_for_each_command(times):
+    used, stopped = steps([". ./lib.sh"] * times, {"lib.sh": "cd sub\ncd ..\n" * 77000})
+    assert not stopped and used < 1000 * times
+
+
+def test_work_of_a_file_sourced_many_times_is_counted():
+    used, stopped = steps([". ./lib.sh"] * 200, {"lib.sh": SIXTY})
+    assert not stopped and used >= 199 * 60 * MOVE
+    used, stopped = steps([". ./lib.sh"] * 20000, {"lib.sh": SIXTY})
+    assert stopped and used >= FILE_WORK
+
+
+def test_work_of_a_function_called_many_times_is_counted():
+    used, stopped = steps([BODY] + ["f"] * 2000, {})
+    assert not stopped and used >= 2000 * 60 * MOVE
+    used, stopped = steps([BODY] + ["f"] * 60000, {})
+    assert stopped and used >= FILE_WORK
