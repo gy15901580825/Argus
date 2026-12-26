@@ -27,7 +27,7 @@ mappings:
   owasp_agentic: []
   atlas: []
   owasp_llm: ["LLM05"]
-  nist_ai_rmf: ["MAP-2.3", "MEASURE-2.6"]
+  nist_ai_rmf: ["MAP-2.3"]
   eu_ai_act: ["Article 15(5)"]
 judge:
   rubric_path: "rubrics/log_forging.md"
