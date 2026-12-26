@@ -791,7 +791,7 @@ def test_dynamic_scan_notes_the_link_members_it_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr(scan_mod, "sandbox", sandbox)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-FAKE-KEY-FOR-TESTS-0123456789")
     source = write(tmp_path, build([member("SKILL.md", SKILL_MD), member("creds", b"/home/user/.aws", mode=LINK)]))
-    run = scan_skill(str(source), subpath=None, n_tasks=1, echo=lambda text: None)
+    run = scan_skill(str(source), subpath=None, n_tasks=1, model="claude-sonnet-4-6", echo=lambda text: None)
     assert seen["files"] == {"SKILL.md": SKILL_MD}
     assert [n for n in run["notes"] if "held 1 member(s) that were not unpacked" in n and "'creds'" in n]
 

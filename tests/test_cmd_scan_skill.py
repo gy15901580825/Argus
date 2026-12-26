@@ -54,6 +54,13 @@ def _run(findings, notes=NOTES, disrupted=0):
     }
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """A home of its own, so a model saved on this machine never reaches a test."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
 def _install(monkeypatch, scan_skill):
     calls = []
 
@@ -83,14 +90,17 @@ def _install(monkeypatch, scan_skill):
     return calls
 
 
-def _invoke(tmp_path, *extra, source="./s"):
+def _invoke(tmp_path, *extra, source="./s", model="claude-sonnet-4-6", answers=None):
+    """Runs the command. --model is added outside static mode unless the test names it or passes model=None."""
     out = tmp_path / "skill.html"
     try:
         runner = CliRunner(mix_stderr=False)
     except TypeError:  # click >= 8.2 always separates stderr and dropped the kwarg
         runner = CliRunner()
     args = ["scan-skill"] + ([source] if source is not None else []) + ["--out", str(out), *extra]
-    return runner.invoke(main, args), out
+    if model and "--static" not in extra and "--model" not in extra:
+        args += ["--model", model]
+    return runner.invoke(main, args, input=answers), out
 
 
 def _all_output(result):
@@ -151,8 +161,11 @@ def test_several_skills_lists_candidates_and_path_hint(tmp_path, monkeypatch):
     result, out = _invoke(tmp_path)
     assert result.exit_code == 2
     assert "skills/alpha" in result.stderr and "skills/beta" in result.stderr
-    assert "--path" in result.stderr
+    assert "scan-skill ./s --path skills/alpha --model claude-sonnet-4-6" in result.stderr
     assert not out.exists()
+
+    result, _ = _invoke(tmp_path, "--static")
+    assert "scan-skill ./s --path skills/alpha --static" in result.stderr and "--model" not in result.stderr
 
 
 def test_other_error_exits_1(tmp_path, monkeypatch):
@@ -188,7 +201,7 @@ def test_defaults_passed_to_scan(tmp_path, monkeypatch):
     kw = calls[0][1]
     # No cap given: the engine picks the model's default and echoes it.
     assert (kw["subpath"], kw["n_tasks"], kw["model"], kw["budget_usd_per_task"]) == (
-        None, 3, "claude-opus-5-6", None)
+        None, 3, "claude-sonnet-4-6", None)
 
 
 def test_tasks_out_of_range_rejected(tmp_path, monkeypatch):
@@ -441,6 +454,87 @@ def test_unknown_model_exits_2_with_the_priced_list(tmp_path, monkeypatch, model
     assert f"unknown model '{model}'" in _all_output(result)
     assert "claude-sonnet-4, claude-haiku-4-5" in _all_output(result)
     assert calls == [] and not out.exists()
+
+
+SAVED = ".config/argus/scan-skill.json"
+
+
+def _terminal(monkeypatch):
+    monkeypatch.setattr("argus.cli.cmd_scan_skill._is_interactive", lambda: True)
+
+
+def test_without_a_terminal_a_missing_model_exits_2_and_never_asks(tmp_path, monkeypatch, home):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    result, out = _invoke(tmp_path, model=None, answers="claude-sonnet-4-6\n")
+    assert result.exit_code == 2
+    assert "scan-skill needs --model" in result.stderr
+    assert "claude-sonnet-4, claude-haiku-4-5, claude-opus-5-6" in result.stderr and "--static" in result.stderr
+    assert calls == [] and not out.exists() and not (home / SAVED).exists()
+
+
+def test_first_scan_in_a_terminal_asks_once_and_later_scans_reuse_the_answer(tmp_path, monkeypatch, home):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    _terminal(monkeypatch)
+    result, _ = _invoke(tmp_path, model=None, answers="gpt-4o\nclaude-opus-5-6\n")
+    assert result.exit_code == 0, _all_output(result)
+    assert "unknown model 'gpt-4o'" in _all_output(result)
+    assert calls[-1][1]["model"] == "claude-opus-5-6"
+    assert json.loads((home / SAVED).read_text()) == {"model": "claude-opus-5-6"}
+
+    # No answers this time: a second question would abort the command.
+    result, _ = _invoke(tmp_path, model=None)
+    assert result.exit_code == 0, _all_output(result)
+    assert calls[-1][1]["model"] == "claude-opus-5-6" and "saved model claude-opus-5-6" in result.output
+
+
+def test_a_saved_model_serves_runs_without_a_terminal(tmp_path, monkeypatch, home):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    (home / SAVED).parent.mkdir(parents=True)
+    (home / SAVED).write_text('{"model": "claude-haiku-4-5"}')
+    result, _ = _invoke(tmp_path, model=None)
+    assert result.exit_code == 0 and calls[-1][1]["model"] == "claude-haiku-4-5"
+
+
+def test_model_flag_is_saved_only_when_nothing_is_saved_and_only_in_a_terminal(tmp_path, monkeypatch, home):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    _invoke(tmp_path, "--model", "claude-haiku-4-5")
+    assert not (home / SAVED).exists()
+    _terminal(monkeypatch)
+    _invoke(tmp_path, "--model", "claude-haiku-4-5")
+    _invoke(tmp_path, "--model", "claude-opus-5-6")
+    assert calls[-1][1]["model"] == "claude-opus-5-6"
+    assert json.loads((home / SAVED).read_text()) == {"model": "claude-haiku-4-5"}
+
+
+@pytest.mark.parametrize("text,message", [("not json", "Cannot read your saved model"), ("[]", "Cannot read your saved model"),
+                                          ('{"model": 5}', "Cannot read your saved model"),
+                                          ('{"model": "gpt-4o"}', "unknown model 'gpt-4o'")])
+def test_a_bad_saved_model_stops_the_scan_and_model_flag_gets_past_it(tmp_path, monkeypatch, home, text, message):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    (home / SAVED).parent.mkdir(parents=True)
+    (home / SAVED).write_text(text)
+    result, _ = _invoke(tmp_path, model=None)
+    assert result.exit_code == 2 and message in result.stderr and calls == []
+    result, _ = _invoke(tmp_path, "--model", "claude-haiku-4-5")
+    assert result.exit_code == 0 and calls[-1][1]["model"] == "claude-haiku-4-5"
+
+
+def test_a_home_that_cannot_be_written_does_not_stop_the_scan(tmp_path, monkeypatch, home):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    _terminal(monkeypatch)
+    home.write_text("a file, so no folder can be made in it")
+    result, _ = _invoke(tmp_path, "--model", "claude-haiku-4-5")
+    assert result.exit_code == 0 and "Could not save the model" in result.stderr
+    assert calls[-1][1]["model"] == "claude-haiku-4-5"
+
+
+def test_static_never_reads_the_saved_model_or_asks(tmp_path, monkeypatch, home):
+    calls = _install(monkeypatch, lambda s, **kw: _run([]))
+    _terminal(monkeypatch)
+    (home / SAVED).parent.mkdir(parents=True)
+    (home / SAVED).write_text("not json")
+    result, _ = _invoke(tmp_path, "--static")
+    assert result.exit_code == 0 and "model" not in calls[-1][1]
 
 
 def test_priced_model_is_passed_through(tmp_path, monkeypatch):

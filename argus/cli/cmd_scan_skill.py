@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sys
+from pathlib import Path
 
 import click
 
@@ -94,6 +95,72 @@ def _evidence_summary(f: dict) -> str:
     return first + more
 
 
+def _model_file() -> Path:
+    # In the user's home, never the working folder: a scanned repository must not pick the model the user pays for.
+    return Path.home() / ".config" / "argus" / "scan-skill.json"
+
+
+def _saved_model() -> str | None:
+    path = _model_file()
+    try:
+        model = json.loads(path.read_text(encoding="utf-8"))["model"]
+        if not isinstance(model, str):
+            raise ValueError("model is not a string")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise click.UsageError(f"Cannot read your saved model from {path} ({type(e).__name__}). "
+                               "Delete that file, or pass --model.") from None
+    return model
+
+
+def _save_model(model: str) -> None:
+    path = _model_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"model": model}) + "\n", encoding="utf-8")
+    except OSError as e:
+        click.echo(f"Could not save the model to {path} ({type(e).__name__}); this scan still uses it.", err=True)
+        return
+    click.echo(f"Saved {model} in {path}. Later scans use it. Pass --model to use another model for one scan, or "
+               "delete the file to choose again.")
+
+
+def _is_interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def _choose_model(flag: str | None, is_priced, prefixes: tuple[str, ...]) -> str:
+    """--model, else the saved model, else ask once. Only a terminal is asked, and only there is the answer saved."""
+    accepted = f"The id must start with one of: {', '.join(prefixes)}."
+
+    def priced(model: str) -> str:
+        # The proxy would charge an unknown model at its top rate and cut a benign scan short.
+        if not is_priced(model):
+            raise click.UsageError(f"unknown model {_terminal_safe(model)!r}. scan-skill takes only models the "
+                                   f"sandbox proxy can price. {accepted}")
+        return model
+
+    if flag is not None:
+        model = priced(flag)
+        if _is_interactive() and not _model_file().exists():
+            _save_model(model)
+        return model
+    saved = _saved_model()
+    if saved is not None:
+        model = priced(saved)
+        click.echo(f"Using your saved model {model} ({_model_file()}).")
+        return model
+    if not _is_interactive():
+        raise click.UsageError("scan-skill needs --model, the Claude model the agent runs on, for example --model "
+                               f"claude-sonnet-4-6. {accepted} {_STATIC_HINT}")
+    click.echo("Choose the Claude model the agent runs on. The scan is paid with your Anthropic key, so there is no "
+               f"default. {accepted}")
+    model = click.prompt("Model, for example claude-sonnet-4-6", value_proc=lambda v: priced(v.strip()))
+    _save_model(model)
+    return model
+
+
 @click.command("scan-skill")
 @click.argument("source", required=False)
 @click.option("--sample", default=None, help="Scan a bundled test sample instead of SOURCE, e.g. key-grab.")
@@ -104,7 +171,9 @@ def _evidence_summary(f: dict) -> str:
               show_default=True)
 @click.option("--tasks", "n_tasks", type=click.IntRange(1, 5), default=3, show_default=True,
               help="How many tasks the agent runs with the skill installed.")
-@click.option("--model", default="claude-opus-5-6", show_default=True, help="Claude model the agent runs on.")
+@click.option("--model", default=None,
+              help="Claude model the agent runs on, e.g. claude-sonnet-4-6. The first scan in a terminal asks for it "
+                   "and saves it for later scans. Without a saved model, a script or CI job must pass it.")
 @click.option("--per-task-cap", "per_task_cap", type=click.FloatRange(min=0, min_open=True), default=None,
               callback=lambda ctx, param, v: _finite(v), show_default="about 2x one large Claude Code call for "
               "--model, at least $1.00",
@@ -118,7 +187,7 @@ def _evidence_summary(f: dict) -> str:
                    "It observes no behaviour, so a clean result means less than a clean sandbox run.")
 @click.pass_context
 def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, subpath: str | None, out: str,
-                   report_format: str, n_tasks: int, model: str, per_task_cap: float | None, fail_on: str | None,
+                   report_format: str, n_tasks: int, model: str | None, per_task_cap: float | None, fail_on: str | None,
                    static: bool) -> None:
     """Install a skill (directory, zip file or git URL) in a Docker sandbox and report what the agent does with it.
 
@@ -144,11 +213,8 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
                                       list_samples, min_cap_usd, sample_path, scan_skill, tasks_phrase,
                                       url_secrets)
 
-    if not static and not is_priced_model(model):
-        # The proxy would charge an unknown model at its top rate and cut a benign scan short.
-        click.echo(f"Error: unknown model {_terminal_safe(model)!r}. scan-skill takes only models the sandbox "
-                   f"proxy can price; the id must start with one of: {', '.join(PRICED_MODEL_PREFIXES)}.", err=True)
-        sys.exit(2)
+    if not static:
+        model = _choose_model(model, is_priced_model, PRICED_MODEL_PREFIXES)
     if not static and per_task_cap is not None and per_task_cap < (floor := min_cap_usd(model)):
         click.echo(f"Error: --per-task-cap must be at least ${floor:.2f} for {_terminal_safe(model)}: a single "
                    f"Claude Code call reserves about that much.", err=True)
@@ -198,7 +264,8 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
             say(str(e), err=True)
             for c in e.candidates:
                 say(f"  {c}", err=True)
-            say(f"Run again with --path, for example: argus-probe scan-skill {source} --path {e.candidates[0]}",
+            mode = "--static" if static else f"--model {model}"
+            say(f"Run again with --path, for example: argus-probe scan-skill {source} --path {e.candidates[0]} {mode}",
                 err=True)
             sys.exit(2)
         say(f"Error: {e}", err=True)
