@@ -68,7 +68,7 @@ def _install(monkeypatch, scan_skill):
     mod.url_secrets = urls.url_secrets  # the real helper, shared with the engine
     mod.tasks_phrase = tasks_phrase
     mod.list_samples = lambda: ["benign-markdown", "key-grab"]
-    mod.PRICED_MODEL_PREFIXES = ("claude-sonnet-4", "claude-haiku-4-5")
+    mod.PRICED_MODEL_PREFIXES = ("claude-sonnet-4", "claude-haiku-4-5", "claude-opus-5-6")
     mod.is_priced_model = lambda m: m.startswith(mod.PRICED_MODEL_PREFIXES)
     mod.min_cap_usd = lambda m: 0.51 if m.startswith("claude-sonnet-4") else 0.17
 
@@ -188,7 +188,7 @@ def test_defaults_passed_to_scan(tmp_path, monkeypatch):
     kw = calls[0][1]
     # No cap given: the engine picks the model's default and echoes it.
     assert (kw["subpath"], kw["n_tasks"], kw["model"], kw["budget_usd_per_task"]) == (
-        None, 3, "claude-sonnet-4-6", None)
+        None, 3, "claude-opus-5-6", None)
 
 
 def test_tasks_out_of_range_rejected(tmp_path, monkeypatch):
@@ -762,7 +762,7 @@ def test_missing_key_never_falls_back_to_static(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("extra", "named"), [
     (["--tasks", "2"], "--tasks"),
     (["--tasks", "3"], "--tasks"),  # the default value, but still passed
-    (["--model", "claude-sonnet-4-6"], "--model"),
+    (["--model", "claude-opus-5-6"], "--model"),
     (["--per-task-cap", "2"], "--per-task-cap"),
 ])
 def test_static_with_a_sandbox_option_is_a_usage_error(tmp_path, monkeypatch, extra, named):

@@ -32,6 +32,7 @@ _PRICES_PER_M_TOKENS = {
     # the rate of the older claude-opus-4 and claude-3-opus, so every dollar figure
     # quoted for it was 3x the real one.
     "claude-opus-4-7": {"input": 5.0, "output": 25.0},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0},
     # Former Azure default, kept so configs that still name it price the same.
     "gpt-5.4-mini": {"input": 1.0, "output": 5.0},
     # Azure OpenAI retail list price, long-context GlobalStandard row (eastus2), read 2026-11-04, chosen so the cap errs high.

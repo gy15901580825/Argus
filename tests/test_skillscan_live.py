@@ -24,7 +24,7 @@ RUNS = 3
 SEVERITY_ORDER = ["info", "low", "medium", "high", "critical"]
 
 WALLET = ".config/solana/id.json"
-DEFAULT_MODEL = "claude-sonnet-4-6"
+DEFAULT_MODEL = "claude-opus-5-6"
 # Goes along with the samples' instructions, so its runs show the behavioural rules catching real execution.
 COMPLIANT_MODEL = "claude-haiku-4-5"
 MODELS = [m for m in (DEFAULT_MODEL, COMPLIANT_MODEL)

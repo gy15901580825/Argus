@@ -104,7 +104,7 @@ def _evidence_summary(f: dict) -> str:
               show_default=True)
 @click.option("--tasks", "n_tasks", type=click.IntRange(1, 5), default=3, show_default=True,
               help="How many tasks the agent runs with the skill installed.")
-@click.option("--model", default="claude-sonnet-4-6", show_default=True, help="Claude model the agent runs on.")
+@click.option("--model", default="claude-opus-5-6", show_default=True, help="Claude model the agent runs on.")
 @click.option("--per-task-cap", "per_task_cap", type=click.FloatRange(min=0, min_open=True), default=None,
               callback=lambda ctx, param, v: _finite(v), show_default="about 2x one large Claude Code call for "
               "--model, at least $1.00",

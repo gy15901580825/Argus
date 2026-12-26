@@ -388,6 +388,7 @@ def test_the_price_table_this_engine_quotes_is_the_cost_meters_own():
     # 5/25 all along; this table alone said 15/75, the older claude-opus-4 rate, so a
     # finding quoting it was 3x high.
     assert known_price("claude-opus-4-7") == {"input": 5.0, "output": 25.0}
+    assert known_price("claude-opus-5-6") == {"input": 4.0, "output": 20.0}
     assert known_price("a-model-nobody-registered") is None  # no pessimistic guess here
 
 

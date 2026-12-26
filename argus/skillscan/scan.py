@@ -686,7 +686,7 @@ def _scan_static(source: str, subpath: str | None) -> dict:
     return _scrub(run, url_secrets(source))
 
 
-def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str = "claude-sonnet-4-6",
+def scan_skill(source: str, *, subpath: str | None, n_tasks: int = 3, model: str = "claude-opus-5-6",
                budget_usd_per_task: float | None = None, echo: Callable[[str], None],
                static: bool = False) -> dict:
     if static:
