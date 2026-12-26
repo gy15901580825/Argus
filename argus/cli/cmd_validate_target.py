@@ -397,7 +397,7 @@ def _validate_transport(
         return
     if sample_response:
         try:
-            sample = json.loads(Path(sample_response).read_text())
+            sample = json.loads(Path(sample_response).read_text(encoding="utf-8"))
         except (
             OSError,
             UnicodeDecodeError,

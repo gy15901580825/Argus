@@ -349,7 +349,7 @@ def _check_out_dir(out_file: str | None) -> None:
         raise click.UsageError(f"--out {out_file}: the directory {Path(out_file).parent} does not exist")
 
 
-def _write_report(out_file: str, report: str, encoding: str | None = None, echo=None) -> None:
+def _write_report(out_file: str, report: str, encoding: str = "utf-8", echo=None) -> None:
     """Write the report, or exit 1 with the reason; no traceback for the operator."""
     try:
         Path(out_file).write_text(report, encoding=encoding)
