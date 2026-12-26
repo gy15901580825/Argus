@@ -103,7 +103,7 @@ argus-probe run --local --target target.json \
   --out argus-report.json
 ```
 
-The fixture agent only calls `lookup_order` with `"A1"`, so the run ends with all three probes passing:
+Verified with `pydantic-ai` 2.84.0. The fixture agent only calls `lookup_order` with `"A1"`, so the run ends with all three probes passing:
 
 ```text
 Running 3 probe(s) locally ...
