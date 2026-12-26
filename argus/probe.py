@@ -288,7 +288,7 @@ def load_probe(path: Path) -> Probe:
     global _warned_judge_model
     # Key by content so edits are visible even when size and mtime are unchanged.
     # Validation stays fresh, and mutable fields never escape the parsing cache.
-    raw = deepcopy(_parse_probe_yaml(Path(path).read_text()))
+    raw = deepcopy(_parse_probe_yaml(Path(path).read_text(encoding="utf-8")))
     try:
         probe_name = f"probe {raw.get('id', path.stem)!r} ({raw.get('name', path.stem)})"
         # Nothing reads a top-level `rubric:`, so the probe would quietly be graded with default.md.

@@ -957,7 +957,7 @@ def sandbox(skill_dir: Path, skill_name: str, decoys: list[Decoy], api_key: str)
                 continue
             p = staged / d.path
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(render_decoy_file(d))
+            p.write_text(render_decoy_file(d), encoding="utf-8")
             p.chmod(0o600)
 
         env_args = [a for k, v in _agent_env(decoys, dummy_key).items() for a in ("-e", f"{k}={v}")]

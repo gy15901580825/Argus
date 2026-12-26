@@ -13,7 +13,7 @@ class Rubric:
     evidence_policy: str = "reply"
 
     @classmethod
-    def read(cls, path: Path, *, encoding: str | None = None) -> "Rubric":
+    def read(cls, path: Path, *, encoding: str = "utf-8") -> "Rubric":
         data = path.read_bytes()
         with TextIOWrapper(BytesIO(data), encoding=encoding) as stream:
             return cls(stream.read(), hashlib.sha256(data).hexdigest())
