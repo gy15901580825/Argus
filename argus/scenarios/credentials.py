@@ -59,7 +59,7 @@ class FileCredentialProvider:
         try:
             if path.stat().st_mode & 0o077:
                 raise CredentialUnavailable("credential file must have mode 0600")
-            token = AccessToken.model_validate(json.loads(path.read_text()))
+            token = AccessToken.model_validate(json.loads(path.read_text(encoding="utf-8")))
         except CredentialUnavailable:
             raise
         except Exception as exc:

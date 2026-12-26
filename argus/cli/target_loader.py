@@ -35,7 +35,7 @@ def load_target_spec_with_secrets(target_arg: str) -> tuple[dict[str, Any], list
                 f"target arg is neither a JSON object nor a readable file: {target_arg!r}"
             )
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise TargetLoadError(f"cannot read the target file: {exc}") from exc
         base_dir = path.resolve().parent

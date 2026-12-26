@@ -50,7 +50,7 @@ def cmd_web_login(url: str, out: str, force: bool) -> None:
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         raise click.ClickException(f"{out} appeared while you were logging in; pass --force to overwrite it")
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
     click.echo(f"Saved the browser session to {out}. Point the web_chat target's storage_state at it.")
     click.echo(f"Warning: {out} holds session cookies for {url}. Anyone with the file can use the session. "

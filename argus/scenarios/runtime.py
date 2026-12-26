@@ -41,7 +41,7 @@ def read_template(catalog_dir: Path, name: str) -> str:
     path = (root / name).resolve()
     if root not in path.parents or not path.is_file() or path.stat().st_size > 65536:
         raise NotReady("scenario template is missing, too large or outside the catalog")
-    return path.read_text()
+    return path.read_text(encoding="utf-8")
 
 
 def validate_target_credentials(spec: dict):
@@ -161,7 +161,7 @@ class ObjectRegistry:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.records: dict[str, ObjectRecord] = {}
         if self.path.exists():
-            for raw in json.loads(self.path.read_text()):
+            for raw in json.loads(self.path.read_text(encoding="utf-8")):
                 obj = ObjectRecord.model_validate(raw)
                 if obj.run_id != run_id:
                     raise ValueError("registry run identity mismatch")
@@ -175,7 +175,7 @@ class ObjectRegistry:
         self.records[self.key(obj)] = obj
         temp = self.path.with_suffix(".tmp")
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as out:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump([o.model_dump(mode="json") for o in self.records.values()], out)
             out.flush()
             os.fsync(out.fileno())

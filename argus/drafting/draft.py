@@ -2258,7 +2258,7 @@ def write_artifacts(artifacts: DraftArtifacts, out: Path) -> tuple[Path, ...]:
             descriptor, name = tempfile.mkstemp(prefix=".argus-draft-", dir=out.parent)
             temporary = Path(name)
             staged.append(temporary)
-            with os.fdopen(descriptor, "w") as handle:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 json.dump(data, handle, indent=2, allow_nan=False)
                 handle.write("\n")
                 handle.flush()

@@ -269,7 +269,7 @@ def init_command(
             raise click.UsageError("--output must be inside the repository for --workflow. Choose a repository-relative path.") from exc
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_text(json.dumps(spec, indent=2) + "\n")
+    target_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
     click.echo(f"✅ Wrote {target_path}")
 
     # Workflow file
@@ -299,7 +299,8 @@ def init_command(
                 probes=probes,
                 version_line=version_line,
                 branch_triggers=branch_triggers,
-            )
+            ),
+            encoding="utf-8",
         )
         click.echo(f"✅ Wrote {wf_path.relative_to(workflow_root)}")
 

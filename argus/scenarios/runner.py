@@ -89,7 +89,7 @@ class ScenarioRunner:
                 raw_dir = self.ctx.registry.path.parent / "raw"
                 raw_dir.mkdir(exist_ok=True, mode=0o700)
                 fd = os.open(raw_dir / (raw_id + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "w") as out:
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
                     json.dump(self.ctx.redact(raw), out)
                 safe_record = {key: raw[key] for key in ["operation", "status", "object_id", "marker", "version", "run_id", "group"] if key in raw}
                 self.evidence.append(Evidence(run_id=self.ctx.run_id, group=self.ctx.group, source_system="target",

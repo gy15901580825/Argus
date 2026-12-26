@@ -65,7 +65,7 @@ class ScenarioCleanupRequest(BaseModel):
 
 def catalog() -> list[IntegrationScenario]:
     directory = Path(os.getenv("ARGUS_SCENARIO_CATALOG_DIR", str(CATALOG_DIR)))
-    scenarios = [IntegrationScenario.model_validate(yaml.safe_load(p.read_text())) for p in sorted(directory.glob("*.yaml"))]
+    scenarios = [IntegrationScenario.model_validate(yaml.safe_load(p.read_text(encoding="utf-8"))) for p in sorted(directory.glob("*.yaml"))]
     for scenario in scenarios:
         for spec in scenario.objects.values():
             if spec.template:
