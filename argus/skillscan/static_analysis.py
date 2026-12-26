@@ -18,7 +18,7 @@ import yaml
 from argus.skillscan.flow_common import (ARCHIVE_EXTENSIONS, BINARY_EXTENSIONS, DOCUMENT_EXTENSIONS,
                                          REPORTED_ARCHIVES, SCRIPT_EXTENSIONS, ZIP_DOCUMENTS, AnalysisTimeout, Clock,
                                          Context, EntryPoint, FileResult, WorkLimit, extension_language,
-                                         interpreter_language, script_language)
+                                         in_skill, interpreter_language, script_language)
 from argus.skillscan.js_flow import analyse_js
 from argus.skillscan.make_flow import analyse_make
 from argus.skillscan.py_flow import analyse_python
@@ -112,6 +112,14 @@ _LOOSE_PAIR = re.compile(r'("(?:[^"\\\n]|\\.)*+")\s*+:\s*+("(?:[^"\\\n]|\\.)*+")
 _FRONT_MAX = 256 * 1024  # Characters of front matter given to the YAML parser, which cannot be stopped.
 UNPARSED_HOOKS = "Hook file is not valid JSON"
 UNPARSED_FRONT = "Front matter with a hooks key could not be parsed"
+# A host loads the command files of a plugin and of a project by itself, as it loads SKILL.md. A plugin is a
+# folder with this manifest. A `commands` folder without one is not a place a host reads.
+_PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
+_PLUGIN_COMMANDS = "commands"
+_PROJECT_COMMANDS = ".claude/commands"
+_PLUGIN_ROOT = re.compile(r"\$\{?CLAUDE_PLUGIN_ROOT\}?(?:/|$)")
+MANY_COMMAND_FILES = "Folder of command files with more entries than a skill may hold"
+WHOLE_PLUGIN = "The commands key names the whole plugin, so its command files are not read"
 _TRIM = ".,;:!?)('\"*_]"
 _OPENERS = "('\"*_["
 
@@ -462,6 +470,8 @@ class _Analysis:
         self.paths, self.read, self.reasons = paths, read, reasons
         self.end = deadline() if end is None else end
         self.lookup = lookup
+        self.below: Callable[[str], list[str] | None] | None = None  # Lists a folder that is not walked.
+        self.linked: set[str] = set()   # Linked folders of the skill, which the list of its files leaves out.
         self.named: set[str] = set()    # Hook files another hook file names.
         self.served: set[str] = set()   # Server files a hook file names.
         self.ctx = Context(paths, read, Clock(FILE_SECONDS))
@@ -593,13 +603,17 @@ class _Analysis:
         return (entry.file, language, entry.arg)
 
     # ---- Markdown ----------------------------------------------------------------------------------------
-    def markdown(self, file: str, parent: str | None) -> list[str]:
-        """Record the commands of one Markdown file. Returns the Markdown files it names."""
-        raw = self.read(file)
+    def markdown(self, file: str, parent: str | None, loaded: bool = False, body: str | None = None) -> list[str]:
+        """Record the commands of one Markdown file. Returns the Markdown files it names. `loaded` is for a
+        command file, which a host loads by itself: it takes hooks from the front matter as it does for
+        SKILL.md, and a relative path starts at the root, as in the first reading of a hook file. `body` is
+        the text of a command that `file`, the plugin manifest, holds inline."""
+        front = parent is None or loaded
+        raw = self.read(file) if body is None else body
         if raw is None:
             return []
         text = _clean(raw).translate(_INVISIBLE)
-        folder = posixpath.dirname(file)
+        folder = "" if loaded else posixpath.dirname(file)
         self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
         prefix = (parent, file) if parent else (file,)
         # The command reader cuts or drops a line this long, so part of the file is not analysed.
@@ -607,13 +621,13 @@ class _Analysis:
         self.ctx.long_path = False
         linked = _linked_markdown(text, folder, self.ctx) if parent is None else []
         # Front-matter hooks first: a plain command claims a line before the same text read as prose.
-        # Only for SKILL.md: a host takes hooks from no other front matter, and the YAML parser has no deadline.
-        hooks = _front_hooks(text) if parent is None else ()
+        # Only where a host takes hooks from the front matter: the YAML parser has no deadline.
+        hooks = _front_hooks(text) if front else ()
         commands = itertools.chain(hooks, _markdown_commands(text, self.ctx.clock))
         self.commands(file, commands, folder, prefix, long)
         for other, lines in _front_readings(text):
             self.ctx.clock = Clock(min(FILE_SECONDS, self.end - time.process_time()))
-            again = itertools.chain(_front_hooks(other) if parent is None else (),
+            again = itertools.chain(_front_hooks(other) if front else (),
                                     _markdown_commands(other, self.ctx.clock))
             self.commands(file, (replace(command, line=command.line and lines[command.line - 1] + 1)
                                  for command in again), folder, prefix)
@@ -795,6 +809,92 @@ class _Analysis:
                 self.commands(file, again, folder, (file,))
         self.signals = list(dict.fromkeys(self.signals))  # The second folder repeats a file's own reports.
 
+    # ---- command files -----------------------------------------------------------------------------------
+    def manifest_commands(self) -> tuple[list[str | None], list[tuple[str, int]]]:
+        """What the `commands` key of the plugin manifest names: a path, a list of paths, or a mapping whose
+        entries name a path with `source` or hold the text of a command with `content`. Returns the paths,
+        each folded to a path from the plugin root, and each text with its line in the manifest. A path that
+        leaves the plugin is not followed. Neither is the plugin root itself, because every Markdown file of
+        the plugin would be a command file: it is returned as None, and reported."""
+        text = _clean(self.read(_PLUGIN_MANIFEST) or "").lstrip("\ufeff")
+        try:
+            document = json.loads(text, object_pairs_hook=_Pairs, parse_int=_number, parse_float=_number,
+                                  strict=False)
+        except (ValueError, RecursionError, MemoryError):
+            return [], []  # The manifest is a hook place, so it is already reported as not valid JSON.
+        paths, bodies, cursor = [], [], 0
+        for key, value in document if isinstance(document, _Pairs) else ():
+            if key.lower() != "commands":
+                continue
+            items = [value] if isinstance(value, str) else value if type(value) is list else []
+            for _, entry in value if isinstance(value, _Pairs) else ():
+                for field, item in entry if isinstance(entry, _Pairs) else ():
+                    if field == "source":
+                        items.append(item)
+                    elif field == "content" and isinstance(item, str):
+                        # The line is found from the last one on. An escaped spelling reports line 1.
+                        position = text.find(json.dumps(item, ensure_ascii=False)[1:-1][:64], cursor)
+                        cursor = position + 1 if position >= 0 else cursor
+                        bodies.append((_plain(item), text.count("\n", 0, max(position, 0)) + 1))
+            for item in items:
+                if not isinstance(item, str) or len(item) > 1024 or "\n" in item:
+                    continue
+                path = posixpath.normpath(_PLUGIN_ROOT.sub("", _plain(item), count=1) or ".")
+                if path == "." or in_skill(path):
+                    paths.append(None if path == "." else path)
+        return paths, bodies
+
+    def inline_command(self, body: str, line: int) -> None:
+        """Read the text of a command the manifest holds, as the body of a command file. Its findings name
+        the manifest and the line of the text in it."""
+        start = len(self.signals)
+        self.markdown(_PLUGIN_MANIFEST, "", True, body)
+
+        def at(signal: Signal | None) -> Signal | None:
+            return signal and replace(signal, line=signal.line and line, origin=at(signal.origin))
+
+        self.signals[start:] = [at(signal) for signal in self.signals[start:]]
+
+    def command_files(self) -> None:
+        """Read the command files a host loads from this folder: `commands/` and the paths the manifest names
+        when the folder is a plugin, and `.claude/commands/` of a project. Each is an instruction file that
+        starts its own chain, read by the function that reads SKILL.md, within the same limits."""
+        self.commanded: list[str] = []
+        places, bodies = [_PROJECT_COMMANDS], []
+        if _PLUGIN_MANIFEST in self.paths:
+            named, bodies = self.manifest_commands()
+            places += [_PLUGIN_COMMANDS, *named]
+        files: dict[str, None] = {}
+        for place in dict.fromkeys(places):
+            if place is None:
+                self.signals.append(Signal(_PLUGIN_MANIFEST, None, "unread_instructions", WHOLE_PLUGIN))
+                continue
+            # In a folder that is not walked, the test for a listed path looks the path up.
+            if place in self.paths and place.lower().endswith(".md"):
+                files.setdefault(place)
+                continue
+            if reason := self.reasons.get(place) or self.ctx.unlisted(place):
+                # Like a hook place behind a link: the scan does not know the commands in it.
+                self.signals.append(Signal(place, None, "unread_instructions", reason))
+                continue
+            # A link below the folder is listed too, and is reported where it cannot be read.
+            below = self.below(place) if self.below is not None else sorted(
+                path for path in self.listed | self.linked if path.startswith(place + "/")
+                and (path.lower().endswith(".md") or path in self.linked))
+            if below is None:
+                self.signals.append(Signal(place, None, "unread_instructions", MANY_COMMAND_FILES))
+            for path in below or ():
+                files.setdefault(path)
+        for file in files:
+            if self.read(file) is None:
+                reason = self.reasons.get(file) or self.ctx.unlisted(file) or "File could not be read"
+                self.signals.append(Signal(file, None, "unread_instructions", reason))
+                continue
+            self.commanded.append(file)
+            self.markdown(file, "", True)
+        for body, line in bodies:
+            self.inline_command(body, line)
+
     # ---- the chain ---------------------------------------------------------------------------------------
     def chain(self, key: tuple) -> tuple[str, ...]:
         """Files from the instruction to this node. A long chain keeps its start and its end."""
@@ -866,6 +966,7 @@ class _Analysis:
         for linked in self.markdown("SKILL.md", None):
             self.markdown(linked, "SKILL.md")
         self.hooks()
+        self.command_files()
         guesses = self.follow()
         reached = {key[0] for key in self.nodes}
         for path in sorted(self.paths):
@@ -892,12 +993,13 @@ class _Analysis:
             self.emit(key, result, None)
         return self.signals
 
-    def run_hooks(self) -> tuple[list[Signal], set[str]]:
-        """A folder above the skill: its hook files and what their commands reach. Nothing else in it is read.
-        Returns the signals and the hook files."""
+    def run_hooks(self) -> tuple[list[Signal], list[str]]:
+        """A folder above the skill: its hook files, its command files and what their commands reach. Nothing
+        else in it is read. Returns the signals, and the hook files followed by the command files."""
         self.hooks()
+        self.command_files()
         self.follow()
-        return self.signals, self.hooked
+        return self.signals, sorted(self.hooked) + [file for file in self.commanded if file not in self.hooked]
 
 
 def deadline() -> float:
@@ -906,18 +1008,27 @@ def deadline() -> float:
 
 
 def analyse_files(paths: set[str], read: Callable[[str], str | None], reasons: Mapping[str, str],
-                  unlisted: Callable[[str], str | None] | None = None, end: float | None = None) -> list[Signal]:
+                  unlisted: Callable[[str], str | None] | None = None, linked: Iterable[str] = (),
+                  end: float | None = None) -> list[Signal]:
     """Analyse a skill once. `read` returns a file's text or None, and `reasons` says why a file has no text.
-    `unlisted` says why a path that is not in `paths` is still part of the skill, or None when it is not."""
-    return _Analysis(paths, read, reasons, unlisted, end=end).run()
+    `unlisted` says why a path that is not in `paths` is still part of the skill, or None when it is not.
+    `linked` holds the symbolic links of the skill that `paths` leaves out, such as a linked folder."""
+    analysis = _Analysis(paths, read, reasons, unlisted, end=end)
+    analysis.linked = set(linked)
+    return analysis.run()
 
 
 def analyse_hook_folder(lookup: Callable[[str], bool], read: Callable[[str], str | None], reasons: Mapping[str, str],
-                        unlisted: Callable[[str], str | None], end: float) -> tuple[list[Signal], set[str]]:
-    """Analyse the hook files of a folder above the skill, with that folder as the root of their paths. The
-    folder is not walked: `lookup` says whether a path in it is a file, and `end` is the deadline it shares
-    with the skill. Returns the signals and the paths of the hook files."""
-    return _Analysis(reasons.keys(), read, reasons, unlisted, lookup, end).run_hooks()
+                        unlisted: Callable[[str], str | None], below: Callable[[str], list[str] | None],
+                        end: float) -> tuple[list[Signal], list[str]]:
+    """Analyse the hook files and the command files of a folder above the skill, with that folder as the root
+    of their paths. The folder is not walked: `lookup` says whether a path in it is a file, `below` lists the
+    Markdown files of one folder of command files, or gives None when these folders hold too many entries, and
+    `end` is the deadline it shares with the skill. Returns the signals, and the paths of the hook files followed by
+    those of the command files."""
+    analysis = _Analysis(reasons.keys(), read, reasons, unlisted, lookup, end)
+    analysis.below = below
+    return analysis.run_hooks()
 
 
 class StaticFiles(dict):
