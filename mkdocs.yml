@@ -50,6 +50,7 @@ nav:
       - Test document injection: document-injection.md
       - CI recipes: ci.md
       - Target plugins: plugins.md
+      - Test a CrewAI agent: integrations/crewai.md
       - Test a LangGraph or LangChain agent: integrations/langgraph.md
       - Test a Pydantic AI agent: integrations/pydantic-ai.md
       - Gateway fixture host: gateway-fixtures.md
