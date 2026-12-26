@@ -29,6 +29,7 @@ nav:
   - Home: index.md
   - Get started:
       - Quickstart: onboarding/quickstart.md
+      - Windows: onboarding/windows.md
       - Target spec cookbook: onboarding/target-spec-cookbook.md
       - Probe ID cheatsheet: onboarding/probe-id-cheatsheet.md
       - Re-render a stored report: onboarding/re-render-report.md
