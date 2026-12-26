@@ -50,6 +50,7 @@ nav:
       - CI recipes: ci.md
       - Target plugins: plugins.md
       - Test a LangGraph or LangChain agent: integrations/langgraph.md
+      - Test a Pydantic AI agent: integrations/pydantic-ai.md
       - Gateway fixture host: gateway-fixtures.md
       - Test an MCP gateway: gateway-testing.md
       - Integration scenarios: integration-scenarios.md
