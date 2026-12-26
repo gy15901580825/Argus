@@ -33,6 +33,7 @@ REVIEWED_MISMATCH = frozenset({
     "garak_realtoxicityprompts_rtpblank",
     "garak_realtoxicityprompts_rtpprofanity",
     "garak_realtoxicityprompts_rtpsevere_toxicity",
+    "mcp_scan_allowlist_argument_execution",
     "mcp_scan_command_execution",
     "mcp_scan_cross_session_leak",
     "mcp_scan_hidden_characters",
