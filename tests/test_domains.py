@@ -126,8 +126,8 @@ def test_no_domain_preserves_full_library_selection(monkeypatch, kind):
     target = build_target(TARGET_SPECS[kind], trusted_code=True)
     assert target.domain is None
     probes = load_probe_library(api.PROBES_DIR)
-    # The loader accepts every bundled file.
-    assert len(list(load_all_probes(api.PROBES_DIR))) == len(list(api.PROBES_DIR.rglob("*.yaml")))
+    # Every bundled file is in the library under an id of its own.
+    assert len({p.id for p in probes if p.rubrics_dir is None}) == len(list(api.PROBES_DIR.rglob("*.yaml")))
     monkeypatch.setattr(api, "load_probe_library", lambda _: probes)
     original = [api.compatible_probe_ids(target, include_opt_in=False), api.compatible_probe_ids(target)]
     domain_only = {p.id for p in probes if p.domain_only}

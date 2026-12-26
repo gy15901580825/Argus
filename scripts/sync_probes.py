@@ -86,10 +86,10 @@ def _lock_drift() -> tuple[list[str], list[str]]:
     return behind, errors
 
 
-def unreviewed() -> list[tuple[Path, dict]]:
-    """Path and data of every probe without an APPROVED entry."""
+def needs_review() -> list[tuple[Path, dict]]:
+    """Path and data of every probe whose APPROVED entry is missing or was written for other evidence."""
     loaded = ((path, yaml.safe_load(path.read_text(encoding="utf-8"))) for path in agentic.probe_files(ROOT))
-    return [(path, data) for path, data in loaded if data["id"] not in agentic.APPROVED]
+    return [(path, data) for path, data in loaded if agentic.review_errors(path, data)]
 
 
 def drift() -> tuple[list[str], list[str]]:
@@ -134,9 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
-        reviews = unreviewed()
+        reviews = needs_review()
         if reviews:
-            print(f"Write an APPROVED entry (ids, reason, evidence_sha256) in {REVIEWS} for these probes, "
+            print(f"Write or update the APPROVED entry (ids, reason, evidence_sha256) in {REVIEWS} for these probes, "
                   f"then run {FIX} again:")
         for path, data in reviews:
             print(f"  {data['id']} ({path.relative_to(ROOT)})\n"

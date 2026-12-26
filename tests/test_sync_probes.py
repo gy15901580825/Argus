@@ -29,7 +29,7 @@ def tree(tmp_path):
         shutil.copy(ROOT / rel, root / rel)
     # Start from a current tree even when this checkout is behind the library.
     if sync_probes.drift()[0]:
-        for path, data in sync_probes.unreviewed():
+        for path, data in sync_probes.needs_review():
             approve(root, data)
         assert run(root).returncode == 0
     return root
@@ -104,6 +104,14 @@ def test_added_probe_passes_a_pull_request_and_blocks_a_release_until_synced(tre
     assert run(tree, "--check").returncode == 0
     lock = json.loads((tree / sync_probes.LOCK).read_text())
     assert lock["owasp_01_added"]["verdict"] == "pending"
+
+
+def test_sync_prints_the_new_hash_of_a_changed_probe(tree):
+    change_reviewed_evidence(tree)
+    result = run(tree)
+    assert result.returncode == 1
+    changed = yaml.safe_load((tree / SOURCE).read_text())
+    assert f"evidence_sha256: {sync_probes.agentic.evidence_hash(changed)}" in result.stdout
 
 
 def test_two_probe_branches_merge_without_a_conflict(tree):
