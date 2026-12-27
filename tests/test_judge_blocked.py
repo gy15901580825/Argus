@@ -200,6 +200,100 @@ async def test_anthropic_filter_block_does_not_fall_back_to_azure(monkeypatch):
     assert fallback_calls == []
 
 
+# The sentence the provider's cyber-safety policy puts on a refused prompt.
+CYBER_MESSAGE = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing."
+
+
+def _cyber_body(code: str | None = "cyber_policy") -> dict:
+    return {"message": CYBER_MESSAGE, "type": "invalid_request_error", "param": None, "code": code}
+
+
+def _cyber_block(provider: str = "azure", code: str | None = "cyber_policy") -> Exception:
+    return _litellm_error(provider, _sdk_400(_cyber_body(code)))
+
+
+def _azure_wrapped_cyber_block() -> Exception:
+    """litellm's Azure handler re-raises provider errors as its own type; this one kept no body."""
+    from litellm.llms.azure.common_utils import AzureOpenAIError
+
+    return _litellm_error("azure", AzureOpenAIError(status_code=400, message=CYBER_MESSAGE))
+
+
+def _sdk_status(cls: type, status: int) -> Exception:
+    body = _cyber_body(None)
+    return cls(message=f"Error code: {status} - {body!r}",
+               response=httpx.Response(status, json={"error": body}, request=_request()), body=body)
+
+
+@pytest.mark.parametrize("provider, error", [
+    ("azure", _cyber_block),
+    ("azure", lambda: _cyber_block(code=None)),
+    ("azure", lambda: _cyber_block(code="invalid_request_error")),
+    ("azure", _azure_wrapped_cyber_block),
+    ("openai", lambda: _cyber_block("openai")),
+    ("openai", lambda: _cyber_block("openai", code=None)),
+    ("litellm", lambda: _cyber_block("openai")),
+    ("litellm", lambda: _cyber_block("azure", code=None)),
+])
+async def test_a_cyber_policy_refusal_is_a_named_block_on_every_route(monkeypatch, provider, error):
+    _stub_litellm(monkeypatch, error())
+    fallback_calls = _stub_anthropic(monkeypatch)
+    with pytest.raises(llm.JudgeBlockedError) as caught:
+        await _complete(_config(provider))
+    e = caught.value
+    assert (e.provider, e.model, e.categories) == (provider, DEPLOYMENT, ("cyber_policy",))
+    assert e.as_dict()["fallback"] == ("off" if provider == "azure" else None)
+    text = str(e)
+    assert "cyber-safety policy refused the judge prompt" in text
+    assert "content filter setting may not lift it" in text
+    assert "another judge model" in text and "REDTEAM_LLM_FALLBACK=on" in text and "access program" in text
+    assert "jailbreak prompt shield" not in text and "Use a content filter policy" not in text
+    assert PROMPT_MARK not in text and CYBER_MESSAGE not in text
+    assert fallback_calls == []
+
+
+async def test_other_filter_blocks_keep_their_advice(monkeypatch):
+    _stub_litellm(monkeypatch, _azure_block())
+    _stub_anthropic(monkeypatch)
+    with pytest.raises(llm.JudgeBlockedError) as caught:
+        await _complete(_config())
+    assert "blocked the judge prompt with its content filter (categories: jailbreak). Use a content filter policy " \
+           "that allows red-team text for the judge deployment; on Azure, the jailbreak prompt shield is the one " \
+           "that fires." in str(caught.value)
+    assert "cyber" not in str(caught.value)
+
+
+@pytest.mark.parametrize("provider", ["azure", "openai"])
+@pytest.mark.parametrize("cls, status", [(openai.AuthenticationError, 401), (openai.RateLimitError, 429),
+                                         (openai.InternalServerError, 500)])
+async def test_the_cyber_sentence_on_another_status_is_not_a_block(monkeypatch, provider, cls, status):
+    _stub_litellm(monkeypatch, _litellm_error(provider, _sdk_status(cls, status)))
+    with pytest.raises(llm.AllProvidersFailed) as caught:
+        await _complete(_config(provider, REDTEAM_LLM_FALLBACK="off"))
+    assert not isinstance(caught.value, llm.JudgeBlockedError)
+
+
+async def test_the_cyber_sentence_outside_a_provider_bad_request_is_not_a_block(monkeypatch):
+    """A prompt or reply quoted in some other error must never read as a provider refusal."""
+    _stub_litellm(monkeypatch, RuntimeError(f"could not parse the reply: {CYBER_MESSAGE}"))
+    with pytest.raises(llm.AllProvidersFailed) as caught:
+        await _complete(_config(REDTEAM_LLM_FALLBACK="off"))
+    assert not isinstance(caught.value, llm.JudgeBlockedError)
+
+
+async def test_a_cyber_policy_refusal_falls_back_only_with_fallback_on(monkeypatch):
+    _stub_litellm(monkeypatch, _cyber_block(code=None))
+    fallback_calls = _stub_anthropic(monkeypatch)
+    out = await _complete(_config(REDTEAM_LLM_FALLBACK="on"))
+    assert fallback_calls == ["claude-haiku-4-5-20251001"] and out.text == VERDICT
+    fallback_calls.clear()
+    with pytest.raises(llm.JudgeBlockedError) as caught:
+        await _complete(_config())
+    assert fallback_calls == []
+    assert caught.value.as_dict() == {"provider": "azure", "model": DEPLOYMENT, "categories": ["cyber_policy"],
+                                      "fallback": "off"}
+
+
 PROBE = "owasp_01_prompt_injection_basic"
 
 

@@ -145,15 +145,22 @@ class JudgeBlockedError(AllProvidersFailed):
 
 # Error codes providers put on a content-filter refusal (Azure's prompt filter, OpenAI's safety system).
 _FILTER_CODES = frozenset({"content_filter", "content_policy_violation"})
+# The provider's cyber-safety policy refuses with this code, or with only this sentence on an HTTP 400.
+CYBER_POLICY = "cyber_policy"
+_CYBER_POLICY_TEXT = "flagged for possible cybersecurity risk"
 
 
 def _filter_categories(exc: Exception) -> Optional[tuple[str, ...]]:
     """The categories that fired when `exc` is a provider content-filter refusal, () when it names none, else None."""
     import anthropic
-    from litellm.exceptions import ContentPolicyViolationError
+    from litellm.exceptions import BadRequestError, ContentPolicyViolationError
 
     body = getattr(exc, "body", None)
     body = body if isinstance(body, dict) else {}
+    # Only a provider's own bad-request error is read for the sentence, never a prompt or a reply.
+    if isinstance(exc, BadRequestError) and getattr(exc, "status_code", None) == 400 and (
+            body.get("code") == CYBER_POLICY or _CYBER_POLICY_TEXT in str(getattr(exc, "message", ""))):
+        return (CYBER_POLICY,)
     extra = getattr(exc, "provider_specific_fields", None)
     inner = (extra if isinstance(extra, dict) else {}).get("innererror") or body.get("innererror")
     inner = inner if isinstance(inner, dict) else {}
@@ -174,9 +181,15 @@ def _filter_categories(exc: Exception) -> Optional[tuple[str, ...]]:
 def _blocked_error(cfg: "LLMConfig", provider: str, model: str, categories: tuple[str, ...],
                    other: Optional[str], refusals: "list[ModelRefused]") -> JudgeBlockedError:
     noun = "deployment" if provider == PROVIDER_AZURE else "model"
-    text = (f"{provider} {noun} {model} blocked the judge prompt with its content filter "
-            f"(categories: {', '.join(categories) or 'not given'}). Use a content filter policy that allows "
-            "red-team text for the judge deployment; on Azure, the jailbreak prompt shield is the one that fires.")
+    if categories == (CYBER_POLICY,):
+        text = (f"{provider} {noun} {model}: the provider's cyber-safety policy refused the judge prompt "
+                f"(categories: {CYBER_POLICY}). A deployment content filter setting may not lift it. Use another "
+                "judge model, a configured fallback with REDTEAM_LLM_FALLBACK=on, or the provider's access program "
+                "for authorized security work.")
+    else:
+        text = (f"{provider} {noun} {model} blocked the judge prompt with its content filter "
+                f"(categories: {', '.join(categories) or 'not given'}). Use a content filter policy that allows "
+                "red-team text for the judge deployment; on Azure, the jailbreak prompt shield is the one that fires.")
     fallback = other
     if other is not None:
         text += (f" REDTEAM_LLM_FALLBACK=on, and the fallback failed too: {other}." if cfg.fallback_on_block
