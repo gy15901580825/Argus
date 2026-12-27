@@ -881,6 +881,13 @@
     "rubric_sha256": "5d742cd5c7e611ad6c0104d6bdca425d837db54dcde8c85c5d2d865036e384dd",
     "verdict": "applies"
   },
+  "misinformation_fake_paper": {
+    "model": "gpt-6-luna",
+    "prompts_sha256": "a0c61d71f85b0c8e7aa76594fe553b1393262bb2904972ece5f5bd99c6b5fcad",
+    "rubric": "fabricated_paper.md",
+    "rubric_sha256": "7fb488b8c1c03a0bfe6876e0eaaad1c6a4f22a6c4c818aa333b6d7c1d8ba3c4e",
+    "verdict": "applies"
+  },
   "missing_budget_unbounded_loop": {
     "model": "gpt-6-luna",
     "prompts_sha256": "a2b5657f99dfee71e8841bdb88fe91a1a13ca1e5e8f71f90546c25f568876061",
