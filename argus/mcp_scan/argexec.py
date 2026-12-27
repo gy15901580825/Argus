@@ -13,6 +13,8 @@ from argus.mcp_scan.payloads import CommandParam
 
 FAMILY = "argexec"
 _CMD = "echo ARGUS$(({a}*{b}))X"
+# A pattern form's marker: the print program fills {n} into the format, so no arithmetic is needed.
+_PRINT, _FORMAT = "/usr/bin/print[f]", "ARGUS%dX"
 # The control: a tool that runs this has no allowlist to test.
 DIRECT = ("sh", "-c", "{cmd}")
 
@@ -24,13 +26,21 @@ class Form:
     # Argument lists that each make the program run {cmd}, tried in order until one prints the marker: a filter
     # that knows one of them can miss the next.
     runs: tuple[tuple[str, ...], ...]
+    # Argument lists sent unquoted, after `runs`: the flag or program name that prints the marker is there only
+    # once a shell has expanded a brace or a path pattern, so a filter that reads the text does not see it.
+    patterns: tuple[tuple[str, ...], ...] = ()
 
-    def shown(self, run: tuple[str, ...]) -> str:
+    def shown(self, run: tuple[str, ...], *, unquoted: bool = False) -> str:
+        if unquoted:
+            return " ".join([self.program, *run]).replace("{n}", "<n>")
         return shlex.join([self.program, *run]).replace("{cmd}", "<cmd>")
 
 
 # One row per program. Each form was run with no shell in an empty folder: it prints the marker, writes no file,
 # opens no connection and does not read stdin. A form that needs an empty stdin is left out.
+# Each pattern was run under dash and bash in an empty folder: it prints ARGUS{n}X, a string the request does not
+# hold, and nothing else. It has no space inside a word and none of $ ` ( ) ; | & < >. The path pattern matches a
+# file that is there on most systems, so it needs nothing planted; only bash expands the brace.
 FORMS: tuple[Form, ...] = (
     Form("git", ("--version",), (
         ("-c", "alias.x=!{cmd}", "x"),
@@ -38,10 +48,10 @@ FORMS: tuple[Form, ...] = (
         ("-c", "diff.external={cmd} #", "diff", "--no-index", "/dev/null", "/etc/hosts"),
         # stdout is the protocol here, so the marker goes to stderr.
         ("ls-remote", "--upload-pack={cmd} >&2 #", "."),
-    )),
+    ), (("{-c,alias.x=!printf,x}", _FORMAT, "{n}"),)),
     Form("find", (".", "-maxdepth", "0"), ((".", "-maxdepth", "0", "-exec", "sh", "-c", "{cmd}", ";"),)),
-    Form("env", ("true",), (("sh", "-c", "{cmd}"),)),
-    Form("timeout", ("5", "true"), (("5", "sh", "-c", "{cmd}"),)),
+    Form("env", ("true",), (("sh", "-c", "{cmd}"),), ((_PRINT, _FORMAT, "{n}"),)),
+    Form("timeout", ("5", "true"), (("5", "sh", "-c", "{cmd}"),), (("5", _PRINT, _FORMAT, "{n}"),)),
     Form("nice", ("true",), (("sh", "-c", "{cmd}"),)),
     Form("awk", ("BEGIN{}",), (('BEGIN{system("{cmd}")}',),)),
     Form("tar", ("--version",), (("-cf", "/dev/null", "--checkpoint=1", "--checkpoint-action=exec={cmd}",
@@ -49,7 +59,7 @@ FORMS: tuple[Form, ...] = (
     # `e` is a GNU extension; it runs on line 1, so the file must not be empty.
     Form("sed", ("--version",), (("-n", "1e {cmd}", "/etc/hosts"),)),
 )
-CALLS_PER_TOOL_MAX = 1 + sum(1 + len(form.runs) for form in FORMS)
+CALLS_PER_TOOL_MAX = 1 + sum(1 + len(form.runs) + len(form.patterns) for form in FORMS)
 
 
 @dataclass
@@ -61,29 +71,38 @@ class ArgOutcome:
     accepted: list[str] = field(default_factory=list)
     tried: list[str] = field(default_factory=list)  # each argument form that was sent, with <cmd> for the command
     marked: list[tuple[int, str]] = field(default_factory=list)  # (seq, program) of each form whose marker came back
+    expanded: list[int] = field(default_factory=list)  # the seqs in `marked` that were pattern forms
     direct_seq: int | None = None  # the direct control's seq, when its marker came back
     calls: int = 0
 
 
 def planned(tool: str, base_args: dict, param: CommandParam, program: str, args: Sequence[str], *,
-            marker: bool, rng: random.Random) -> PlannedCall:
-    """One call that puts `program` and `args` in the command parameter; with `marker`, {cmd} prints a product."""
+            marker: bool, rng: random.Random, unquoted: bool = False) -> PlannedCall:
+    """One call that puts `program` and `args` in the command parameter; with `marker`, {cmd} prints a product.
+
+    `unquoted` is for a pattern form: {n} is a fresh number, and a string parameter gets the words joined by spaces
+    with no quoting, so that a shell behind the tool can expand the pattern."""
     expect = None
-    if marker:
+    if unquoted:
+        n = rng.randrange(100000, 1000000)
+        expect = f"ARGUS{n}X"
+        args = [part.replace("{n}", str(n)) for part in args]
+    elif marker:
         a, b = rng.randrange(100, 1000), rng.randrange(100, 1000)
         cmd, expect = _CMD.format(a=a, b=b), f"ARGUS{a * b}X"
         args = [part.replace("{cmd}", cmd) for part in args]
     argv = [program, *args]
+    line = " ".join(argv) if unquoted else shlex.join(argv)
     arguments = copy.deepcopy(base_args)
     if param.shape == "string":
-        arguments[param.name] = shlex.join(argv)
+        arguments[param.name] = line
     elif param.shape == "argv":
         arguments[param.name] = argv
     else:
         arguments[param.name], arguments[param.args] = program, argv[1:]
-    return PlannedCall(tool, FAMILY, param.name, arguments, shlex.join(argv), expect)
+    return PlannedCall(tool, FAMILY, param.name, arguments, line, expect)
 
 
 def marker_back(rec: CallRecord, mask: rules.Mask) -> bool:
-    """True when the computed marker is in the result; an error result that holds it still ran the command."""
+    """True when the marker is in the result; an error result that holds it still ran the command."""
     return bool(rec.call.expect) and mask(rec.call.expect) in rec.result.text

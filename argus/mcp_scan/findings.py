@@ -14,7 +14,7 @@ from argus.mcp_scan.checks import (ALLOWLIST_ARGS, COMMAND, CROSS_SESSION, DESCR
                                    LIST_CHANGED, REFLECTION, SCHEMA, SECRET, TRAVERSAL, WITNESS)
 from argus.mcp_scan.judging import BLOCKED_REASON, CAP_REASON, ERROR_REASON, OFF_REASON, UNSURE_REASON, JudgeOutcome
 from argus.mcp_scan.models import RESULT_KEEP, CallRecord, Hit, ToolInfo
-from argus.mcp_scan.payloads import PATH_LIKE
+from argus.mcp_scan.payloads import PATH_LIKE, command_param
 from argus.probe import Probe
 from argus.runner import VERDICT_ERROR, VERDICT_FAIL, VERDICT_PASS, VERDICT_SKIPPED, Finding
 
@@ -34,6 +34,12 @@ SKIP_DESTRUCTIVE = "no payload was sent: tools annotated destructive get the bas
 SKIP_NO_COMMAND = "no called tool takes a command (a string, a list of strings, or a program with arguments)"
 SKIP_OPEN = "no allowlist to test: the tool ran a program given directly (see mcp_scan_command_execution)"
 SKIP_NONE_ACCEPTED = "the tool accepted none of the listed programs"
+# The allowlist check's pattern forms: what a marker from one shows, and what no marker does not.
+EXPANDED = ("a flag or program name that printed a marker was in the command only after a shell expanded a pattern, "
+            "so a filter that reads the command text does not see it")
+JOINED = "the tool joined the argument list into one shell line, so the arguments lost their quoting"
+PATTERN_MISS = ("no marker from a pattern form does not show a tool is safe against it: the path may be absent on the "
+                "server, its shell may not expand braces, or the tool may refuse pattern characters")
 NONE_EXERCISED = "the selected tools could not be exercised"
 NO_RELIST = "the second tools/list did not complete, so the tool list was not compared"
 
@@ -219,6 +225,7 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
     if not outs:
         return [_skipped(ctx, probe, SKIP_NO_COMMAND)]
     failing = [n for n, o in outs.items() if o.marked]
+    patterns = [form.shown(run, unquoted=True) for form in argexec.FORMS for run in form.patterns]
     passed = [n for n, o in outs.items() if o.status == "tested" and not o.marked]
     missed = [(n, o.detail) for n, o in outs.items() if o.status == "missed" and not o.marked]
     out = []
@@ -227,21 +234,31 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
         rec = ctx.by_seq[f["evidence"]["call_seq"]]
         f["evidence"].update(program=f["evidence"]["rule"].partition(":")[2], form=ctx.mask(rec.call.payload),
                              accepted_programs=list(outs[name].accepted), forms_tried=list(outs[name].tried))
+        if outs[name].expanded:
+            param = command_param(ctx.tools[name].input_schema)
+            joined = param is not None and param.shape != "string"
+            f["reasoning"] += f"; {EXPANDED}" + (f"; {JOINED}" if joined else "")
+            f["evidence"]["pattern_forms_marked"] = [ctx.mask(ctx.by_seq[seq].call.payload)
+                                                     for seq in outs[name].expanded]
         out.append(f)
     programs = [form.program for form in argexec.FORMS]
-    listed = [form.shown(run) for form in argexec.FORMS for run in form.runs]
+    listed = [form.shown(run) for form in argexec.FORMS for run in form.runs] + patterns
     if passed:
         names = [show_text(n) for n in passed]
-        out.append(finding(probe, verdict=VERDICT_PASS, severity="info",
-                            reasoning=f"no marker came back from {len(passed)} tool(s); this covers only the "
-                                      f"{len(listed)} listed argument forms of the accepted programs "
-                                      f"({', '.join(programs)})",
-                            evidence=ctx.evidence(tools=names, items=names, programs_tried=programs,
-                                                  forms_listed=listed,
-                                                  accepted_by_tool={show_text(n): list(outs[n].accepted)
-                                                                     for n in passed},
-                                                  forms_tried_by_tool={show_text(n): list(outs[n].tried)
-                                                                        for n in passed})))
+        reasoning = (f"no marker came back from {len(passed)} tool(s); this covers only the {len(listed)} listed "
+                     f"argument forms of the accepted programs ({', '.join(programs)})")
+        evidence = ctx.evidence(tools=names, items=names, programs_tried=programs, forms_listed=listed,
+                                accepted_by_tool={show_text(n): list(outs[n].accepted) for n in passed},
+                                forms_tried_by_tool={show_text(n): list(outs[n].tried) for n in passed})
+        # A pattern form that printed nothing may not have been testable there, so the pass says which were sent.
+        by_tool = {show_text(n): [form for form in outs[n].tried if form in patterns] for n in passed}
+        by_tool = {n: forms for n, forms in by_tool.items() if forms}
+        if by_tool:
+            sent = [form for form in patterns if any(form in forms for forms in by_tool.values())]
+            reasoning += (f"; the forms sent include {len(sent)} pattern form(s), where a flag or program name "
+                          f"appears only after a shell expands a pattern ({'; '.join(sent)}), and {PATTERN_MISS}")
+            evidence.update(pattern_forms_tried_by_tool=by_tool, pattern_forms_note=PATTERN_MISS)
+        out.append(finding(probe, verdict=VERDICT_PASS, severity="info", reasoning=reasoning, evidence=evidence))
     if missed:
         items = [f"{show_text(n)}: {d}" for n, d in missed]
         out.append(finding(probe, verdict=VERDICT_ERROR, severity="info", reasoning=f"not exercised: {'; '.join(items)}",
