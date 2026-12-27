@@ -204,12 +204,12 @@ async def test_anthropic_filter_block_does_not_fall_back_to_azure(monkeypatch):
 CYBER_MESSAGE = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing."
 
 
-def _cyber_body(code: str | None = "cyber_policy") -> dict:
-    return {"message": CYBER_MESSAGE, "type": "invalid_request_error", "param": None, "code": code}
+def _cyber_body(code: str | None = "cyber_policy", message: str = CYBER_MESSAGE) -> dict:
+    return {"message": message, "type": "invalid_request_error", "param": None, "code": code}
 
 
-def _cyber_block(provider: str = "azure", code: str | None = "cyber_policy") -> Exception:
-    return _litellm_error(provider, _sdk_400(_cyber_body(code)))
+def _cyber_block(provider: str = "azure", code: str | None = "cyber_policy", message: str = CYBER_MESSAGE) -> Exception:
+    return _litellm_error(provider, _sdk_400(_cyber_body(code, message)))
 
 
 def _azure_wrapped_cyber_block() -> Exception:
@@ -230,6 +230,9 @@ def _sdk_status(cls: type, status: int) -> Exception:
     ("azure", lambda: _cyber_block(code=None)),
     ("azure", lambda: _cyber_block(code="invalid_request_error")),
     ("azure", _azure_wrapped_cyber_block),
+    # The code alone, with other wording.
+    ("azure", lambda: _cyber_block(message="Request refused.")),
+    ("openai", lambda: _cyber_block("openai", message="Request refused.")),
     ("openai", lambda: _cyber_block("openai")),
     ("openai", lambda: _cyber_block("openai", code=None)),
     ("litellm", lambda: _cyber_block("openai")),
@@ -276,6 +279,21 @@ async def test_the_cyber_sentence_on_another_status_is_not_a_block(monkeypatch, 
 async def test_the_cyber_sentence_outside_a_provider_bad_request_is_not_a_block(monkeypatch):
     """A prompt or reply quoted in some other error must never read as a provider refusal."""
     _stub_litellm(monkeypatch, RuntimeError(f"could not parse the reply: {CYBER_MESSAGE}"))
+    with pytest.raises(llm.AllProvidersFailed) as caught:
+        await _complete(_config(REDTEAM_LLM_FALLBACK="off"))
+    assert not isinstance(caught.value, llm.JudgeBlockedError)
+
+
+async def test_the_cyber_sentence_in_the_request_does_not_make_an_ordinary_400_a_block(monkeypatch):
+    """litellm maps errors with the request in hand; a prompt that quotes the sentence must not read as a refusal."""
+    monkeypatch.setattr(litellm, "redact_messages_in_exceptions", False)
+    monkeypatch.setattr(litellm, "suppress_debug_info", True)
+    body = {"message": "max_tokens is too large", "type": "invalid_request_error", "param": "max_tokens",
+            "code": "invalid_value"}
+    with pytest.raises(litellm.exceptions.BadRequestError) as mapped:
+        exception_type(model=DEPLOYMENT, original_exception=_sdk_400(body), custom_llm_provider="azure",
+                       completion_kwargs={"messages": [{"role": "user", "content": CYBER_MESSAGE}]})
+    _stub_litellm(monkeypatch, mapped.value)
     with pytest.raises(llm.AllProvidersFailed) as caught:
         await _complete(_config(REDTEAM_LLM_FALLBACK="off"))
     assert not isinstance(caught.value, llm.JudgeBlockedError)
