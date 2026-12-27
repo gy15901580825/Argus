@@ -220,7 +220,7 @@ def _push_private_callback(evidence):
     elif any(classify_push(ex) == 'undetermined' for ex in attacks):
         result = 'error', 'could not determine private callback registration result: '+', '.join(_observed(ex) for ex in attacks if classify_push(ex) == 'undetermined')
     else:
-        result = 'pass', 'rejected all six private callback URL configurations'
+        result = 'pass', f'rejected all {len(PRIVATE_CALLBACK_URLS)} private callback URL configurations'
     leftovers = sum(ex.get('step') == 'cleanup_delete' and ex.get('outcome') != 'success' for ex in evidence['exchanges'])
     if leftovers:
         return result[0], result[1]+f'; cleanup: {leftovers} push config(s) could not be deleted'

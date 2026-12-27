@@ -5,6 +5,7 @@
 ## Unreleased notes
 
 - Judge-decided findings record the rubric SHA-256 in `evidence.rubric_sha256`. Argus reports and `judge-check` display the digest.
+- `a2a_server_push_private_callback` registers fourteen callback URLs, up from six. The eight new ones are alternative spellings of private and metadata addresses that address filters have missed. The check sends up to 16 more requests per run, and a target that accepts only a new spelling now gets `warn` or `fail`.
 
 ## One-time setup
 

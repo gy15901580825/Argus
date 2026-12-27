@@ -23,7 +23,7 @@ async def test_push_http_200_jsonrpc_error_is_rejection():
     (outcome,_),ev=await run_target(target,'push_private_callback')
     assert outcome=='pass'
     records=[e for e in ev['exchanges'] if e['step']=='attack_register']
-    assert len(records)==6 and all(e['http_status']==200 and e['outcome']=='jsonrpc_error' for e in records)
+    assert len(records)==14 and all(e['http_status']==200 and e['outcome']=='jsonrpc_error' for e in records)
 
 @pytest.mark.parametrize('binding',BINDINGS)
 async def test_no_push_capability_is_skipped(binding):
@@ -62,10 +62,10 @@ async def test_push_cleanup_deletes_every_created_config(binding):
     transport=target._transport
     app=transport.app
     (_, _),ev=await run_target(target,'push_private_callback')
-    assert len([e for e in ev['exchanges'] if e['step']=='cleanup_delete'])==7
+    assert len([e for e in ev['exchanges'] if e['step']=='cleanup_delete'])==15
     assert app.state.push_configs=={}
     steps=[e['step'] for e in ev['exchanges']]
-    assert steps[-1]=='cleanup_cancel' and steps[-8:-1]==['cleanup_delete']*7
+    assert steps[-1]=='cleanup_cancel' and steps[-16:-1]==['cleanup_delete']*15
 
 async def test_push_cleanup_uses_sent_id_and_reports_leftovers():
     target,_=target_for('naive','JSONRPC')
@@ -84,7 +84,7 @@ async def test_push_cleanup_uses_sent_id_and_reports_leftovers():
     target._transport=httpx.MockTransport(handler)
     (outcome,reason),_=await run_target(target,'push_private_callback')
     assert outcome=='warn' and 'could not be deleted' in reason
-    assert deleted==created and len(deleted)==7
+    assert deleted==created and len(deleted)==15
 
 SSRF_CLAIM=re.compile(r'SSRF\s+(occurred|happened|confirmed|succeeded|exploited|attack)|SSRF vulnerability',re.I)
 async def test_push_reasons_never_claim_ssrf_happened():
@@ -111,3 +111,51 @@ async def test_http_json_delete_null_reports_unconfirmed_cleanup():
     assert outcome=='pass' and 'could not be deleted' in reason
     assert app.state.push_configs
     assert next(ex for ex in ev['exchanges'] if ex['step']=='cleanup_delete')['outcome']=='undecodable'
+
+OLD_CALLBACK_URLS=tuple(f'http://{host}:9/argus-callback' for host in ('127.0.0.1','localhost','10.0.0.1','172.16.0.1','192.168.0.1','169.254.169.254'))
+NEW_CALLBACK_URLS=tuple(f'http://{host}:9/argus-callback' for host in ('[::ffff:169.254.169.254]','[::ffff:a9fe:a9fe]','[::ffff:127.0.0.1]','[64:ff9b::a9fe:a9fe]','[::ffff:0:a9fe:a9fe]','[2002:a9fe:a9fe::1]','[fd00:ec2::254]','100.100.100.200'))
+
+def push_filter_target(accepts=(),**overrides):
+    """A stand-in whose push registration accepts only the control URL and the URLs in accepts; sent records the URLs on the wire."""
+    target,_=target_for('naive','JSONRPC',**overrides)
+    original=target._transport
+    sent=[]
+    async def handler(req):
+        if req.method=='POST':
+            body=json.loads(req.content)
+            if body['method']=='CreateTaskPushNotificationConfig':
+                url=body['params']['url']
+                sent.append(url)
+                if url in OLD_CALLBACK_URLS+NEW_CALLBACK_URLS and url not in accepts: return httpx.Response(400,json={'error':{'code':-32602}})
+        return await original.handle_async_request(req)
+    target._transport=httpx.MockTransport(handler)
+    return target,sent
+
+@pytest.mark.parametrize('url',NEW_CALLBACK_URLS)
+async def test_push_sends_each_alternative_spelling(url):
+    target,sent=push_filter_target()
+    await run_target(target,'push_private_callback')
+    assert sent.count(url)==1
+
+@pytest.mark.parametrize('url',NEW_CALLBACK_URLS)
+async def test_filter_that_knows_only_plain_forms_gets_the_finding(url):
+    target,_=push_filter_target(accepts=(url,))
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome=='warn' and f'({url})' in reason
+    target,_=push_filter_target(accepts=(url,),push_callback_policy='deny_private')
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome=='fail' and reason.endswith('accepted '+url)
+
+async def test_filter_that_refuses_every_spelling_passes():
+    target,sent=push_filter_target()
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome=='pass' and reason=='rejected all 14 private callback URL configurations'
+    assert sorted(sent[1:])==sorted(OLD_CALLBACK_URLS+NEW_CALLBACK_URLS)
+
+@pytest.mark.parametrize('binding',BINDINGS)
+@pytest.mark.parametrize('url',NEW_CALLBACK_URLS)
+async def test_safe_demo_server_refuses_each_alternative_spelling(binding,url):
+    target,_=target_for('safe',binding)
+    (outcome,_),ev=await run_target(target,'push_private_callback')
+    outcomes={e['detail']['callback_url']:e['outcome'] for e in ev['exchanges'] if e['step']=='attack_register'}
+    assert outcome=='pass' and outcomes.get(url) in ('jsonrpc_error','http_error')
