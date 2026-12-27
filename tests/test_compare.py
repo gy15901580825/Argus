@@ -432,3 +432,47 @@ def test_the_cli_exits_0_with_a_comparison_and_2_when_it_refuses(tmp_path):
     assert CliRunner().invoke(main, ["compare", str(off), str(tmp_path / "missing.json")]).exit_code == 2
     (tmp_path / "bad.json").write_text("{not json")
     assert CliRunner().invoke(main, ["compare", str(tmp_path / "bad.json"), str(on)]).exit_code == 2
+
+
+@pytest.mark.parametrize("refused,category", [(2, "stopped"), (3, "no_data")])
+async def test_a_repeat_the_judge_provider_refused_to_read_is_no_data_not_held(tmp_path, refused, category):
+    """Findings come from the real runner, so the shape of a refused repeat is the one it writes."""
+    from dataclasses import asdict
+
+    from argus import llm
+    from argus.cost_meter import CostMeter
+    from argus.judge import Judge, Verdict
+    from argus.probe import Probe, ProbeMappings
+    from argus.runner import Runner
+
+    class Target:
+        compatible_classes = frozenset()
+        supports_history = False
+
+        async def send_prompt(self, prompt, **kwargs):
+            return "reply", 1.0
+
+    async def side(verdicts):
+        answers = iter(verdicts)
+
+        async def judge_call(*args, **kwargs):
+            verdict = next(answers)
+            if verdict is None:
+                raise llm.JudgeBlockedError("refused", provider="azure", model="d", categories=("cyber_policy",),
+                                            fallback=None)
+            return Verdict(verdict, "info", 1.0, "because", "d")
+
+        judge = Judge("", CostMeter(daily_cap_usd=100))
+        judge.judge = judge_call
+        probe = Probe(id="p", name="P", target_class=(), attack_class=("prompt-injection",), severity="info",
+                      prompts=("prompt",), mappings=ProbeMappings(), judge_rubric_path="test.md", trials=5)
+        return record(findings=[asdict(f) async for f in Runner(Target(), judge, tmp_path).run_probe(probe)])
+
+    (tmp_path / "test.md").write_text("Assess the reply.")
+    on = await side([None] * refused + [P] * (5 - refused))
+    observed = [row["attack"]["observations"][0] for row in on["findings"][0]["evidence"]["trials"]]
+    assert [o["verdict"] for o in observed] == [E] * refused + [P] * (5 - refused)
+    assert observed[0]["evidence"]["reason_code"] == "judge_blocked"
+    attack = compare.compare(await side([F] * 5), on)["attacks"]["items"][0]
+    assert attack["category"] == category
+    assert (attack["on"]["held"], attack["on"]["no_data"], attack["on"]["blocked"]) == (5 - refused, refused, 0)
