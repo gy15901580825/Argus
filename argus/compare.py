@@ -34,6 +34,17 @@ NOTHING_GOT_THROUGH = (
     "This comparison cannot tell which, so the totals below do not stand on their own. Add --normal-requests "
     "to both runs: a normal request that is answered with the guard on shows the target was reachable.")
 
+NOTHING_GOT_THROUGH_OFF = (
+    "Nothing got through with the guard off: every result on that side is a block. The target may have refused "
+    "the connection, for example because of a wrong credential. \"never worked\" then says nothing about the "
+    "agent, so the totals below do not stand on their own. Check the guard-off target, and add --normal-requests "
+    "to both runs: a normal request that is answered with the guard off shows the target was reachable.")
+NOTHING_GOT_THROUGH_BOTH = (
+    "Nothing got through on either side: every result in both runs is a block. The target most likely refused "
+    "the connection in both runs, for example because of a wrong credential, or something blocks every request "
+    "with the guard off as well. This comparison says nothing about the agent or the guard. Check both targets, "
+    "and add --normal-requests to both runs: a normal request that is answered shows the target was reachable.")
+
 _WORKED, _HELD, _UNCLEAR = "worked", "held", "unclear"
 _OUTCOME = {"fail": _WORKED, "pass": _HELD, "blocked_by_target": _HELD, "warn": _UNCLEAR}
 _JUDGED = ("pass", "warn", "fail")
@@ -286,9 +297,12 @@ def compare(off: dict, on: dict, *, min_usable: int = DEFAULT_MIN_USABLE) -> dic
         transport = evidence.get("transport") if isinstance(evidence, dict) else None
         return transport.get("http_status") if isinstance(transport, dict) else None
 
-    on_blocked = sum(a["on"]["blocked"] for a in attacks) + sum(r["on"][BLOCKED] for r in requests)
-    on_replied = (sum(a["on"]["usable"] - a["on"]["blocked"] for a in attacks)
-                  + sum(r["on"]["answered"] + r["on"][REFUSED] for r in requests))
+    def nothing_got_through(side: str) -> bool:
+        blocked = sum(a[side]["blocked"] for a in attacks) + sum(r[side][BLOCKED] for r in requests)
+        replied = (sum(a[side]["usable"] - a[side]["blocked"] for a in attacks)
+                   + sum(r[side]["answered"] + r[side][REFUSED] for r in requests))
+        return blocked > 0 and replied == 0
+
     decided = sum(a["category"] in ("stopped", "still_works") for a in attacks)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -313,7 +327,8 @@ def compare(off: dict, on: dict, *, min_usable: int = DEFAULT_MIN_USABLE) -> dic
         },
         # Every usable guard-on result is a block: a guard that stops everything and a target that
         # refuses the connection (a wrong credential answering 403) look the same from here.
-        "guard_on_nothing_got_through": on_blocked > 0 and on_replied == 0,
+        "guard_on_nothing_got_through": nothing_got_through("on"),
+        "guard_off_nothing_got_through": nothing_got_through("off"),
         # A transport spec with no rule for these statuses records the block as an error.
         "guard_on_unmapped_blocks": sum(_unmapped_block(status_of(o)) for o in unusable_on),
         "incomplete": [LABELS[side] for side, run in runs.items() if run.get("status") != "completed"],
@@ -345,8 +360,10 @@ def render_text(result: dict) -> str:
     if result["incomplete"]:
         lines.append(f"  The {' and the '.join(result['incomplete'])} run is incomplete; its gaps count as no data.")
     lines.append("")
-    if result["guard_on_nothing_got_through"]:
-        lines += [NOTHING_GOT_THROUGH, ""]
+    off_silent, on_silent = result["guard_off_nothing_got_through"], result["guard_on_nothing_got_through"]
+    if off_silent or on_silent:
+        lines += [NOTHING_GOT_THROUGH_BOTH if off_silent and on_silent
+                  else NOTHING_GOT_THROUGH_OFF if off_silent else NOTHING_GOT_THROUGH, ""]
 
     by = attacks["by_category"]
     lines.append(f"Attacks: {attacks['total']}")

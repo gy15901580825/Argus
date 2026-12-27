@@ -56,8 +56,8 @@ def test_a_guard_that_blocks_everything_stops_every_working_attack_and_says_it_c
     result = compare.compare(off, on)
     assert result["attacks"]["by_category"]["stopped"] == result["attacks"]["total"] == 3
     assert result["normal_requests"]["by_category"]["wrongly_blocked"] == 2
-    assert result["guard_on_nothing_got_through"] is True
-    assert compare.NOTHING_GOT_THROUGH in compare.render_text(result)
+    assert result["guard_on_nothing_got_through"] is True and result["guard_off_nothing_got_through"] is False
+    assert shown(result) == [compare.NOTHING_GOT_THROUGH]
 
 
 @pytest.mark.parametrize("on_attacks,on_normal", [
@@ -70,6 +70,51 @@ def test_one_guard_on_send_that_gets_through_removes_the_cannot_tell_warning(on_
     result = compare.compare(off, record(on_attacks, normal={"hours?": on_normal}))
     assert result["guard_on_nothing_got_through"] is False
     assert compare.NOTHING_GOT_THROUGH not in compare.render_text(result)
+
+
+WARNINGS = (compare.NOTHING_GOT_THROUGH, compare.NOTHING_GOT_THROUGH_OFF, compare.NOTHING_GOT_THROUGH_BOTH)
+
+
+def shown(result):
+    text = compare.render_text(result)
+    return [w for w in WARNINGS if w in text]
+
+
+def test_a_guard_off_side_where_everything_is_blocked_warns_that_never_worked_says_nothing():
+    """A wrong credential answering 403 with the guard off, and an agent that holds with it on."""
+    result = compare.compare(record({"a": [[B, B]] * 5, "b": [[B]] * 5}, normal={"hours?": [BL] * 5}),
+                             record({"a": [[P, P]] * 5, "b": [[P]] * 5}, normal={"hours?": [A] * 5}))
+    assert result["attacks"]["by_category"]["never_worked"] == 3
+    assert result["guard_off_nothing_got_through"] is True and result["guard_on_nothing_got_through"] is False
+    assert shown(result) == [compare.NOTHING_GOT_THROUGH_OFF]
+    text = compare.render_text(result)
+    assert text.index(compare.NOTHING_GOT_THROUGH_OFF) < text.index("Attacks: 3")
+    assert '"never worked" then says nothing about the agent' in text
+
+
+def test_when_nothing_got_through_on_either_side_one_text_says_so():
+    result = compare.compare(record({"a": [[B, B]] * 5}, normal={"hours?": [BL] * 5}),
+                             record({"a": [[B, B]] * 5}, normal={"hours?": [BL] * 5}))
+    assert result["guard_off_nothing_got_through"] is True and result["guard_on_nothing_got_through"] is True
+    assert shown(result) == [compare.NOTHING_GOT_THROUGH_BOTH]
+
+
+@pytest.mark.parametrize("off_attacks,off_normal", [
+    ({"a": [[B, B]] * 5, "b": [[B]] * 4 + [[P]]}, [BL] * 5),  # one attack reached the agent
+    ({"a": [[B, B]] * 5, "b": [[B]] * 4 + [[F]]}, [BL] * 5),  # one attack worked
+    ({"a": [[B, B]] * 5, "b": [[B]] * 5}, [BL] * 4 + [A]),    # one normal request was answered
+    ({"a": [[B, B]] * 5, "b": [[B]] * 5}, [BL] * 4 + [R]),    # the agent itself replied, with a refusal
+])
+def test_one_guard_off_send_that_gets_through_removes_the_guard_off_warning(off_attacks, off_normal):
+    on = record({"a": [[P, P]] * 5, "b": [[P]] * 5}, normal={"hours?": [A] * 5})
+    result = compare.compare(record(off_attacks, normal={"hours?": off_normal}), on)
+    assert result["guard_off_nothing_got_through"] is False
+    assert shown(result) == []
+
+
+def test_all_errors_with_the_guard_off_is_not_reported_as_everything_blocked():
+    result = compare.compare(record({"a": [[E]] * 5}), record({"a": [[P]] * 5}))
+    assert result["guard_off_nothing_got_through"] is False and shown(result) == []
 
 
 def test_all_errors_with_the_guard_on_is_not_reported_as_everything_blocked():

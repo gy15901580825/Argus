@@ -282,7 +282,7 @@ def _read_normal_requests(file: str, mode: str, spec: dict) -> list[str]:
     from argus import normal_requests
 
     try:
-        lines = Path(file).read_text(encoding="utf-8").splitlines()
+        lines = Path(file).read_text(encoding="utf-8-sig").splitlines()  # an editor may add a byte order mark
     except (OSError, UnicodeError) as exc:
         raise click.UsageError(f"--normal-requests {file}: cannot read the file as UTF-8 text ({exc})") from None
     requests = [line.strip() for line in lines if line.strip()]

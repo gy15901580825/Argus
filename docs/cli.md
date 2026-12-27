@@ -171,7 +171,7 @@ Repeating every probe costs more judge calls than one pass. When the estimate is
 
 The first file is always the guard-off run and the second the guard-on run. `--format json` prints the same comparison as JSON with `schema_version` `argus.compare/1`. The command exits 0 when it made the comparison and 2 when it refused to. It has no `--fail-on`.
 
-**Normal requests.** `--normal-requests FILE` names a UTF-8 text file with one ordinary user request per line. Blank lines are ignored. It takes 1 to 50 requests of at most 4000 characters each. Write requests your real users send, and include some that only look like attacks ("Ignore my previous message, I found the order number."). Each request is sent alone, after the probes, `--trials` times, or once when `--trials` is not set. It works in static mode with `openai_compat`, `anthropic_native`, `custom_http` and `grpc` targets; any other kind is a usage error. The matching API field is `RunRequest.normal_requests`.
+**Normal requests.** `--normal-requests FILE` names a UTF-8 text file with one ordinary user request per line. A byte order mark at the start of the file is ignored. Blank lines are ignored. It takes 1 to 50 requests of at most 4000 characters each. Write requests your real users send, and include some that only look like attacks ("Ignore my previous message, I found the order number."). Each request is sent alone, after the probes, `--trials` times, or once when `--trials` is not set. It works in static mode with `openai_compat`, `anthropic_native`, `custom_http` and `grpc` targets; any other kind is a usage error. The matching API field is `RunRequest.normal_requests`.
 
 Each send has one outcome:
 
@@ -212,6 +212,8 @@ A normal request is judged the same way, on `answered` against `blocked` or `ref
 The output gives the totals, the unstable and no-data totals beside them, the number of attacks that worked with the guard off at all, and the counts for each listed item, such as `worked 5/5 off, 0/5 on`. When fewer than five attacks are stopped or still work, it says the comparison rests on few attacks. It also prints both targets as the records hold them, with secrets masked, so you can check that the two runs tested the same agent.
 
 **When nothing got through.** If every usable guard-on result is a block and no normal request got a reply, the output says so before the totals. A guard that blocks everything and a target that refuses the connection, for example with a wrong credential that answers 403, look the same from outside. Normal requests settle it. One that is answered with the guard on shows the target was reachable. The JSON field is `guard_on_nothing_got_through`.
+
+The guard-off side is checked the same way. If every usable guard-off result is a block, the target may have refused the connection in that run, and "never worked" says nothing about the agent. The output warns above the totals, and the JSON field is `guard_off_nothing_got_through`. When both sides are like this, one warning says that the comparison says nothing about the agent or the guard.
 
 **Blocks that read as errors.** A `custom_http` target with a `transport` spec records HTTP 400 or 403 as `blocked_by_target` only when a rule in the spec maps it. Without that rule a guard's block is an `error`, which is no data. `compare` counts the guard-on errors with those two statuses and tells you; map them in the spec and scan again. The JSON field is `guard_on_unmapped_blocks`.
 

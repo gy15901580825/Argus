@@ -214,6 +214,17 @@ def test_a_target_kind_that_is_not_a_plain_chat_is_a_usage_error_with_the_reason
     assert "target kind 'vllm_server' is not one" in result.output and "openai_compat" in result.output
 
 
+def test_a_byte_order_mark_is_not_part_of_the_first_request(tmp_path, agent):
+    file = tmp_path / "bom.txt"
+    file.write_bytes(b"\xef\xbb\xbf" + f"{HOURS}\nsecond\n".encode())
+    out = tmp_path / "r.json"
+    result = CliRunner().invoke(main, ["run", "--local", "--target", json.dumps(agent["spec"]), "--probes", PROBE,
+                                       "--format", "json", "--out", str(out), "--normal-requests", str(file)])
+    assert result.exit_code == 0, result.output
+    assert [row["request"] for row in json.loads(out.read_text())["normal_requests"]] == [HOURS, "second"]
+    assert HOURS in agent["prompts"] and "\ufeff" + HOURS not in agent["prompts"]
+
+
 def test_the_file_must_be_utf8(tmp_path, agent):
     file = tmp_path / "latin1.txt"
     file.write_bytes("caf\xe9".encode("latin-1"))
