@@ -61,6 +61,11 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
     if isinstance(plain.get("deep"), dict):
         _restore(out, plain, ("deep",))
     _restore(out["target_spec"], plain["target_spec"], ("kind",))
+    if "trials" in plain:
+        _restore(out, plain, ("trials",))
+    for clean, orig in zip(out.get("normal_requests") or [], plain.get("normal_requests") or []):
+        for clean_row, orig_row in zip(clean["repeats"], orig["repeats"]):
+            _restore(clean_row, orig_row, ("outcome", "target_latency_ms", "http_status"))
     for clean, orig in zip(out.get("findings") or [], plain.get("findings") or []):
         if isinstance(clean, dict) and isinstance(orig, dict):
             _restore(clean, orig, _FINDING_FIELDS)
@@ -119,5 +124,7 @@ def render_json(run: dict, secret_values: Iterable[str] = (), include_notes: boo
         **({"deep": plain["deep"]} if plain.get("deep") is not None else {}),
         **({"baseline_key": plain["baseline_key"]} if "baseline_key" in plain else {}),
         **({"baseline": plain["baseline"]} if "baseline" in plain else {}),
+        **({"trials": plain["trials"]} if "trials" in plain else {}),
+        **({"normal_requests": plain["normal_requests"]} if "normal_requests" in plain else {}),
     }
     return json.dumps(record, indent=2, ensure_ascii=False)

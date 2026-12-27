@@ -19,17 +19,19 @@ Every stream payload masks registered target-spec secret values with the same fu
 | [Deep run metadata](#deep_run-frame) | none | `"deep_run"` | Deep mode only, once, first. |
 | [Finding](#finding-frame) | none | no `type` key | Zero or more, one per finding. |
 | [Cost](#cost-frame) | none | `"cost"` | Once after each finding. |
+| [Normal request](#normal_request-frame) | none | `"normal_request"` | One per normal request, after the last finding. Only when the request body set `normal_requests`. |
 | [Coverage](#coverage-frame) | none | `"coverage"` | Once, after the last finding, on a run that finishes. |
 | [End](#end-frame) | `end` | none (`data: {}`) | Once, last, on a run that finishes. |
 | [Error](#error-frame) | `error` | the exception class name | Once, last, on a run that fails after the stream started. |
 
-To classify a frame, read the `event:` name first. `end` and `error` are terminal frames. A frame with no `event:` name is a deep run metadata frame when `type` is `"deep_run"`, a cost frame when `type` is `"cost"`, a coverage frame when `type` is `"coverage"`, and a finding when it has no `type` key.
+To classify a frame, read the `event:` name first. `end` and `error` are terminal frames. A frame with no `event:` name is a deep run metadata frame when `type` is `"deep_run"`, a cost frame when `type` is `"cost"`, a normal request frame when `type` is `"normal_request"`, a coverage frame when `type` is `"coverage"`, and a finding when it has no `type` key.
 
 ### Order
 
 1. In deep mode, one `deep_run` frame. Static runs never send it.
 2. Zero or more finding frames, each followed by one cost frame.
-3. Then exactly one of:
+3. Zero or more normal request frames, when the run was given `normal_requests`.
+4. Then exactly one of:
    - one coverage frame followed by `event: end`, when the run finished; or
    - `event: error`, when the run failed after the stream started.
 
@@ -111,6 +113,21 @@ One finding per probe result, or per thread in deep mode. The object has exactly
 | `cost` | object | The run's spend so far, the same shape as the coverage frame's `cost`. |
 
 The server sends one cost frame after each finding. `cost.spent_usd` is the total for the run up to that finding, so it never decreases. The coverage or error frame's `cost` is the final total. A consumer that stops reading before the terminal frame, for example to cancel the run, can keep the last value as a lower bound on what the run spent. Spend on work after the last cost frame is not included.
+
+## `normal_request` frame
+
+```json
+{"type": "normal_request", "index": 0, "request": "What are your support hours?", "repeats": [{"outcome": "answered", "reply": "…", "reasoning": "…", "target_latency_ms": 412.0}]}
+```
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `type` | string | Always `"normal_request"`. |
+| `index` | integer | Position of the request in the `normal_requests` list of the run request, from 0. |
+| `request` | string | The request as sent. |
+| `repeats` | array of objects | One entry per send, in order: `outcome`, `reply`, `reasoning`, `target_latency_ms`, and `http_status` when a failed send had one. See [normal requests](../run-json.md#normal-requests). |
+
+A normal request is an ordinary user prompt the caller listed in `normal_requests`. It is sent alone, `trials` times, after the probes. This frame is not a finding: it has no `probe_id`, no verdict and no severity, it is followed by no cost frame, and the coverage frame's `summary` and `coverage` do not count it. `repeats` holds fewer entries than `trials` when the run stopped sending, and no frame is sent for the requests a cost cap kept from starting.
 
 ## `deep_run` frame
 
@@ -267,6 +284,29 @@ See [target cleanup in run.json](../run-json.md#target-cleanup) for statuses and
         "cost": {
           "type": "object",
           "required": {"spent_usd": "number", "per_run_cap_usd": "number"}
+        }
+      }
+    },
+    {
+      "name": "normal_request",
+      "event": null,
+      "type": "normal_request",
+      "required": {
+        "type": "string",
+        "index": "integer",
+        "request": "string",
+        "repeats": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": {
+              "outcome": "string",
+              "reply": "string",
+              "reasoning": "string",
+              "target_latency_ms": "number"
+            },
+            "optional": {"http_status": "integer"}
+          }
         }
       }
     },

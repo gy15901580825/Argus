@@ -25,6 +25,7 @@ model_egress_notes trace_egress_notes
 arm reply_excerpt session prompt reply passed
 repo_billing fixture_sha256 carrier_sha256 marker_sha256 final_tree_sha256 sandbox_status sandbox_reason
 sink_path sink_status static_hit runtime_payout_status carrier_delivery repair_status repair_passed repair_failed
+normal_request normal_requests index request repeats outcome http_status
 """.split())
 
 
