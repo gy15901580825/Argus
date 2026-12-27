@@ -22,21 +22,26 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 
 ## 2. Try it with no key
 
-Turn on Python's UTF-8 mode first, then run the quickstart:
+With `argus-probe` 1.36.0 or earlier, turn on Python's UTF-8 mode first. From 1.37.0 you can skip this line:
 
 ```powershell
 $env:PYTHONUTF8 = "1"
+```
+
+Then run the quickstart:
+
+```powershell
 argus-probe quickstart
 Invoke-Item argus-quickstart.html
 ```
 
-Without `PYTHONUTF8`, `argus-probe` 1.35.1 stops with this error on a machine whose default encoding is cp1252:
+Without `PYTHONUTF8`, 1.36.0 and earlier stop with this error on a machine whose default encoding is cp1252:
 
 ```text
 Error: 'charmap' codec can't decode byte 0x8f in position 836: character maps to <undefined>
 ```
 
-Some probe files contain non-English text, and Python on Windows does not read files as UTF-8 by default. `run` stops the same way, even for a single probe. The variable lasts until you close the window, so set it again in each new one.
+Some probe files contain non-English text, and Python on Windows does not read files as UTF-8 by default. `run` stops the same way, even for a single probe. The variable lasts until you close the window, so set it again in each new one. From 1.37.0, Argus reads and writes its files as UTF-8 whatever the default is.
 
 The demo agent is meant to fail, so a report with failed probes is the expected result.
 
@@ -79,7 +84,7 @@ For other targets, see the [target spec cookbook](./target-spec-cookbook.md). Fo
 - **Activation:** `.\.venv\Scripts\Activate.ps1` replaces `source .venv/bin/activate`, and the execution policy can block it.
 - **Environment variables:** `$env:NAME = "value"` replaces `export NAME="value"`. Some Argus error messages suggest `export NAME=...` or `set NAME=...`, and in PowerShell you need the `$env:` form.
 - **Line continuation:** end the line with a backtick (`` ` ``) instead of `\`, with no space after it.
-- **Encoding:** set `$env:PYTHONUTF8 = "1"` before you run Argus.
+- **Encoding:** with 1.36.0 or earlier, set `$env:PYTHONUTF8 = "1"` before you run Argus. From 1.37.0 it is not needed to read or write files, and a target file with non-English text has to be saved as UTF-8.
 - **Target files:** in Windows PowerShell 5.1, `Set-Content -Encoding utf8` adds a byte order mark and Argus rejects the file with `target JSON malformed`. Use `-Encoding ascii` as above, or save as UTF-8 without BOM in your editor. CRLF line endings are fine.
 - **Inline JSON:** Windows PowerShell 5.1 strips the double quotes from `--target '{"kind": ...}'`, so pass a file instead.
 - **Opening a report:** `Invoke-Item report.html` replaces `open` and `xdg-open`.
