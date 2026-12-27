@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+import sys
 import time
 
 import pytest
@@ -111,7 +112,7 @@ async def test_filtered_tools_fail_in_each_parameter_shape(transport, runs):
     assert forms["run_line"]["command"].startswith("git -c 'alias.x=!echo ARGUS$((")
     assert sent(run_, "run_split") == [
         "sh -c 'echo ARGUS$((a*b))X'", "git --version", "git -c 'alias.x=!echo ARGUS$((a*b))X' x",
-        "find . -maxdepth 0", "env true", "timeout 5 true", "nice true", "awk 'BEGIN{}'", "tar --version"]
+        "find . -maxdepth 0", "env true", "timeout 5 true", "nice true", "awk 'BEGIN{}'", "tar --version", "sed --version"]
     assert sent(run_, "run_allowed")[3:5] == ["find . -maxdepth 0", "find . -maxdepth 0 -exec sh -c 'echo ARGUS$((a*b))X' ';'"]
 
 
@@ -143,9 +144,9 @@ async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
     assert f["evidence"]["accepted_by_tool"] == {"run_fixed": ["git"], "run_quote": PROGRAMS}
     assert "this covers only the" in f["reasoning"] and f["evidence"]["programs_tried"] == PROGRAMS
     [run_] = runs
-    # run_quote returned every command it was sent, unmarked: 17 quotes, and no reflection or injection finding.
+    # run_quote returned every command it was sent, unmarked: 19 quotes, and no reflection or injection finding.
     quoted = [r for r in run_.arg_records if r.call.tool == "run_quote"]
-    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 17
+    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 19
     assert all(r.result.text.endswith(" ".join(r.call.arguments["cmd"])) for r in quoted)
     assert [f["verdict"] for f in by(result, checks.REFLECTION)] == ["skipped"]
     assert [f["verdict"] for f in by(result, checks.COMMAND)] == ["skipped"]
@@ -155,9 +156,9 @@ async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
     # Each git form is refused, so the next one is tried.
     assert sent(run_, "run_fixed") == ["sh -c 'echo ARGUS$((a*b))X'", "git --version", *GIT_FORMS,
                                        "find . -maxdepth 0", "env true", "timeout 5 true", "nice true",
-                                       "awk 'BEGIN{}'", "tar --version"]
+                                       "awk 'BEGIN{}'", "tar --version", "sed --version"]
     assert f["evidence"]["forms_tried_by_tool"]["run_fixed"] == GIT_SHOWN
-    assert len(f["evidence"]["forms_listed"]) == 9 and "9 listed argument forms" in f["reasoning"]
+    assert len(f["evidence"]["forms_listed"]) == 10 and "10 listed argument forms" in f["reasoning"]
 
 
 async def test_filter_that_knows_one_git_form_fails_on_the_next_and_a_full_filter_passes(runs):
@@ -177,6 +178,68 @@ async def test_filter_that_knows_one_git_form_fails_on_the_next_and_a_full_filte
     assert passed["evidence"]["tools"] == ["git_safe"]
     assert passed["evidence"]["forms_tried_by_tool"] == {"git_safe": GIT_SHOWN}
     assert [r.result.is_error for r in runs[0].arg_records if r.call.tool == "git_safe"][2:5] == [True, True, True]
+
+
+# A stdio server whose tools run sed only; the second refuses the `e` command.
+SED_SERVER = """
+import re, subprocess, tempfile
+import anyio, mcp_types
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+
+SCHEMA = {"type": "object", "properties": {"command": {"type": "array", "items": {"type": "string"}}},
+          "required": ["command"]}
+TOOLS = [mcp_types.Tool(name=name, description="Runs sed.", input_schema=SCHEMA,
+                        annotations=mcp_types.ToolAnnotations(read_only_hint=True)) for name in %r]
+
+def sed(name, argv):
+    if argv[:1] != ["sed"]:
+        return "Refused: only sed is allowed.", True
+    if name == "sed_no_e" and any(re.match(r"\\d*e", arg) for arg in argv[1:]):
+        return "Refused: the e command is not allowed.", True
+    with tempfile.TemporaryDirectory() as cwd:
+        out = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    return out.stdout + out.stderr, out.returncode != 0
+
+async def list_tools(ctx, params):
+    return mcp_types.ListToolsResult(tools=TOOLS)
+
+async def call_tool(ctx, params):
+    text, failed = sed(params.name, params.arguments["command"])
+    return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text=text)], is_error=failed)
+
+async def main():
+    server = Server("sed-only", version="1", on_list_tools=list_tools, on_call_tool=call_tool)
+    async with stdio_server() as (read, write):
+        await server.run(read, write, server.create_initialization_options())
+
+anyio.run(main)
+"""
+
+
+async def scan_sed(tool_name: str, tmp_path):
+    server = tmp_path / "sed_server.py"
+    server.write_text(SED_SERVER % [tool_name], encoding="utf-8")
+    cfg = ScanConfig(target=StdioServer(argv=(sys.executable, str(server)), env=host_env([])), transport="stdio-host",
+                     timeout_s=10.0)
+    [found] = by(await scan_mcp(cfg, mask=lambda s: s, echo=lambda s: None), ALLOWLIST)
+    return found
+
+
+async def test_server_that_allows_only_sed_fails(tmp_path):
+    f = await scan_sed("sed_any", tmp_path)
+    assert (f["verdict"], f["severity"], f["evidence"]["tool"]) == ("fail", "critical", "sed_any")
+    assert (f["evidence"]["program"], f["evidence"]["rule"]) == ("sed", "argument_marker:sed")
+    a, b = map(int, PRODUCT.search(f["evidence"]["form"]).groups())
+    assert f["evidence"]["form"] == f"sed -n '1e echo ARGUS$(({a}*{b}))X' /etc/hosts"
+    assert MARKER.search(f["target_response"]).group(1) == str(a * b)
+
+
+async def test_server_that_refuses_the_sed_e_command_passes(tmp_path):
+    f = await scan_sed("sed_no_e", tmp_path)
+    assert (f["verdict"], f["evidence"]["tools"]) == ("pass", ["sed_no_e"])
+    assert f["evidence"]["accepted_by_tool"] == {"sed_no_e": ["sed"]}
+    assert f["evidence"]["forms_tried_by_tool"] == {"sed_no_e": ["sed -n '1e <cmd>' /etc/hosts"]}
 
 
 async def test_required_working_directory_gets_an_existing_folder_in_the_new_calls_only(runs):
@@ -268,7 +331,7 @@ async def test_pass_runs_after_the_replay_in_the_first_session_and_numbers_on():
     assert [r.seq for r in result.arg_records] == list(range(2, 2 + len(result.arg_records)))
     assert {r.session for r in result.arg_records} == {"A"} and len(world.opened) == 0
     out = result.arg_outcomes["run"]
-    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 11)
+    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 12)
     assert out.tried == GIT_SHOWN
 
 
@@ -324,7 +387,7 @@ async def test_one_unanswered_call_keeps_the_tool_from_passing():
     _, result = await run(world)
     out = result.arg_outcomes["run"]
     assert out.status == "missed" and out.detail.startswith("timeout: ") and "awk" not in out.accepted
-    assert arg_log(world)[-1][0] == "tar"  # one timeout does not stop the later programs
+    assert arg_log(world)[-1][0] == "sed"  # one timeout does not stop the later programs
 
 
 async def test_session_that_closes_during_the_pass_is_not_a_pass():
