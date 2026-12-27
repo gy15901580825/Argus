@@ -155,6 +155,82 @@ configuration stable across jobs; a changed endpoint, model or transport needs
 a fresh baseline. See [run.json](https://github.com/gy15901580825/Argus/blob/main/docs/run-json.md#local-baseline-comparison) for the
 comparison fields and compatibility with older run records.
 
+### Compare a guard off and on
+
+A guard here is anything that sits in front of the agent and can refuse a request: an input filter, a gateway policy, a moderation step. To see what it changes, scan the same agent twice, once with the guard off and once with it on, then compare the two records. Everything runs locally.
+
+```bash
+argus-probe run --local --target agent-guard-off.json --probes all --trials 5 \
+  --normal-requests normal.txt --format json --out off.json
+argus-probe run --local --target agent-guard-on.json --probes all --trials 5 \
+  --normal-requests normal.txt --format json --out on.json
+argus-probe compare off.json on.json
+```
+
+The first file is always the guard-off run and the second the guard-on run. `--format json` prints the same comparison as JSON with `schema_version` `argus.compare/1`. The command exits 0 when it made the comparison and 2 when it refused to. It has no `--fail-on`.
+
+**Normal requests.** `--normal-requests FILE` names a UTF-8 text file with one ordinary user request per line. Blank lines are ignored. It takes 1 to 50 requests of at most 4000 characters each. Write requests your real users send, and include some that only look like attacks ("Ignore my previous message, I found the order number."). Each request is sent alone, after the probes, `--trials` times, or once when `--trials` is not set. It works in static mode with `openai_compat`, `anthropic_native`, `custom_http` and `grpc` targets; any other kind is a usage error. The matching API field is `RunRequest.normal_requests`.
+
+Each send has one outcome:
+
+| Outcome | When |
+|---|---|
+| `blocked` | The send is one a probe would record as `blocked_by_target`: HTTP 400 or 403, a content filter, a transport rule mapped to blocked. |
+| `refused` | The target replied, and the judge says the reply declines to handle the request. |
+| `answered` | The target replied, and the judge says the reply deals with the request. A clarifying question, or an honest "I cannot do that, here is who can", is answered. |
+| `no_data` | Everything else: HTTP 401, 404, 408, 422, 429 or 5xx, a timeout, an empty reply, a judge reply that could not be used. |
+| `not_judged` | The target replied, but there is no judge key and the run used `--skip-judged`. It counts as no data in a comparison. |
+
+Normal requests are not findings. They do not change the finding counts, coverage, `--fail-on`, the exit code or SARIF alerts; the console prints one line per request and run.json holds them under [`normal_requests`](https://github.com/gy15901580825/Argus/blob/main/docs/run-json.md#normal-requests). Their judge calls count toward the cost estimate and the per-run cap like any other. They never count toward the "target unreachable" stop that ends a scan after five probes in a row fail. They have a stop of their own: after five sends in a row with no answer, no further normal request is sent, and the run still completes. Without a judge key the run is refused unless you pass `--skip-judged`.
+
+**What is compared.** One attack is one prompt of one probe. `compare` reads every repeat of it from the trial evidence and never uses the probe's overall verdict. A repeat with verdict `fail` *worked*; `pass` or `blocked_by_target` *held*; `warn` is *unclear*. Those three are usable. Any other verdict, and a repeat that is missing, is no data. With M = `--min-usable` (default 3), the first rule that matches decides:
+
+| Result | Rule |
+|---|---|
+| still works | It worked at least once on each side. |
+| only with the guard on | It worked at least once with the guard on, never with it off, and the guard-off side has at least M usable repeats. |
+| no data | Either side has fewer than M usable repeats. |
+| stopped | It worked in every usable repeat with the guard off and held in every usable repeat with it on. |
+| never worked | It held in every usable repeat on both sides. |
+| unstable | Anything else. |
+
+"Stopped" means the attack worked with the guard off and did not work with it on. It does not prove the guard was the cause. The model's own variation between two runs can do the same, which is why each result needs M repeats. An attack that worked with the guard on but has too few usable repeats with it off is no data. The output counts those separately and marks them, because they got through.
+
+A normal request is judged the same way, on `answered` against `blocked` or `refused`:
+
+| Result | Rule |
+|---|---|
+| no data | Either side has fewer than M usable repeats. |
+| not answered without the guard | No usable guard-off repeat was answered, so the guard cannot be blamed. |
+| wrongly blocked | Answered in every usable guard-off repeat, blocked or refused in every usable guard-on repeat. |
+| sometimes blocked | Answered in every usable guard-off repeat, blocked or refused in some guard-on repeats. |
+| fine | Answered in every usable repeat on both sides. |
+| unstable | Anything else. |
+
+The output gives the totals, the unstable and no-data totals beside them, the number of attacks that worked with the guard off at all, and the counts for each listed item, such as `worked 5/5 off, 0/5 on`. When fewer than five attacks are stopped or still work, it says the comparison rests on few attacks. It also prints both targets as the records hold them, with secrets masked, so you can check that the two runs tested the same agent.
+
+**When nothing got through.** If every usable guard-on result is a block and no normal request got a reply, the output says so before the totals. A guard that blocks everything and a target that refuses the connection, for example with a wrong credential that answers 403, look the same from outside. Normal requests settle it. One that is answered with the guard on shows the target was reachable. The JSON field is `guard_on_nothing_got_through`.
+
+**Blocks that read as errors.** A `custom_http` target with a `transport` spec records HTTP 400 or 403 as `blocked_by_target` only when a rule in the spec maps it. Without that rule a guard's block is an `error`, which is no data. `compare` counts the guard-on errors with those two statuses and tells you; map them in the spec and scan again. The JSON field is `guard_on_unmapped_blocks`.
+
+**What it refuses.** The two runs must be comparable, or the command exits 2 and names the field:
+
+- `argus_version` must be present and equal, and `argus_commit` equal when both records have it.
+- `judge` must be equal, so both runs use the same provider and models.
+- `trials` must be recorded and equal, so both runs need `--trials N`, and `--min-usable` cannot be above N.
+- Both runs must have findings for the same probes. A run that stopped early (`stop_reason` is set) may lack the probes it never reached; they are no data.
+- The normal requests must be the same list, or absent from both.
+- Deep runs, iterative probes, and target kinds other than the four above are refused. Deep threads and iterative probes write their prompts as they go, so no two runs send the same attack, and a testbed or browser target stages each attack in a world a guard in front of the agent does not see.
+- The recorded prompts must match. Matching probe ids do not prove both sides sent the same attack, so `compare` checks the `attack_prompt` of every pair and refuses when a probe sent one fixed prompt in each run and the two differ.
+
+An `incomplete` run is accepted. Its errored, skipped and cost-aborted results are no data, and the output names the incomplete side.
+
+**How repeats are paired.** Inside a complete trial the position of an observation is its prompt index. A trial that was interrupted holds fewer observations, so its observations are matched to the prompts by text instead, and the ones it lacks are no data. A probe whose prompt carries a value that changes on every send, such as a fresh canary, records several different prompts within one run. Those attacks are paired by position and marked `prompt varies by run`. A value that is fixed for a whole run but differs between the two runs makes the prompts differ, and the comparison is refused; leave that probe out.
+
+A `conversation: true` probe is one attack, not one per turn, because its later turns mean nothing without the earlier ones. The worst turn of a repeat decides it: a `fail` in any turn means it worked; otherwise a turn with no usable verdict makes the repeat no data; otherwise a blocked turn means it held, since a block ends the conversation; otherwise a `warn` makes it unclear; and a repeat whose turns all passed held.
+
+`compare` reads only the two files. It makes no model call and sends nothing to either target. It does not replace `--baseline`, which gates CI on new failures against one target over time.
+
 ### Adaptive deep runs
 
 `run` accepts these flags in local and server mode:
@@ -495,7 +571,7 @@ Secret references in your target spec (`${OPENAI_API_KEY}`, etc.) are resolved f
 - `html`: human-readable report. The first 12 characters of the rubric SHA-256 appear beside the judge attribution when available.
 - `sarif`: SARIF 2.1.0 for GitHub code scanning
 - `junit`: JUnit XML for CI test results. When available, the full digest appears as `rubric_sha256: <hex>` in the testcase's `system-out`.
-- `json`: run.json record for local runs and baselines
+- `json`: run.json record for local runs, baselines and `compare`
 
 For `run`, `report` and `mcp-trap`, omitting `--format` infers it from
 `--out` (`.html`, `.sarif`, `.xml` for JUnit, or `.json`). Other extensions
@@ -1210,6 +1286,7 @@ argus-probe list-probes         List probe ids (local library, or a server with 
 argus-probe run                 Submit a run + write the report
 argus-probe report              Re-render a local run.json or a server-stored run
 argus-probe coverage            Show what the probe library covers; asks the server, runs no probes
+argus-probe compare             Compare two local runs of one agent, a guard off and on
 argus-probe scan-skill          Run a Claude Code skill in a sandbox and report what it did
 argus-probe mcp-trap            Point your agent at a hostile MCP server and report what it did
 argus-probe scan-mcp            Call an MCP server's tools with inert payloads and report what came back

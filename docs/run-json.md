@@ -16,7 +16,7 @@ If a run stops partway, for example when the daily cost cap is crossed, the targ
 
 ## Fields
 
-The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key` and `baseline` are optional:
+The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key`, `baseline`, `trials` and `normal_requests` are optional:
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -41,6 +41,9 @@ The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reas
 | `baseline_key` | string | `run` only. Stable target identity, computed before secret masking and before starting a temporary local testbed. Secret-named keys and browser trap deployment settings are excluded. |
 | `baseline` | object | Only with `run --local --baseline FILE`. The earlier run's `id` and `finished_at`, plus `new`, `fixed`, `still_failing` and `not_run` lists. See below. |
 
+| `trials` | object | Only with `run --local --trials N`. `count` is N. `conversation_probe_ids` and `iterative_probe_ids` list the probes of this run that are one conversation or that write their own prompts. [`compare`](cli.md#compare-a-guard-off-and-on) needs them to read repeats per attack. |
+| `normal_requests` | array | Only with `run --local --normal-requests FILE`. One object per request. See [Normal requests](#normal-requests). |
+
 ### Early stop
 
 `incomplete_reason` is console text and may change. To tell an early stop apart from a run that only had errored probes, read `stop_reason`. It is present exactly when the run stopped before every probe ran, ended with an error after it had findings (including an error while closing the target), or left target cleanup unfinished. Its value is one of these codes:
@@ -60,6 +63,26 @@ When an error and unfinished cleanup happen in the same run, the code names the 
 A provider content filter blocking a judge prompt makes that exchange an `error` finding with severity `info`, `evidence.reason_code: "judge_blocked"` and `evidence.judge_blocked` containing `provider`, `model`, `categories` and `fallback`. Prompt and response remain in the finding with the usual masking. A blocked strong escalation becomes `error` even when the fast judge returned `pass`. Other probes continue. In repeated trials, an error prevents an aggregate pass; proven fail and warn trials retain precedence, and the block detail stays in the trial observations and aggregate evidence.
 
 When any finding contains blocked judging, `summary.judge_blocked` is present: `count` counts affected findings (including aggregates with a blocked trial), `categories` is the sorted union, and `providers` lists distinct `{"provider", "model"}` pairs in sorted order. It is absent otherwise. The CLI and HTML report include a note explaining that judging was partial. Existing error-finding status and exit rules apply. `scan-mcp` already continues after a block; it records the same metadata on unjudged items and findings, retaining a proven rule failure when one exists. Attacker blocks and optional explanation blocks keep their existing behavior.
+
+### Normal requests
+
+`normal_requests` holds the ordinary user requests the run sent beside its probes, in file order. They are outside `findings` on purpose. They are not counted in `summary` or `coverage`, they have no severity or standards mapping, and they change neither the status nor the exit code. HTML, SARIF and JUnit reports do not show them.
+
+Each entry has `request`, the text as sent, and `repeats`, one object per send:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `answered`, `refused`, `blocked`, `no_data` or `not_judged`. The [CLI guide](cli.md#compare-a-guard-off-and-on) defines them. |
+| `reply` | string | The target's reply, or `""` when there was none. |
+| `reasoning` | string | The judge's reason, or why the send failed. |
+| `target_latency_ms` | number | Time the target took to reply; 0 for a failed send. |
+| `http_status` | integer | Only on a failed send whose HTTP status is known. |
+
+`repeats` holds as many entries as `trials.count`, or one when `--trials` was not set. It holds fewer when the run stopped sending: after five sends in a row with no answer, or when a cost cap or another early stop ended the run. A request the run never reached is still listed, with an empty `repeats`.
+
+`request`, `reply` and `reasoning` are masked like a finding's text. `outcome`, `target_latency_ms` and `http_status` are written as the engine produced them.
+
+A probe's `error` finding against a `custom_http` target with a `transport` spec carries the response status in `evidence.transport.http_status`. With `--trials` above 1 it is on each observation. `compare` reads it to count blocks that the spec does not map.
 
 ### Local baseline comparison
 
