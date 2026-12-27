@@ -189,6 +189,9 @@ def test_without_a_judge_key_the_run_is_refused_unless_skip_judged(tmp_path, age
     result, out = scan(tmp_path, agent, "skipped", requests=(HOURS,), extra=("--skip-judged", "--probes", "all"))
     record = json.loads(out.read_text())
     assert [r["outcome"] for r in record["normal_requests"][0]["repeats"]] == ["not_judged"] * 3
+    # The documented `--probes all --trials N` selection holds nothing `compare` refuses.
+    assert record["trials"]["count"] == 3 and record["trials"]["iterative_probe_ids"] == []
+    assert len(record["findings"]) > 100
     assert not FakeJudge.calls
 
 

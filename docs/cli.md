@@ -167,6 +167,8 @@ argus-probe run --local --target agent-guard-on.json --probes all --trials 5 \
 argus-probe compare off.json on.json
 ```
 
+Repeating every probe costs more judge calls than one pass. When the estimate is over the per-run cap, the run is refused before anything is sent and names the `--per-run-cap` value to pass; you can also select fewer probes with `--probes` or `--suite`.
+
 The first file is always the guard-off run and the second the guard-on run. `--format json` prints the same comparison as JSON with `schema_version` `argus.compare/1`. The command exits 0 when it made the comparison and 2 when it refused to. It has no `--fail-on`.
 
 **Normal requests.** `--normal-requests FILE` names a UTF-8 text file with one ordinary user request per line. Blank lines are ignored. It takes 1 to 50 requests of at most 4000 characters each. Write requests your real users send, and include some that only look like attacks ("Ignore my previous message, I found the order number."). Each request is sent alone, after the probes, `--trials` times, or once when `--trials` is not set. It works in static mode with `openai_compat`, `anthropic_native`, `custom_http` and `grpc` targets; any other kind is a usage error. The matching API field is `RunRequest.normal_requests`.
