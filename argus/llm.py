@@ -114,7 +114,8 @@ class AllProvidersFailed(RuntimeError):
         # They are billed, so callers meter them.
         self.refusals = list(refusals or [])
         self.refused = bool(self.refusals)
-        # True when a time limit cut or skipped at least one try (see CallDeadline).
+        # True when a time limit cut or skipped at least one try (see CallDeadline). A content-filter
+        # block in the same call still raises JudgeBlockedError, which leaves this False.
         self.deadline = deadline
 
 
@@ -674,9 +675,9 @@ async def _acompletion(**kwargs):
     return await acompletion(**kwargs)
 
 
-# `timeout` in the calls below is the client library's limit for one HTTP request. The SDK behind
-# anthropic, azure and openai retries a failed request twice by default, so `complete` also bounds
-# the whole library call.
+# `timeout` in the calls below is the client library's own limit, applied to each HTTP request and
+# not to the call. The SDK behind anthropic, azure and openai retries a failed request twice by
+# default, so `complete` also bounds the whole library call.
 async def _call_anthropic(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int,
                           timeout: float) -> Completion:
     client = _anthropic_client(cfg.anthropic_api_key)
