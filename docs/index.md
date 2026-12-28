@@ -63,5 +63,5 @@ Find the source and contribution instructions in the
 
 ## Run a hosted scan
 
-Hosted scans add 11 private probes, run history, and standards-mapped reports.
+The hosted service has 14 private probes on top of the open ones, plus run history and standards-mapped reports. Which probes run depends on the agent type and scan settings.
 Visit [ATHelper](https://www.at-helper.com/?utm_source=argus_pages&utm_medium=docs_home).
