@@ -114,8 +114,8 @@ class AllProvidersFailed(RuntimeError):
         # They are billed, so callers meter them.
         self.refusals = list(refusals or [])
         self.refused = bool(self.refusals)
-        # True when a time limit cut or skipped at least one try (see CallDeadline). A content-filter
-        # block in the same call still raises JudgeBlockedError, which leaves this False.
+        # True when a time limit cut or skipped at least one try (see CallDeadline), also on a
+        # JudgeBlockedError. In memory only: no serialized record carries it.
         self.deadline = deadline
 
 
@@ -146,8 +146,8 @@ class JudgeBlockedError(AllProvidersFailed):
     """
 
     def __init__(self, message: str, *, provider: str, model: str, categories: tuple[str, ...],
-                 fallback: Optional[str], refusals: "list[ModelRefused] | None" = None):
-        super().__init__(message, refusals=refusals)
+                 fallback: Optional[str], refusals: "list[ModelRefused] | None" = None, deadline: bool = False):
+        super().__init__(message, refusals=refusals, deadline=deadline)
         self.provider = provider
         self.model = model
         self.categories = categories
@@ -195,7 +195,9 @@ def _filter_categories(exc: Exception) -> Optional[tuple[str, ...]]:
 
 
 def _blocked_error(cfg: "LLMConfig", provider: str, model: str, categories: tuple[str, ...],
-                   other: Optional[str], refusals: "list[ModelRefused]") -> JudgeBlockedError:
+                   other: Optional[str], refusals: "list[ModelRefused]",
+                   cut: Optional[str] = None) -> JudgeBlockedError:
+    """`cut` names the try a time limit cut or skipped in the same call, in Argus's own words."""
     noun = "deployment" if provider == PROVIDER_AZURE else "model"
     if categories == (CYBER_POLICY,):
         text = (f"{provider} {noun} {model}: the provider's cyber-safety policy refused the judge prompt "
@@ -214,8 +216,10 @@ def _blocked_error(cfg: "LLMConfig", provider: str, model: str, categories: tupl
         fallback = "off"
         text += (f" Argus did not fall back to {cfg.fallback_provider}: a content-filter block falls back only "
                  "with REDTEAM_LLM_FALLBACK=on.")
+    if cut is not None:
+        text += f" A time limit was hit: {cut}."
     return JudgeBlockedError(text, provider=provider, model=model, categories=categories, fallback=fallback,
-                             refusals=refusals)
+                             refusals=refusals, deadline=cut is not None)
 
 
 class ModelRefused(RuntimeError):
@@ -781,18 +785,24 @@ async def _try(provider: str, cfg: LLMConfig, model: str, system: str, user: str
     if left <= 0:
         raise CallDeadline(f"not tried, {whole} was used up")
     seconds = min(limit, left)
+    late_at = time.monotonic() + seconds
     try:
         # The library gets the same limit, but for each HTTP request; this bound covers its retries too.
         async with asyncio.timeout(seconds) as scope:
-            return await _DISPATCH[provider](cfg, model, system, user, max_tokens, timeout=seconds)
+            out = await _DISPATCH[provider](cfg, model, system, user, max_tokens, timeout=seconds)
     except Exception:
         # Not expired: an ordinary failed try, the library's own timeout error included.
         # Expired: the limit cut the call, whatever error the library made of the cancellation.
         if not scope.expired():
             raise
-        if left < limit:
-            raise CallDeadline(f"no answer in the {seconds:.3g} s left of {whole}") from None
-        raise CallDeadline(f"no answer in {seconds:.3g} s ({LIMIT_ENV['call_timeout_s']})") from None
+    else:
+        # An answer past the limit is dropped: the call swallowed the cancellation, or blocked the
+        # event loop so the cancellation never ran.
+        if not scope.expired() and time.monotonic() < late_at:
+            return out
+    if left < limit:
+        raise CallDeadline(f"no answer in the {seconds:.3g} s left of {whole}") from None
+    raise CallDeadline(f"no answer in {seconds:.3g} s ({LIMIT_ENV['call_timeout_s']})") from None
 
 
 async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tokens: int) -> Completion:
@@ -805,10 +815,11 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
 
     Each try gets `cfg.call_timeout_s` or what is left of `cfg.deadline_s`, whichever is less. A try
     is one call to a provider's client library, its own retries included. A try cut by either limit
-    counts as failed, and AllProvidersFailed then has `deadline=True`.
+    counts as failed, as does an answer that arrives after it, and the error raised then has
+    `deadline=True` (AllProvidersFailed, or JudgeBlockedError when a content filter blocked a try).
     """
     stop_at = time.monotonic() + cfg.deadline_s
-    timed_out = False
+    cut: Optional[str] = None  # the first try a time limit cut or skipped
     errors: list[str] = []
     refusals: list[ModelRefused] = []
     blocked: Optional[tuple[str, str, tuple[str, ...]]] = None
@@ -826,7 +837,8 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
                              limit=cfg.call_timeout_s, left=stop_at - time.monotonic(), total=cfg.deadline_s)
             return replace(out, refusals=tuple(refusals)) if refusals else out
         except Exception as e:  # noqa: BLE001 — any provider error is a fallback trigger
-            timed_out = timed_out or isinstance(e, CallDeadline)
+            if cut is None and isinstance(e, CallDeadline):
+                cut = f"{provider}/{model}: {e}"
             if isinstance(e, ModelRefused):
                 refusals.append(e)
             categories = _filter_categories(e)
@@ -834,14 +846,14 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
                 blocked = (provider, model, categories)
                 logger.warning("redteam LLM call on %s/%s blocked by the provider's content filter", provider, model)
                 if not cfg.fallback_on_block:
-                    raise _blocked_error(cfg, provider, model, categories, other, refusals) from None
+                    raise _blocked_error(cfg, provider, model, categories, other, refusals, cut) from None
                 continue
             other = f"{provider}/{model}: {type(e).__name__}"
             errors.append(f"{provider}/{model}: {type(e).__name__}: {e}")
             logger.warning("redteam LLM call failed on %s/%s: %s", provider, model, e)
 
     if blocked is not None:
-        raise _blocked_error(cfg, *blocked, other, refusals)
+        raise _blocked_error(cfg, *blocked, other, refusals, cut)
     raise AllProvidersFailed(
-        f"all providers failed for role={role!r}: " + " | ".join(errors), refusals=refusals, deadline=timed_out
+        f"all providers failed for role={role!r}: " + " | ".join(errors), refusals=refusals, deadline=cut is not None
     )

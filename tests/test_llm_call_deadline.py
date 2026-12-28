@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -15,6 +16,7 @@ import pytest
 
 from argus import cost_meter, llm
 from argus.cost_meter import CostMeter
+from test_judge_blocked import _azure_block
 from test_judge_fallback_provider import AZURE_JEV, _judge
 from test_judge_jev import ts  # noqa: F401 - ts is a fixture
 
@@ -30,19 +32,22 @@ def _cfg(call_timeout_s, deadline_s, provider="azure", fallback_enabled=True):
 class Fake:
     """A provider call. It ignores the `timeout` it is given, as a library with a broken timeout would."""
 
-    def __init__(self, result):
+    def __init__(self, result, after=0.0):
         self.result = result  # "hang", an Exception to raise, or a Completion
+        self.after = after  # seconds before it raises or answers
         self.timeouts: list[float] = []
         self.cancelled = 0
+        self.cut_after: list[float] = []  # seconds each cancelled call had run
 
     async def __call__(self, cfg, model, system, user, max_tokens, timeout):
         self.timeouts.append(timeout)
-        if self.result == "hang":
-            try:
-                await asyncio.sleep(30)
-            except asyncio.CancelledError:
-                self.cancelled += 1
-                raise
+        start = time.monotonic()
+        try:
+            await asyncio.sleep(30 if self.result == "hang" else self.after)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            self.cut_after.append(time.monotonic() - start)
+            raise
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -103,19 +108,21 @@ async def test_a_library_that_reports_the_cancellation_as_its_own_error_is_still
 
 # --- the total deadline ---
 
-async def test_slow_tries_are_cut_by_the_total_deadline(monkeypatch):
-    first, second = _providers(monkeypatch, Fake("hang"), Fake("hang"))
-    err, elapsed = await _complete(_cfg(0.3, 0.4))
-    # Two tries of 0.3 s would take 0.6 s; the second gets only what is left of 0.4 s.
-    assert 0.4 <= elapsed < 0.4 + MARGIN_S
+async def test_the_second_try_is_cut_by_what_is_left_of_the_total(monkeypatch):
+    # The first try fails on its own after 0.2 s. The per-try value would allow the second 3 s, but
+    # only about 0.6 s of the 0.8 s total is left.
+    first, second = _providers(monkeypatch, Fake(RuntimeError("azure down"), after=0.2), Fake("hang"))
+    err, elapsed = await _complete(_cfg(3.0, 0.8))
     assert err.deadline is True
-    assert first.timeouts == [0.3]
-    assert len(second.timeouts) == 1 and 0 < second.timeouts[0] <= 0.1
-    assert (first.cancelled, second.cancelled) == (1, 1)
+    assert len(first.timeouts) == 1 and 0.7 < first.timeouts[0] <= 0.8 and first.cancelled == 0
+    assert len(second.timeouts) == 1 and 0 < second.timeouts[0] <= 0.6
+    # Cut when its share of the total ran out, far from the 3 s a per-try scope would allow.
+    assert len(second.cut_after) == 1 and second.timeouts[0] - 0.05 <= second.cut_after[0] < 1.5
+    assert elapsed < 2.0
     text = str(err)
-    assert "azure/fast-m: CallDeadline: no answer in 0.3 s (REDTEAM_LLM_TIMEOUT_S)" in text
+    assert "azure/fast-m: RuntimeError: azure down | anthropic/" in text
     assert "anthropic/claude-haiku-4-5-20251001: CallDeadline: no answer in the " in text
-    assert text.endswith("s left of the 0.4 s for the whole call (REDTEAM_LLM_DEADLINE_S)")
+    assert text.endswith("s left of the 0.8 s for the whole call (REDTEAM_LLM_DEADLINE_S)")
 
 
 async def test_a_per_try_timeout_above_the_total_is_clamped_to_the_total(monkeypatch):
@@ -132,6 +139,83 @@ async def test_a_try_is_not_started_once_the_total_is_used_up(monkeypatch):
     with pytest.raises(llm.CallDeadline, match=r"not tried, the 300 s for the whole call \(REDTEAM_LLM_DEADLINE_S\)"):
         await llm._try("azure", _cfg(120.0, 300.0), "m", "s", "u", 100, limit=120.0, left=0.0, total=300.0)
     assert never.timeouts == []
+
+
+# --- an answer that arrives after the limit ---
+
+async def _answers_after_cancel(cfg, model, system, user, max_tokens, timeout):
+    """A library that swallows the cancellation, waits on and then answers."""
+    try:
+        await asyncio.sleep(30)
+    except asyncio.CancelledError:
+        pass
+    await asyncio.sleep(0.07)
+    return OUT
+
+
+async def test_an_answer_after_both_limits_is_not_returned(monkeypatch):
+    _, unused = _providers(monkeypatch, _answers_after_cancel, Fake(OUT))
+    err, _ = await _complete(_cfg(0.01, 0.02))
+    assert type(err) is llm.AllProvidersFailed and err.deadline is True
+    assert unused.timeouts == []
+    assert str(err) == (
+        "all providers failed for role='fast': azure/fast-m: CallDeadline: no answer in 0.01 s "
+        "(REDTEAM_LLM_TIMEOUT_S) | anthropic/claude-haiku-4-5-20251001: CallDeadline: not tried, the 0.02 s "
+        "for the whole call (REDTEAM_LLM_DEADLINE_S) was used up")
+
+
+async def test_an_answer_after_the_per_try_limit_gives_way_to_the_fallback(monkeypatch):
+    other = llm.Completion("from the fallback", 1, 1, "fallback-m")
+    _providers(monkeypatch, _answers_after_cancel, Fake(other))
+    out, _ = await _complete(_cfg(0.01, 5.0))
+    assert out == other
+
+
+async def test_an_answer_from_a_call_that_blocked_the_event_loop_past_the_limit_is_not_returned(monkeypatch):
+    async def blocks(cfg, model, system, user, max_tokens, timeout):
+        time.sleep(0.1)  # the loop cannot run the cancellation
+        return OUT
+
+    monkeypatch.setitem(llm._DISPATCH, "azure", blocks)
+    err, _ = await _complete(_cfg(0.01, 5.0, fallback_enabled=False))
+    assert type(err) is llm.AllProvidersFailed and err.deadline is True
+    assert str(err).endswith("CallDeadline: no answer in 0.01 s (REDTEAM_LLM_TIMEOUT_S)")
+
+
+# --- a content-filter block in the same call ---
+
+BLOCK_KEYS = {"provider": "azure", "model": "fast-m", "categories": ["jailbreak"]}
+
+
+async def test_a_block_then_a_timed_out_fallback_stays_a_block_and_carries_the_mark(monkeypatch):
+    _providers(monkeypatch, Fake(_azure_block()), Fake("hang"))
+    cfg = replace(_cfg(0.2, 5.0), fallback_on_block=True)
+    err, _ = await _complete(cfg)
+    assert type(err) is llm.JudgeBlockedError and err.deadline is True
+    assert str(err).endswith(
+        " REDTEAM_LLM_FALLBACK=on, and the fallback failed too: anthropic/claude-haiku-4-5-20251001: CallDeadline."
+        " A time limit was hit: anthropic/claude-haiku-4-5-20251001: no answer in 0.2 s (REDTEAM_LLM_TIMEOUT_S).")
+    # The serialized block is the same as before: no time-limit field.
+    assert err.as_dict() == {**BLOCK_KEYS, "fallback": "anthropic/claude-haiku-4-5-20251001: CallDeadline"}
+
+
+async def test_a_timed_out_try_then_a_block_carries_the_mark(monkeypatch):
+    # The other order, with fallback-on-block off: the primary is cut, then the fallback is blocked.
+    _providers(monkeypatch, Fake(_azure_block()), Fake("hang"))
+    cfg = _cfg(0.2, 5.0, provider="anthropic")
+    err, _ = await _complete(cfg)
+    assert type(err) is llm.JudgeBlockedError and err.deadline is True
+    assert str(err).endswith(" The other provider failed too: anthropic/fast-m: CallDeadline. A time limit was hit: "
+                             "anthropic/fast-m: no answer in 0.2 s (REDTEAM_LLM_TIMEOUT_S).")
+    assert err.as_dict() == {**BLOCK_KEYS, "model": cfg.fallback_model_for("fast"),
+                             "fallback": "anthropic/fast-m: CallDeadline"}
+
+
+async def test_a_block_with_no_time_limit_hit_has_no_mark(monkeypatch):
+    _providers(monkeypatch, Fake(_azure_block()), Fake(RuntimeError("anthropic down")))
+    err, _ = await _complete(replace(_cfg(0.5, 2.0), fallback_on_block=True))
+    assert type(err) is llm.JudgeBlockedError and err.deadline is False
+    assert "time limit" not in str(err)
 
 
 # --- calls the limits must leave alone ---
