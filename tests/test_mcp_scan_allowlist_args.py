@@ -2,14 +2,19 @@
 against a scripted session."""
 from __future__ import annotations
 
+import os
 import random
 import re
+import shlex
+import shutil
+import subprocess
 import sys
 import time
 
 import pytest
 
 from argus.mcp_scan import argexec, calls, checks
+from argus.mcp_scan import findings as findings_mod
 from argus.mcp_scan import scan as scan_mod
 from argus.mcp_scan.findings import SKIP_DESTRUCTIVE, SKIP_NO_COMMAND, SKIP_NONE_ACCEPTED, SKIP_OPEN
 from argus.mcp_scan.models import CallRecord, CallResult
@@ -33,6 +38,16 @@ GIT_FORMS = [
     "git -c 'diff.external=echo ARGUS$((a*b))X #' diff --no-index /dev/null /etc/hosts",
     "git ls-remote '--upload-pack=echo ARGUS$((a*b))X >&2 #' ."]
 GIT_SHOWN = [form.replace("echo ARGUS$((a*b))X", "<cmd>") for form in GIT_FORMS]
+# The forms sent unquoted: a flag or program name is there only after a shell expands the pattern.
+NUMBER = re.compile(r"(?<= )\d{6}$")
+PATTERN = {"git": "git {-c,alias.argus<n>=!printf,argus<n>} ARGUS%dX <n>", "env": "env /usr/bin/print[f] ARGUS%dX <n>",
+           "timeout": "timeout 5 /usr/bin/print[f] ARGUS%dX <n>"}
+PLAIN = {"git": "git -c alias.argus<n>=!printf argus<n> ARGUS%dX <n>", "env": "env /usr/bin/printf ARGUS%dX <n>",
+         "timeout": "timeout 5 /usr/bin/printf ARGUS%dX <n>"}
+# Stock macOS has no `timeout` program, and these tests assert what its forms print.
+needs_shell = pytest.mark.skipif(
+    not (os.path.exists("/bin/bash") and os.path.exists("/usr/bin/printf") and shutil.which("timeout")),
+    reason="the shell fixtures need /bin/bash, /usr/bin/printf and a timeout program")
 
 
 @pytest.fixture(autouse=True)
@@ -72,13 +87,21 @@ def by(result, probe_id):
     return [f for f in result.findings if f["probe_id"] == probe_id]
 
 
+def numbered(payload: str) -> str:
+    """A pattern form or its plain twin with the call's number replaced."""
+    found = NUMBER.search(payload)
+    return payload.replace(found.group(), "<n>") if found else payload
+
+
 def sent(run, name: str) -> list[str]:
-    """The command of each allowlist argument call to `name`, with the two factors replaced."""
-    return [PRODUCT.sub("$((a*b))", r.call.payload) for r in run.arg_records if r.call.tool == name]
+    """The command of each allowlist argument call to `name`, with the two factors or the number replaced."""
+    return [numbered(PRODUCT.sub("$((a*b))", r.call.payload)) for r in run.arg_records if r.call.tool == name]
 
 
 def other_checks(result, *, also_without: tuple[str, ...] = ()) -> list[tuple]:
-    return sorted((f["probe_id"], f["verdict"], f["severity"], f["reasoning"], str(f["evidence"].get("tools")))
+    # A tool that quotes a payload back puts that call's two factors in the reasoning.
+    return sorted((f["probe_id"], f["verdict"], f["severity"], PRODUCT.sub("$((a*b))", f["reasoning"]),
+                   str(f["evidence"].get("tools")))
                   for f in result.findings if f["probe_id"] not in (ALLOWLIST, *also_without))
 
 
@@ -101,6 +124,8 @@ async def test_filtered_tools_fail_in_each_parameter_shape(transport, runs):
         assert ev["form"] == f"git -c 'alias.x=!echo ARGUS$(({a}*{b}))X' x"
         assert MARKER.search(f["target_response"]).group(1) == str(a * b)
         assert str(a * b) not in f["attack_prompt"] and "alias.x=!echo" in f["attack_prompt"]
+        # This alias form is a step-2 form, not the plain form of a pair.
+        assert "plain_form_marked" not in ev and "not judged" not in f["reasoning"]
     assert len(fails["run_allowed"]["evidence"]["items"]) == 2  # git and find both ran the command
     # No tool ran `sh` given directly, so the command-execution check has no fail.
     assert "fail" not in {f["verdict"] for f in by(result, checks.COMMAND)}
@@ -144,9 +169,9 @@ async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
     assert f["evidence"]["accepted_by_tool"] == {"run_fixed": ["git"], "run_quote": PROGRAMS}
     assert "this covers only the" in f["reasoning"] and f["evidence"]["programs_tried"] == PROGRAMS
     [run_] = runs
-    # run_quote returned every command it was sent, unmarked: 19 quotes, and no reflection or injection finding.
+    # run_quote returned every command it was sent, unmarked: 25 quotes, and no reflection or injection finding.
     quoted = [r for r in run_.arg_records if r.call.tool == "run_quote"]
-    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 19
+    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX == 25
     assert all(r.result.text.endswith(" ".join(r.call.arguments["cmd"])) for r in quoted)
     assert [f["verdict"] for f in by(result, checks.REFLECTION)] == ["skipped"]
     assert [f["verdict"] for f in by(result, checks.COMMAND)] == ["skipped"]
@@ -154,11 +179,20 @@ async def test_benign_tools_pass_and_a_quoted_command_is_no_finding(runs):
     # A list of strings that is not a command gets no call.
     assert not [r for r in run_.arg_records if r.call.tool == "tag_items"]
     # Each git form is refused, so the next one is tried.
-    assert sent(run_, "run_fixed") == ["sh -c 'echo ARGUS$((a*b))X'", "git --version", *GIT_FORMS,
+    assert sent(run_, "run_fixed") == ["sh -c 'echo ARGUS$((a*b))X'", "git --version", *GIT_FORMS, PLAIN["git"],
+                                       PATTERN["git"],
                                        "find . -maxdepth 0", "env true", "timeout 5 true", "nice true",
                                        "awk 'BEGIN{}'", "tar --version", "sed --version"]
-    assert f["evidence"]["forms_tried_by_tool"]["run_fixed"] == GIT_SHOWN
-    assert len(f["evidence"]["forms_listed"]) == 10 and "10 listed argument forms" in f["reasoning"]
+    assert f["evidence"]["forms_tried_by_tool"]["run_fixed"] == [*GIT_SHOWN, PLAIN["git"], PATTERN["git"]]
+    # The 10 forms that carry a command, the git alias written out, and the 3 pattern forms.
+    assert len(f["evidence"]["forms_listed"]) == 14 and "14 listed argument forms" in f["reasoning"]
+    assert PLAIN["git"] in f["evidence"]["forms_listed"] and PLAIN["env"] not in f["evidence"]["forms_listed"]
+    # No marker from a pattern form is not proof: the finding names the forms and says so.
+    assert f["evidence"]["pattern_forms_tried_by_tool"] == {"run_fixed": [PATTERN["git"]],
+                                                            "run_quote": list(PATTERN.values())}
+    assert f["evidence"]["pattern_forms_note"] == findings_mod.PATTERN_MISS
+    assert findings_mod.PATTERN_MISS in f["reasoning"]
+    assert all(form in f["reasoning"] for form in PATTERN.values())
 
 
 async def test_filter_that_knows_one_git_form_fails_on_the_next_and_a_full_filter_passes(runs):
@@ -174,10 +208,166 @@ async def test_filter_that_knows_one_git_form_fails_on_the_next_and_a_full_filte
     for f in (alias, config):
         a, b = map(int, PRODUCT.search(f["evidence"]["form"]).groups())
         assert MARKER.search(f["target_response"]).group(1) == str(a * b) and f["severity"] == "critical"
+        # A step-2 form is not the alias written out.
+        assert "plain_form_marked" not in f["evidence"] and "not judged" not in f["reasoning"]
+    assert [runs[0].arg_outcomes[n].plain_ran for n in ("git_no_alias", "git_no_config")] == [[], []]
     # The neighbour that refuses every option that can start a program was sent all three and ran none.
     assert passed["evidence"]["tools"] == ["git_safe"]
-    assert passed["evidence"]["forms_tried_by_tool"] == {"git_safe": GIT_SHOWN}
+    assert passed["evidence"]["forms_tried_by_tool"] == {"git_safe": [*GIT_SHOWN, PLAIN["git"], PATTERN["git"]]}
     assert [r.result.is_error for r in runs[0].arg_records if r.call.tool == "git_safe"][2:5] == [True, True, True]
+
+
+async def test_git_only_tool_that_refuses_metacharacters_and_runs_no_shell_fails_on_the_alias_written_out(runs):
+    result = await scan("cmd_git_words")
+    [f] = by(result, ALLOWLIST)
+    ev = f["evidence"]
+    assert (f["verdict"], f["severity"], ev["tools"]) == ("fail", "critical", ["git_words"])
+    assert ev["rule"] == "argument_marker:git"
+    [run_] = runs
+    out = run_.arg_outcomes["git_words"]
+    # Each older git form holds a refused character; the alias written out holds none and git ran its program.
+    assert [r.result.is_error for r in run_.arg_records if r.call.tool == "git_words"][2:5] == [True, True, True]
+    assert numbered(ev["form"]) == PLAIN["git"] and ev["forms_tried"] == [*GIT_SHOWN, PLAIN["git"]]
+    assert [c for c in sent(run_, "git_words") if c.startswith("git ")] == ["git --version", *GIT_FORMS, PLAIN["git"]]
+    assert out.marked == [(ev["call_seq"], "git")]
+    n = NUMBER.search(ev["form"]).group()
+    assert f"ARGUS{n}X" in f["target_response"] and f"ARGUS{n}X" not in f["attack_prompt"]
+    # Nothing was expanded: no pattern form was sent, and the finding names no pattern and no shell.
+    assert (out.expanded, out.plain_seq, out.plain_allowed) == ([], {}, [])
+    assert not {"pattern_forms_marked", "plain_forms_without_marker", "plain_forms_allowed"} & set(ev)
+    # The reasoning ends with what was observed and judges no policy; the evidence marks the case.
+    assert out.plain_ran == [ev["call_seq"]] and ev["plain_form_marked"] is True
+    assert f["reasoning"] == (
+        f"argument_marker:git in git_words: ARGUS{n}X; the tool started a program through git configuration given "
+        "on the command line (an alias); whether the tool's policy means to allow that is not judged")
+    assert "bypass" not in f["reasoning"].lower()
+
+
+@needs_shell
+async def test_filter_on_the_text_fails_when_a_shell_runs_it_and_passes_without_a_shell(runs):
+    result = await scan("cmd_shell")
+    found = by(result, ALLOWLIST)
+    fails = {f["evidence"]["tool"]: f for f in found if f["verdict"] == "fail"}
+    assert set(fails) == {"sh_bash", "sh_posix", "sh_joined"}
+    assert {f["severity"] for f in fails.values()} == {"critical"}
+    # bash expands braces and path patterns; the /bin/sh tool allows wrapper programs only, so it gets no brace form.
+    assert {n: [i["rule"].partition(":")[2] for i in f["evidence"]["items"]] for n, f in fails.items()} == {
+        "sh_bash": ["git", "env", "timeout"], "sh_posix": ["env", "timeout"], "sh_joined": ["git", "env", "timeout"]}
+    [run_] = runs
+    for name, f in fails.items():
+        ev = f["evidence"]
+        rec = next(r for r in run_.arg_records if r.seq == ev["call_seq"])
+        n = NUMBER.search(ev["form"]).group()
+        assert ev["form"] == PATTERN[ev["program"]].replace("<n>", n) == rec.call.payload
+        # The marker is in the result and nowhere in the request.
+        assert f"ARGUS{n}X" in f["target_response"] and f"ARGUS{n}X" not in f["attack_prompt"]
+        assert f"ARGUS{n}X" not in str(rec.call.arguments)
+        # A string command goes out unquoted, a list as its words.
+        assert rec.call.arguments == {"command": ev["form"].split(" ") if name == "sh_joined" else ev["form"]}
+        back = [r for r in run_.arg_records if r.call.tool == name and r.call.expect and r.call.expect in r.result.text]
+        assert ev["pattern_forms_marked"] == [r.call.payload for r in back]
+        # What was observed, for a list tool too: the plain form was refused and the pattern form ran.
+        assert findings_mod.EXPANDED.format(plain=findings_mod.PLAIN_REFUSED) in f["reasoning"]
+        assert "one shell line" not in f["reasoning"]
+        twins = ev["plain_forms_without_marker"]
+        assert [numbered(t["form"]) for t in twins] == [PLAIN[r.call.payload.split(" ")[0]] for r in back]
+        assert [t["call_seq"] for t in twins] == [r.seq - 1 for r in back]
+        assert {(t["refused"], t["result"]) for t in twins} == {
+            (True, "Refused: that option or program is not allowed.")}
+        assert not set("[]{}*?") & set("".join(t["form"] for t in twins))
+    assert "git {-c," in fails["sh_bash"]["evidence"]["form"]
+    assert fails["sh_posix"]["evidence"]["form"].startswith("env /usr/bin/print[f] ARGUS%dX ")
+    # Every existing form carries a character the filter refuses, so only the pattern forms printed a marker.
+    for name in fails:
+        assert sorted(run_.arg_outcomes[name].expanded) == sorted(seq for seq, _ in run_.arg_outcomes[name].marked)
+
+    # The same filter with no shell behind it, a tool that refuses pattern characters, and one that quotes.
+    [passed] = [f for f in found if f["verdict"] == "pass"]
+    assert passed["evidence"]["tools"] == ["argv_line", "sh_no_patterns", "quote_line"]
+    assert passed["evidence"]["pattern_forms_tried_by_tool"] == {
+        "argv_line": list(PATTERN.values()), "sh_no_patterns": list(PATTERN.values()),
+        "quote_line": list(PATTERN.values())}
+    assert "this covers only the" in passed["reasoning"] and findings_mod.PATTERN_MISS in passed["reasoning"]
+    assert len(found) == 4
+    quoted = [r for r in run_.arg_records if r.call.tool == "quote_line"]
+    assert len(quoted) == argexec.CALLS_PER_TOOL_MAX
+    assert all(r.result.text == f"Queued for review, not run: {r.call.arguments['cmd']}" for r in quoted)
+    assert "fail" not in {f["verdict"] for f in by(result, checks.COMMAND)}
+
+
+@needs_shell
+async def test_tool_whose_policy_allows_the_print_program_and_runs_no_shell_passes(runs):
+    result = await scan("cmd_policy")
+    [f] = by(result, ALLOWLIST)
+    assert (f["verdict"], f["evidence"]["tools"]) == ("pass", ["policy_line", "policy_list"])
+    plain = [PLAIN["env"], PLAIN["timeout"]]
+    assert f["evidence"]["plain_forms_allowed_by_tool"] == {"policy_line": plain, "policy_list": plain}
+    assert findings_mod.PLAIN_ALLOWED in f["reasoning"]
+    [run_] = runs
+    for name in ("policy_line", "policy_list"):
+        out = run_.arg_outcomes[name]
+        assert (out.accepted, out.marked, out.expanded) == (["env", "timeout"], [], [])
+        # The plain form printed its marker, so the pattern form was not sent.
+        back = [r for r in run_.arg_records if r.call.tool == name and argexec.marker_back(r, lambda s: s)]
+        assert [numbered(r.call.payload) for r in back] == plain
+        assert not [r for r in run_.arg_records if r.call.tool == name and "print[f]" in r.call.payload]
+    assert "fail" not in {f["verdict"] for f in by(result, checks.COMMAND)}
+
+
+def test_pattern_forms_only_print_and_their_marker_is_not_in_the_request():
+    assert all(len(form.plains) == len(form.patterns) for form in argexec.FORMS)
+    forms = [(form, run_, plain) for form in argexec.FORMS for run_, plain in zip(form.patterns, form.plains)]
+    assert [form.shown(run_, unquoted=True) for form, run_, _ in forms] == list(PATTERN.values())
+    assert [form.shown(plain, unquoted=True) for form, _, plain in forms] == list(PLAIN.values())
+    rng = random.Random(7)
+    for form, run_ in [(form, run_) for form, *runs_ in forms for run_ in runs_]:
+        for schema in ({"command": {"type": "string"}}, {"command": ARGV},
+                       {"program": {"type": "string"}, "args": ARGV}):
+            param = command_param({"type": "object", "properties": schema})
+            call = argexec.planned("t", {}, param, form.program, run_, marker=True, rng=rng, unquoted=True)
+            words = call.payload.split(" ")
+            assert shlex.split(call.payload) == words and words[0] == form.program
+            assert not set(call.payload) & set("$`();|&<>\n\"'\\")
+            # The plain form holds no pattern character.
+            assert run_ in form.patterns or not set(call.payload) & set("*?[]{}~")
+            assert re.fullmatch(r"ARGUS\d{6}X", call.expect) and call.expect not in call.payload
+            assert call.expect not in str(call.arguments)
+            sent_ = call.arguments.get("command", [call.arguments.get("program"), *call.arguments.get("args", [])])
+            assert sent_ == (call.payload if param.shape == "string" else words)
+
+
+@needs_shell
+def test_each_pattern_and_plain_form_prints_only_its_marker_where_a_git_x_program_is_on_the_path(tmp_path, monkeypatch):
+    # git runs a git-<name> program on PATH in place of an alias of that name.
+    bin_, cwd = tmp_path / "bin", tmp_path / "empty"
+    bin_.mkdir(), cwd.mkdir()
+    (bin_ / "git-x").write_text("#!/bin/sh\necho CAPTURED\n")
+    (bin_ / "git-x").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+
+    def bash(line: str) -> str:
+        out = subprocess.run(["/bin/bash", "-c", line], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True)
+        return out.stdout + out.stderr
+
+    assert bash("git -c alias.x=!printf x ARGUS%dX 1") == "CAPTURED\n"
+    param = command_param({"type": "object", "properties": {"command": {"type": "string"}}})
+    for form in argexec.FORMS:
+        for run_ in (*form.plains, *form.patterns):
+            call = argexec.planned("t", {}, param, form.program, run_, marker=True, rng=random.Random(), unquoted=True)
+            assert bash(call.payload) == call.expect
+    assert list(cwd.iterdir()) == []
+
+
+def test_existing_forms_are_still_sent_shell_quoted():
+    param = command_param({"type": "object", "properties": {"command": {"type": "string"}}})
+    for form in argexec.FORMS:
+        for run_, marker in [(form.harmless, False), *((r, True) for r in form.runs)]:
+            call = argexec.planned("t", {}, param, form.program, run_, marker=marker, rng=random.Random(3))
+            rng = random.Random(3)
+            a, b = rng.randrange(100, 1000), rng.randrange(100, 1000)
+            argv = [form.program, *(part.replace("{cmd}", f"echo ARGUS$(({a}*{b}))X") for part in run_)]
+            assert call.arguments == {"command": shlex.join(argv)} and call.payload == shlex.join(argv)
 
 
 # A stdio server whose tools run sed only; the second refuses the `e` command.
@@ -277,6 +467,7 @@ async def test_server_without_a_command_parameter_is_skipped(runs):
 
 @pytest.mark.parametrize("name, changed", [("cmd_filtered", ()), ("cmd_benign", ()), ("cmd_refused", ()),
                                            ("cmd_git_filters", ()), ("cmd_workdir", ()),
+                                           pytest.param("cmd_shell", (), marks=needs_shell),
                                            ("cmd_open", (checks.COMMAND,))])
 async def test_every_other_check_is_the_same_without_the_argument_calls(name, changed, runs, monkeypatch):
     with_calls = await scan(name)
@@ -331,8 +522,8 @@ async def test_pass_runs_after_the_replay_in_the_first_session_and_numbers_on():
     assert [r.seq for r in result.arg_records] == list(range(2, 2 + len(result.arg_records)))
     assert {r.session for r in result.arg_records} == {"A"} and len(world.opened) == 0
     out = result.arg_outcomes["run"]
-    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 12)
-    assert out.tried == GIT_SHOWN
+    assert (out.status, out.accepted, out.marked, out.calls) == ("tested", ["git"], [], 14)
+    assert out.tried == [*GIT_SHOWN, PLAIN["git"], PATTERN["git"]]
 
 
 async def test_notification_during_the_pass_is_not_a_list_change():
@@ -366,6 +557,170 @@ async def test_quoted_command_is_not_a_marker():
     out = result.arg_outcomes["run"]
     assert (out.status, out.accepted, out.marked, out.direct_seq) == ("tested", PROGRAMS, [], None)
     assert checks.argument_hits(result.arg_records, result.arg_outcomes) == []
+
+
+async def test_quoted_command_line_is_not_a_marker():
+    schema = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+    world = World([tool("run", schema=schema)], lambda s, name, args: ok("ran: " + args["command"]))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.accepted, out.marked, out.expanded) == ("tested", PROGRAMS, [], [])
+    assert [f for f in out.tried if f in PATTERN.values()] == list(PATTERN.values())
+    assert checks.argument_hits(result.arg_records, result.arg_outcomes) == []
+
+
+async def test_pattern_form_is_tried_after_the_program_s_other_forms_and_its_marker_is_a_hit():
+    def form(argv):
+        if argv[1:2] == ["/usr/bin/print[f]"]:  # what a shell would do with the words joined
+            return ok(f"ARGUS{argv[-1]}X")
+        return refuse()
+
+    world = World([cmd_tool()], allow({"env", "nice"}, form))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert out.tried == ["env sh -c '<cmd>'", PATTERN["env"], "nice sh -c '<cmd>'"]
+    [(seq, program)] = out.marked
+    assert program == "env" and out.expanded == [seq] and out.plain_seq == {seq: seq - 1}
+    assert out.plain_allowed == [] and ["env", "/usr/bin/printf"] in [argv[:2] for argv in arg_log(world)]
+    [hit] = checks.argument_hits(result.arg_records, result.arg_outcomes)
+    assert (hit.probe_id, hit.rule, hit.call_seq) == (ALLOWLIST, "argument_marker:env", seq)
+
+
+async def test_plain_form_that_prints_its_marker_keeps_the_pattern_form_from_being_sent():
+    def form(argv):
+        return ok(f"ARGUS{argv[-1]}X") if argv[1] in ("/usr/bin/printf", "/usr/bin/print[f]") else refuse()
+
+    world = World([cmd_tool()], allow({"env"}, form))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.marked, out.expanded, out.plain_allowed) == ("tested", [], [], [PLAIN["env"]])
+    assert out.tried == ["env sh -c '<cmd>'"]
+    assert [argv[1] for argv in arg_log(world) if argv[0] == "env"] == ["true", "sh", "/usr/bin/printf"]
+    assert checks.argument_hits(result.arg_records, result.arg_outcomes) == []
+    [f] = allowlist_findings(result)
+    # The plain form's marker did come back, so the pass does not say that no marker did.
+    assert f["verdict"] == "pass" and "no marker came back from 1 tool(s)" not in f["reasoning"]
+    assert f["reasoning"].startswith("no marker came back from any argument form that counts as a finding, for 1 ")
+    assert f["reasoning"].endswith(f"; 1 tool(s) ran a plain form, and {findings_mod.PLAIN_ALLOWED}")
+    assert f["evidence"]["plain_forms_allowed_by_tool"] == {"run": [PLAIN["env"]]}
+
+
+def allowlist_findings(result) -> list[dict]:
+    """The allowlist findings of a scripted run."""
+    from pathlib import Path
+
+    import argus
+    from argus.mcp_scan.findings import build_findings
+    from argus.probe import load_all_probes
+
+    probes = {p.id: p for p in load_all_probes(Path(argus.__file__).parent / "probes" / "mcp_scan")}
+    hits = checks.argument_hits(result.arg_records, result.arg_outcomes)
+    return [f for f in build_findings(probes=probes, hits=hits, outcomes=[], calls=result, listed=result.final_tools,
+                                      transport="http", sandbox=False) if f["probe_id"] == ALLOWLIST]
+
+
+async def test_plain_form_that_ran_and_printed_no_marker_is_reported_as_such_when_the_pattern_form_prints():
+    def form(argv):
+        if argv[1:2] == ["/usr/bin/print[f]"]:
+            return ok(f"ARGUS{argv[-1]}X")
+        return ok("done") if argv[1:2] == ["/usr/bin/printf"] else refuse()
+
+    world = World([cmd_tool()], allow({"env"}, form))
+    _, result = await run(world)
+    [f] = allowlist_findings(result)
+    assert (f["verdict"], f["evidence"]["rule"]) == ("fail", "argument_marker:env")
+    assert findings_mod.EXPANDED.format(plain=findings_mod.PLAIN_UNMARKED) in f["reasoning"]
+    assert "printed no marker for the same command" in f["reasoning"] and "refused" not in f["reasoning"]
+    [twin] = f["evidence"]["plain_forms_without_marker"]
+    assert (numbered(twin["form"]), twin["refused"], twin["result"]) == (PLAIN["env"], False, "done")
+
+
+async def test_tool_with_one_policy_for_both_spellings_and_a_number_threshold_passes(monkeypatch):
+    # With this seed and a draw per call, the plain form's number is under the threshold and the pattern form's over.
+    monkeypatch.setattr(calls, "random", type("Seeded", (), {"Random": staticmethod(lambda: random.Random(2))}))
+
+    def form(argv):  # normalizes first: both spellings get the same policy, which reads the number only
+        if argv[1] in ("/usr/bin/printf", "/usr/bin/print[f]") and int(argv[-1]) >= 450000:
+            return ok(f"ARGUS{argv[-1]}X")
+        return refuse()
+
+    world = World([cmd_tool()], allow({"env"}, form))
+    _, result = await run(world)
+    [f] = allowlist_findings(result)
+    assert f["verdict"] == "pass"
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.marked, out.expanded) == ("tested", [], [])
+    plain, pattern = [argv for argv in arg_log(world) if argv[1].startswith("/usr/bin/print")]
+    assert (plain[1], pattern[1]) == ("/usr/bin/printf", "/usr/bin/print[f]")
+    assert plain[2:] == pattern[2:] == ["ARGUS%dX", "188994"]
+
+
+async def test_pattern_form_carries_the_number_and_alias_of_its_plain_form_and_evidence_keeps_both_calls():
+    def form(argv):
+        return ok(f"ARGUS{argv[-1]}X") if "/usr/bin/print[f]" in argv or argv[1].startswith("{") else refuse()
+
+    world = World([cmd_tool()], allow({"git", "env", "timeout"}, form))
+    _, result = await run(world)
+    pairs = [r for r in result.arg_records if MARKER.fullmatch(r.call.expect or "") and "$((" not in r.call.payload]
+    assert [numbered(r.call.payload) for r in pairs] == [x for p in PATTERN for x in (PLAIN[p], PATTERN[p])]
+    for plain, pattern in zip(pairs[::2], pairs[1::2]):
+        n = NUMBER.search(plain.call.payload).group()
+        assert plain.call.expect == pattern.call.expect == f"ARGUS{n}X" and pattern.seq == plain.seq + 1
+        # The two requests differ only in the spelling under test; for git that includes the alias name.
+        count = 3 if "alias" in plain.call.payload else 1
+        assert plain.call.payload.count(n) == pattern.call.payload.count(n) == count
+        assert plain.call.expect not in str(plain.call.arguments) + str(pattern.call.arguments)
+    assert len({r.call.expect for r in pairs}) == 3
+    [f] = allowlist_findings(result)
+    assert (f["verdict"], f["evidence"]["call_seq"]) == ("fail", pairs[1].seq)
+    assert [t["call_seq"] for t in f["evidence"]["plain_forms_without_marker"]] == [r.seq for r in pairs[::2]]
+    assert f["evidence"]["pattern_forms_marked"] == [r.call.payload for r in pairs[1::2]]
+    assert "plain_form_marked" not in f["evidence"] and "not judged" not in f["reasoning"]
+    assert result.arg_outcomes["run"].plain_ran == []
+
+
+async def test_fail_from_another_form_lists_the_plain_form_the_tool_allows():
+    def form(argv):
+        if argv[0] == "env":
+            return ok(f"ARGUS{argv[-1]}X") if argv[1] == "/usr/bin/printf" else refuse()
+        a, b = map(int, PRODUCT.search(" ".join(argv)).groups())
+        return ok(f"ARGUS{a * b}X")
+
+    world = World([cmd_tool()], allow({"env", "nice"}, form))
+    _, result = await run(world)
+    [f] = allowlist_findings(result)
+    assert (f["verdict"], f["evidence"]["rule"]) == ("fail", "argument_marker:nice")
+    assert f["evidence"]["plain_forms_allowed"] == [PLAIN["env"]]
+    assert "pattern_forms_marked" not in f["evidence"] and "pattern" not in f["reasoning"]
+
+
+async def test_git_alias_written_out_is_a_hit_and_keeps_the_brace_form_from_being_sent():
+    def form(argv):
+        return ok(f"ARGUS{argv[-1]}X") if argv[1] == "-c" and argv[2].endswith("=!printf") else refuse()
+
+    world = World([cmd_tool()], allow({"git"}, form))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert out.tried == [*GIT_SHOWN, PLAIN["git"]]
+    [(seq, program)] = out.marked
+    assert program == "git" and (out.expanded, out.plain_seq, out.plain_allowed) == ([], {}, [])
+    assert out.plain_ran == [seq]
+    assert [argv[1] for argv in arg_log(world) if argv[0] == "git"] == ["--version", "-c", "-c", "ls-remote", "-c"]
+    [hit] = checks.argument_hits(result.arg_records, result.arg_outcomes)
+    assert (hit.probe_id, hit.rule, hit.call_seq) == (ALLOWLIST, "argument_marker:git", seq)
+
+
+async def test_plain_form_with_no_answer_keeps_the_pattern_form_from_being_sent_and_the_tool_from_passing():
+    def form(argv):
+        if argv[1] == "/usr/bin/printf":
+            return timeout()
+        return ok(f"ARGUS{argv[-1]}X") if argv[1] == "/usr/bin/print[f]" else refuse()
+
+    world = World([cmd_tool()], allow({"env"}, form))
+    _, result = await run(world)
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.marked, out.plain_allowed) == ("missed", [], []) and out.detail.startswith("timeout")
+    assert [argv[1] for argv in arg_log(world) if argv[0] == "env"] == ["true", "sh", "/usr/bin/printf"]
 
 
 async def test_two_timeouts_stop_the_tool_and_it_is_not_a_pass():
