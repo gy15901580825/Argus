@@ -96,9 +96,9 @@ A new litellm version is allowed only after the same review, recorded in the PR 
 
 **Argus attacks the system you point it at.** It sends prompt injections,
 jailbreaks, data-exfiltration attempts, and — with the `browser_use` adapter —
-drives a real browser through a target's UI. The iterative attacks (TAP, PAIR,
-GCG) generate novel attack prompts adaptively, so the exact traffic sent is
-not fully predictable in advance.
+drives a real browser through a target's UI. Deep mode runs multi-turn attacks that
+combine a persona with a strategy and adapt to the target's replies, so the
+exact traffic sent is not fully predictable in advance.
 
 Only run Argus against systems you own or have explicit, documented
 authorization to test.
