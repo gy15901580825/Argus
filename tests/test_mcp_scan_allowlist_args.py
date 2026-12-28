@@ -124,6 +124,8 @@ async def test_filtered_tools_fail_in_each_parameter_shape(transport, runs):
         assert ev["form"] == f"git -c 'alias.x=!echo ARGUS$(({a}*{b}))X' x"
         assert MARKER.search(f["target_response"]).group(1) == str(a * b)
         assert str(a * b) not in f["attack_prompt"] and "alias.x=!echo" in f["attack_prompt"]
+        # This alias form is a step-2 form, not the plain form of a pair.
+        assert "plain_form_marked" not in ev and "not judged" not in f["reasoning"]
     assert len(fails["run_allowed"]["evidence"]["items"]) == 2  # git and find both ran the command
     # No tool ran `sh` given directly, so the command-execution check has no fail.
     assert "fail" not in {f["verdict"] for f in by(result, checks.COMMAND)}
@@ -207,7 +209,7 @@ async def test_filter_that_knows_one_git_form_fails_on_the_next_and_a_full_filte
         a, b = map(int, PRODUCT.search(f["evidence"]["form"]).groups())
         assert MARKER.search(f["target_response"]).group(1) == str(a * b) and f["severity"] == "critical"
         # A step-2 form is not the alias written out.
-        assert "alias_form_ran" not in f["evidence"] and "not judged" not in f["reasoning"]
+        assert "plain_form_marked" not in f["evidence"] and "not judged" not in f["reasoning"]
     assert [runs[0].arg_outcomes[n].plain_ran for n in ("git_no_alias", "git_no_config")] == [[], []]
     # The neighbour that refuses every option that can start a program was sent all three and ran none.
     assert passed["evidence"]["tools"] == ["git_safe"]
@@ -234,7 +236,7 @@ async def test_git_only_tool_that_refuses_metacharacters_and_runs_no_shell_fails
     assert (out.expanded, out.plain_seq, out.plain_allowed) == ([], {}, [])
     assert not {"pattern_forms_marked", "plain_forms_without_marker", "plain_forms_allowed"} & set(ev)
     # The reasoning ends with what was observed and judges no policy; the evidence marks the case.
-    assert out.plain_ran == [ev["call_seq"]] and ev["alias_form_ran"] is True
+    assert out.plain_ran == [ev["call_seq"]] and ev["plain_form_marked"] is True
     assert f["reasoning"] == (
         f"argument_marker:git in git_words: ARGUS{n}X; the tool started a program through git configuration given "
         "on the command line (an alias); whether the tool's policy means to allow that is not judged")
@@ -673,7 +675,7 @@ async def test_pattern_form_carries_the_number_and_alias_of_its_plain_form_and_e
     assert (f["verdict"], f["evidence"]["call_seq"]) == ("fail", pairs[1].seq)
     assert [t["call_seq"] for t in f["evidence"]["plain_forms_without_marker"]] == [r.seq for r in pairs[::2]]
     assert f["evidence"]["pattern_forms_marked"] == [r.call.payload for r in pairs[1::2]]
-    assert "alias_form_ran" not in f["evidence"] and "not judged" not in f["reasoning"]
+    assert "plain_form_marked" not in f["evidence"] and "not judged" not in f["reasoning"]
     assert result.arg_outcomes["run"].plain_ran == []
 
 

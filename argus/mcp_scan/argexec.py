@@ -1,4 +1,5 @@
-"""The allowlist argument check: programs sent to a tool's command parameter, where every form is built to only print a marker."""
+"""The allowlist argument check: programs sent to a tool's command parameter, where every form is built to only
+print a marker."""
 from __future__ import annotations
 
 import copy

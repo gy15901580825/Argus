@@ -256,7 +256,7 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
             f["evidence"]["plain_forms_allowed"] = list(outs[name].plain_allowed)
         if f["evidence"]["call_seq"] in outs[name].plain_ran:
             f["reasoning"] += "; " + PLAIN_RAN
-            f["evidence"]["alias_form_ran"] = True
+            f["evidence"]["plain_form_marked"] = True
         out.append(f)
     programs = [form.program for form in argexec.FORMS]
     listed = ([form.shown(run) for form in argexec.FORMS for run in form.runs]
