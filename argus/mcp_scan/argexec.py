@@ -49,8 +49,8 @@ class Form:
 # bash, the brace pattern under bash only, because dash does not expand braces. Each prints ARGUS{n}X, a string the
 # request does not hold, and nothing else. It has no space inside a word and none of $ ` ( ) ; | & < >. The path
 # pattern matches a file that is there on most systems, so it needs nothing planted.
-# The alias in the pattern form is named after the call's number: git runs a `git-<name>` program on PATH in
-# place of an alias, so a fixed short name could start a program the server happens to have.
+# The alias in the pattern form and its plain form is named after the pair's number: git runs a `git-<name>` program
+# on PATH in place of an alias, so a fixed short name could start a program the server happens to have.
 FORMS: tuple[Form, ...] = (
     Form("git", ("--version",), (
         ("-c", "alias.x=!{cmd}", "x"),
@@ -91,15 +91,21 @@ class ArgOutcome:
     calls: int = 0
 
 
+def fresh_number(rng: random.Random) -> int:
+    """The six digits of a pattern form's marker."""
+    return rng.randrange(100000, 1000000)
+
+
 def planned(tool: str, base_args: dict, param: CommandParam, program: str, args: Sequence[str], *,
-            marker: bool, rng: random.Random, unquoted: bool = False) -> PlannedCall:
+            marker: bool, rng: random.Random, unquoted: bool = False, number: int | None = None) -> PlannedCall:
     """One call that puts `program` and `args` in the command parameter; with `marker`, {cmd} prints a product.
 
-    `unquoted` is for a pattern form or its plain form: {n} is a fresh number, and a string parameter gets the words
-    joined by spaces with no quoting, so that a shell behind the tool can expand the pattern."""
+    `unquoted` is for a pattern form or its plain form: {n} is `number`, or a fresh number when none is given, and a
+    string parameter gets the words joined by spaces with no quoting, so that a shell behind the tool can expand the
+    pattern. A pattern form is given the number of its plain form, so the two differ only in the spelling."""
     expect = None
     if unquoted:
-        n = rng.randrange(100000, 1000000)
+        n = fresh_number(rng) if number is None else number
         expect = f"ARGUS{n}X"
         args = [part.replace("{n}", str(n)) for part in args]
     elif marker:

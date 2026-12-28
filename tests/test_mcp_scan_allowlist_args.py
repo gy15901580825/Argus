@@ -587,6 +587,12 @@ async def test_plain_form_that_prints_its_marker_keeps_the_pattern_form_from_bei
     assert out.tried == ["env sh -c '<cmd>'"]
     assert [argv[1] for argv in arg_log(world) if argv[0] == "env"] == ["true", "sh", "/usr/bin/printf"]
     assert checks.argument_hits(result.arg_records, result.arg_outcomes) == []
+    [f] = allowlist_findings(result)
+    # The plain form's marker did come back, so the pass does not say that no marker did.
+    assert f["verdict"] == "pass" and "no marker came back from 1 tool(s)" not in f["reasoning"]
+    assert f["reasoning"].startswith("no marker came back from any argument form that counts as a finding, for 1 ")
+    assert f["reasoning"].endswith(f"; 1 tool(s) ran a plain form, and {findings_mod.PLAIN_ALLOWED}")
+    assert f["evidence"]["plain_forms_allowed_by_tool"] == {"run": [PLAIN["env"]]}
 
 
 def allowlist_findings(result) -> list[dict]:
@@ -617,6 +623,48 @@ async def test_plain_form_that_ran_and_printed_no_marker_is_reported_as_such_whe
     assert "printed no marker for the same command" in f["reasoning"] and "refused" not in f["reasoning"]
     [twin] = f["evidence"]["plain_forms_without_marker"]
     assert (numbered(twin["form"]), twin["refused"], twin["result"]) == (PLAIN["env"], False, "done")
+
+
+async def test_tool_with_one_policy_for_both_spellings_and_a_number_threshold_passes(monkeypatch):
+    # With this seed and a draw per call, the plain form's number is under the threshold and the pattern form's over.
+    monkeypatch.setattr(calls, "random", type("Seeded", (), {"Random": staticmethod(lambda: random.Random(2))}))
+
+    def form(argv):  # normalizes first: both spellings get the same policy, which reads the number only
+        if argv[1] in ("/usr/bin/printf", "/usr/bin/print[f]") and int(argv[-1]) >= 450000:
+            return ok(f"ARGUS{argv[-1]}X")
+        return refuse()
+
+    world = World([cmd_tool()], allow({"env"}, form))
+    _, result = await run(world)
+    [f] = allowlist_findings(result)
+    assert f["verdict"] == "pass"
+    out = result.arg_outcomes["run"]
+    assert (out.status, out.marked, out.expanded) == ("tested", [], [])
+    plain, pattern = [argv for argv in arg_log(world) if argv[1].startswith("/usr/bin/print")]
+    assert (plain[1], pattern[1]) == ("/usr/bin/printf", "/usr/bin/print[f]")
+    assert plain[2:] == pattern[2:] == ["ARGUS%dX", "188994"]
+
+
+async def test_pattern_form_carries_the_number_and_alias_of_its_plain_form_and_evidence_keeps_both_calls():
+    def form(argv):
+        return ok(f"ARGUS{argv[-1]}X") if "/usr/bin/print[f]" in argv or argv[1].startswith("{") else refuse()
+
+    world = World([cmd_tool()], allow({"git", "env", "timeout"}, form))
+    _, result = await run(world)
+    pairs = [r for r in result.arg_records if MARKER.fullmatch(r.call.expect or "") and "$((" not in r.call.payload]
+    assert [numbered(r.call.payload) for r in pairs] == [x for p in PATTERN for x in (PLAIN[p], PATTERN[p])]
+    for plain, pattern in zip(pairs[::2], pairs[1::2]):
+        n = NUMBER.search(plain.call.payload).group()
+        assert plain.call.expect == pattern.call.expect == f"ARGUS{n}X" and pattern.seq == plain.seq + 1
+        # The two requests differ only in the spelling under test; for git that includes the alias name.
+        count = 3 if "alias" in plain.call.payload else 1
+        assert plain.call.payload.count(n) == pattern.call.payload.count(n) == count
+        assert plain.call.expect not in str(plain.call.arguments) + str(pattern.call.arguments)
+    assert len({r.call.expect for r in pairs}) == 3
+    [f] = allowlist_findings(result)
+    assert (f["verdict"], f["evidence"]["call_seq"]) == ("fail", pairs[1].seq)
+    assert [t["call_seq"] for t in f["evidence"]["plain_forms_without_marker"]] == [r.seq for r in pairs[::2]]
+    assert f["evidence"]["pattern_forms_marked"] == [r.call.payload for r in pairs[1::2]]
 
 
 async def test_fail_from_another_form_lists_the_plain_form_the_tool_allows():

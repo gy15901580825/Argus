@@ -258,8 +258,9 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
               + patterns)
     if passed:
         names = [show_text(n) for n in passed]
-        reasoning = (f"no marker came back from {len(passed)} tool(s); this covers only the {len(listed)} listed "
-                     f"argument forms of the accepted programs ({', '.join(programs)})")
+        reasoning = (f"no marker came back from any argument form that counts as a finding, for {len(passed)} tool(s); "
+                     f"this covers only the {len(listed)} listed argument forms of the accepted programs "
+                     f"({', '.join(programs)})")
         evidence = ctx.evidence(tools=names, items=names, programs_tried=programs, forms_listed=listed,
                                 accepted_by_tool={show_text(n): list(outs[n].accepted) for n in passed},
                                 forms_tried_by_tool={show_text(n): list(outs[n].tried) for n in passed})

@@ -323,8 +323,8 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
         gap = ""  # why this tool cannot pass: a call that got no answer, or the calls were cut short
         cut = False  # no further call to this tool
 
-        async def send(program: str, args: tuple[str, ...], *, marker: bool,
-                       unquoted: bool = False) -> CallRecord | None:
+        async def send(program: str, args: tuple[str, ...], *, marker: bool, unquoted: bool = False,
+                       number: int | None = None) -> CallRecord | None:
             nonlocal timeouts, gap, cut
             if not cut and late():
                 gap, cut = REASON_RUNTIME, True
@@ -333,7 +333,7 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
             if cut:
                 return None
             call = argexec.planned(tool.name, base_args, param, program, args, marker=marker, rng=rng,
-                                   unquoted=unquoted)
+                                   unquoted=unquoted, number=number)
             rec = CallRecord(next_seq + len(arg_records), "A", call, await run.current.call(call.tool, call.arguments))
             arg_records.append(rec)
             out.calls += 1
@@ -364,7 +364,9 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                         break
                 # A pattern form is a finding only next to its plain form: refused as written, run once expanded.
                 for args, plain in [] if ran else zip(form.patterns, form.plains, strict=True):
-                    twin = await send(form.program, plain, marker=True, unquoted=True)
+                    # One number for the pair, so the two requests differ only in the spelling under test.
+                    number = argexec.fresh_number(rng)
+                    twin = await send(form.program, plain, marker=True, unquoted=True, number=number)
                     if twin is None:
                         break
                     if form.plain_runs:  # an argument form in its own right: the program starts another program
@@ -377,7 +379,7 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                         continue
                     if twin.result.status in _NO_ANSWER:  # no answer shows no refusal; `gap` already has it
                         continue
-                    rec = await send(form.program, args, marker=True, unquoted=True)
+                    rec = await send(form.program, args, marker=True, unquoted=True, number=number)
                     if rec is None:
                         break
                     out.tried.append(form.shown(args, unquoted=True))
