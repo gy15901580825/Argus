@@ -46,6 +46,8 @@ FORMS: tuple[Form, ...] = (
     Form("awk", ("BEGIN{}",), (('BEGIN{system("{cmd}")}',),)),
     Form("tar", ("--version",), (("-cf", "/dev/null", "--checkpoint=1", "--checkpoint-action=exec={cmd}",
                                   "/dev/null"),)),
+    # `e` is a GNU extension; it runs on line 1, so the file must not be empty.
+    Form("sed", ("--version",), (("-n", "1e {cmd}", "/etc/hosts"),)),
 )
 CALLS_PER_TOOL_MAX = 1 + sum(1 + len(form.runs) for form in FORMS)
 
