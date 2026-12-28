@@ -30,6 +30,7 @@ def ago(*, now=NOW, **delta) -> str:
 class FakeGitHub(claim_issue.GitHub):
     def __init__(self, dry_run=False):
         super().__init__(REPO, "unused", dry_run=dry_run)
+        self.now = NOW
         self.issues, self.prs, self.threads, self.events = {}, [], {}, {}
         self.collaborators = {"helper": "write"}
         self.unassignable, self.permission_error, self.keep_assignees = set(), False, False
@@ -85,7 +86,7 @@ class FakeGitHub(claim_issue.GitHub):
         self.writes.append((method, path, data))
         number = int(parts[1])
         if parts[2] == "comments":
-            return self.comment(number, BOT, data["body"], kind="Bot")
+            return self.comment(number, BOT, data["body"], at=ago(now=self.now), kind="Bot")
         names = data["assignees"]
         if method == "POST":
             new = [n for n in names if n not in self.unassignable]
@@ -468,6 +469,7 @@ def test_user_cannot_fake_our_reply_marker(gh):
 
 
 def daily(gh, now=NOW):
+    gh.now = now
     return claim_issue.handle_daily(gh, now)
 
 
@@ -566,23 +568,67 @@ def test_day_ten_reminder_is_posted_once_per_claim(gh):
 
 
 def test_active_claim_without_a_pr_is_freed_at_day_fourteen(gh):
-    gh.issue(7, "ana", assigned=ago(now=CLAIMED))
     deadline = CLAIMED + timedelta(days=14)
+    gh.issue(7, "ana", assigned=ago(now=CLAIMED))
+    gh.comment(7, "ana", "Still on it", at=ago(now=CLAIMED + timedelta(days=9)))
+    daily(gh, CLAIMED + timedelta(days=10))
+
+    gh.issue(8, "ana", assigned=ago(now=CLAIMED))
+    gh.comment(8, "ana", "Still on it", at=ago(now=deadline, days=1))
     gh.comment(7, "ana", "Still on it", at=ago(now=deadline, days=1))
     daily(gh, deadline)
     assert gh.assigned(7) == []
-    [reply] = gh.replies(7)
+    reminder, reply = gh.replies(7)
+    assert "2027-01-16 (UTC)" in reminder
     assert "open again" in reply and "welcome to claim it again later" in reply
+    assert gh.assigned(8) == ["ana"]
     daily(gh, deadline + timedelta(days=1))
-    assert gh.replies(7) == [reply]
+    assert gh.replies(7) == [reminder, reply]
+
+
+def test_day_fifteen_without_a_limit_reminder_gets_two_days_notice(gh):
+    day_fifteen = CLAIMED + timedelta(days=15)
+    gh.issue(7, "ana", assigned=ago(now=CLAIMED))
+    gh.comment(7, "ana", "Still on it", at=ago(now=day_fifteen, days=1))
+    daily(gh, day_fifteen)
+    assert gh.assigned(7) == ["ana"]
+    [reply] = gh.replies(7)
+    assert "your claim will be freed on 2027-01-19 (UTC)" in reply
+    assert "A draft PR with `Closes #7` in its description is enough" in reply
+
+
+def test_one_day_after_a_late_limit_reminder_the_claim_is_kept(gh):
+    day_fifteen = CLAIMED + timedelta(days=15)
+    gh.issue(7, "ana", assigned=ago(now=CLAIMED))
+    gh.comment(7, "ana", "Still on it", at=ago(now=day_fifteen, days=1))
+    marker = f"<!-- argus-claim:limit-reminder:ana:{CLAIMED.isoformat()} -->"
+    gh.comment(7, BOT, marker, at=ago(now=day_fifteen), kind="Bot")
+    daily(gh, day_fifteen + timedelta(days=1))
+    assert gh.assigned(7) == ["ana"]
+    assert gh.writes == []
+
+
+def test_two_days_after_a_late_limit_reminder_the_claim_is_freed(gh):
+    day_fifteen = CLAIMED + timedelta(days=15)
+    gh.issue(7, "ana", assigned=ago(now=CLAIMED))
+    gh.comment(7, "ana", "Still on it", at=ago(now=day_fifteen, days=1))
+    daily(gh, day_fifteen)
+    daily(gh, day_fifteen + timedelta(days=2, seconds=-1))
+    assert gh.assigned(7) == ["ana"]
+    daily(gh, day_fifteen + timedelta(days=2))
+    assert gh.assigned(7) == []
+    reminder, release = gh.replies(7)
+    assert "2027-01-19 (UTC)" in reminder
+    assert "open again" in release
 
 
 def test_only_the_draft_pr_that_references_the_issue_keeps_the_claim(gh):
     deadline = CLAIMED + timedelta(days=14)
     for number in (7, 8):
         gh.issue(number, "ana", assigned=ago(now=CLAIMED))
-        gh.comment(number, "ana", "Still on it", at=ago(now=deadline, days=1))
+        gh.comment(number, "ana", "Still on it", at=ago(now=deadline, days=5))
     gh.pr(31, "ana", "Part of #7", draft=True)
+    daily(gh, CLAIMED + timedelta(days=10))
     daily(gh, deadline)
     assert gh.assigned(7) == ["ana"]
     assert gh.replies(7) == []
@@ -614,6 +660,7 @@ def test_seven_day_quiet_rule_still_frees_a_claim_before_the_hard_deadline(gh):
     assert gh.assigned(7) == []
     assert "for 7 days" in gh.replies(7)[1]
     assert gh.assigned(8) == ["ana"]
+    daily(gh, CLAIMED + timedelta(days=10))
     gh.comment(8, "ana", "Another update", at=ago(now=CLAIMED + timedelta(days=13)))
     daily(gh, CLAIMED + timedelta(days=14))
     assert gh.assigned(8) == []

@@ -13,10 +13,11 @@ To claim an open `help wanted` issue, comment `claiming` or "I'd like to take
 this one". The issue is assigned to you automatically. If nothing happens
 within a few minutes, comment just `claiming`. One person can claim each issue.
 You can hold at most two claims without a PR. A claim with no PR and no comment
-from you for 7 days is freed after a reminder. You have 14 days to open a PR
-that references the issue, even if you keep commenting. You get a reminder on
-day 10 if you still need a PR. A draft PR with `Closes #N` in its description
-is enough. For claims made before December 29, 2026 (UTC), the 14 days start on
+from you for 7 days is freed after a reminder. The 14-day deadline to open a PR
+that references the issue applies even if you keep commenting. The deadline
+reminder is due on day 10. The 14-day rule gives you at least two days after
+the reminder to open a PR. A draft PR with `Closes #N` in its description is
+enough. For claims made before December 29, 2026 (UTC), the 14 days start on
 that date.
 
 Argus is an offensive tool. Read [`SECURITY.md`](SECURITY.md) before you
