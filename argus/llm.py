@@ -779,28 +779,39 @@ _DISPATCH = {
 
 
 async def _try(provider: str, cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int, *,
-               limit: float, left: float, total: float) -> Completion:
-    """One try, cancelled after `limit` seconds or the `left` seconds of the total, whichever is less."""
+               limit: float, stop_at: float, total: float) -> Completion:
+    """One try. It ends `limit` seconds from now or at `stop_at`, the call's stop on time.monotonic.
+
+    The earlier of the two is the try's one stop time: no dispatch once it has passed, and an answer
+    or an error counts only if the provider call ended before it.
+    """
     whole = f"the {total:g} s for the whole call ({LIMIT_ENV['deadline_s']})"
-    if left <= 0:
+    now = time.monotonic()
+    if now >= stop_at:
         raise CallDeadline(f"not tried, {whole} was used up")
-    seconds = min(limit, left)
-    late_at = time.monotonic() + seconds
+    by_total = stop_at < now + limit
+    late_at = stop_at if by_total else now + limit
+    seconds = stop_at - now if by_total else limit
     try:
         # The library gets the same limit, but for each HTTP request; this bound covers its retries too.
         async with asyncio.timeout(seconds) as scope:
-            out = await _DISPATCH[provider](cfg, model, system, user, max_tokens, timeout=seconds)
+            try:
+                out = await _DISPATCH[provider](cfg, model, system, user, max_tokens, timeout=seconds)
+            finally:
+                # Read as the provider call ends: a pause after this must not make an answer late.
+                in_time = time.monotonic() < late_at
     except Exception:
-        # Not expired: an ordinary failed try, the library's own timeout error included.
-        # Expired: the limit cut the call, whatever error the library made of the cancellation.
-        if not scope.expired():
+        # In time: an ordinary failed try, the library's own timeout error included.
+        # Late: the limit cut the call, whatever error came out of it. A call that blocks the event
+        # loop past the limit and then raises is late too, though no cancellation ran.
+        if in_time and not scope.expired():
             raise
     else:
         # An answer past the limit is dropped: the call swallowed the cancellation, or blocked the
         # event loop so the cancellation never ran.
-        if not scope.expired() and time.monotonic() < late_at:
+        if in_time and not scope.expired():
             return out
-    if left < limit:
+    if by_total:
         raise CallDeadline(f"no answer in the {seconds:.3g} s left of {whole}") from None
     raise CallDeadline(f"no answer in {seconds:.3g} s ({LIMIT_ENV['call_timeout_s']})") from None
 
@@ -815,8 +826,8 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
 
     Each try gets `cfg.call_timeout_s` or what is left of `cfg.deadline_s`, whichever is less. A try
     is one call to a provider's client library, its own retries included. A try cut by either limit
-    counts as failed, as does an answer that arrives after it, and the error raised then has
-    `deadline=True` (AllProvidersFailed, or JudgeBlockedError when a content filter blocked a try).
+    counts as failed, as does an answer or an error that arrives after it, and when no try answers
+    the error raised has `deadline=True` (AllProvidersFailed, or JudgeBlockedError when a content filter blocked a try).
     """
     stop_at = time.monotonic() + cfg.deadline_s
     cut: Optional[str] = None  # the first try a time limit cut or skipped
@@ -834,7 +845,7 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
     for call_cfg, provider, model in attempts:
         try:
             out = await _try(provider, call_cfg, model, system, user, max_tokens,
-                             limit=cfg.call_timeout_s, left=stop_at - time.monotonic(), total=cfg.deadline_s)
+                             limit=cfg.call_timeout_s, stop_at=stop_at, total=cfg.deadline_s)
             return replace(out, refusals=tuple(refusals)) if refusals else out
         except Exception as e:  # noqa: BLE001 — any provider error is a fallback trigger
             if cut is None and isinstance(e, CallDeadline):

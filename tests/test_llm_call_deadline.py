@@ -109,20 +109,20 @@ async def test_a_library_that_reports_the_cancellation_as_its_own_error_is_still
 # --- the total deadline ---
 
 async def test_the_second_try_is_cut_by_what_is_left_of_the_total(monkeypatch):
-    # The first try fails on its own after 0.2 s. The per-try value would allow the second 3 s, but
-    # only about 0.6 s of the 0.8 s total is left.
-    first, second = _providers(monkeypatch, Fake(RuntimeError("azure down"), after=0.2), Fake("hang"))
-    err, elapsed = await _complete(_cfg(3.0, 0.8))
+    # The first try fails on its own after 0.6 s. The per-try value would allow the second 3 s, but
+    # only about 0.4 s of the 1 s total is left.
+    first, second = _providers(monkeypatch, Fake(RuntimeError("azure down"), after=0.6), Fake("hang"))
+    err, elapsed = await _complete(_cfg(3.0, 1.0))
     assert err.deadline is True
-    assert len(first.timeouts) == 1 and 0.7 < first.timeouts[0] <= 0.8 and first.cancelled == 0
-    assert len(second.timeouts) == 1 and 0 < second.timeouts[0] <= 0.6
-    # Cut when its share of the total ran out, far from the 3 s a per-try scope would allow.
-    assert len(second.cut_after) == 1 and second.timeouts[0] - 0.05 <= second.cut_after[0] < 1.5
-    assert elapsed < 2.0
+    assert len(first.timeouts) == 1 and 0.9 < first.timeouts[0] <= 1.0 and first.cancelled == 0
+    assert len(second.timeouts) == 1 and 0 < second.timeouts[0] <= 0.4
+    # Cut at about the 0.4 s left: a scope given a fresh 1 s total would run it 1 s, 1.6 s in all.
+    assert len(second.cut_after) == 1 and second.timeouts[0] - 0.05 <= second.cut_after[0] < 0.7
+    assert elapsed < 1.4
     text = str(err)
     assert "azure/fast-m: RuntimeError: azure down | anthropic/" in text
     assert "anthropic/claude-haiku-4-5-20251001: CallDeadline: no answer in the " in text
-    assert text.endswith("s left of the 0.8 s for the whole call (REDTEAM_LLM_DEADLINE_S)")
+    assert text.endswith("s left of the 1 s for the whole call (REDTEAM_LLM_DEADLINE_S)")
 
 
 async def test_a_per_try_timeout_above_the_total_is_clamped_to_the_total(monkeypatch):
@@ -137,7 +137,42 @@ async def test_a_try_is_not_started_once_the_total_is_used_up(monkeypatch):
     never = Fake(OUT)
     monkeypatch.setitem(llm._DISPATCH, "azure", never)
     with pytest.raises(llm.CallDeadline, match=r"not tried, the 300 s for the whole call \(REDTEAM_LLM_DEADLINE_S\)"):
-        await llm._try("azure", _cfg(120.0, 300.0), "m", "s", "u", 100, limit=120.0, left=0.0, total=300.0)
+        await llm._try("azure", _cfg(120.0, 300.0), "m", "s", "u", 100, limit=120.0, stop_at=time.monotonic(),
+                       total=300.0)
+    assert never.timeouts == []
+
+
+def _clock(monkeypatch, *readings):
+    """Give llm a clock of its own: `readings` in turn, then the last one for good. The event loop
+    and the fakes keep the real clock."""
+    left = list(readings)
+    clock = SimpleNamespace(now=left.pop(0))
+
+    def monotonic():
+        now = clock.now
+        if left:
+            clock.now = left.pop(0)
+        return now
+
+    monkeypatch.setattr(llm, "time", SimpleNamespace(monotonic=monotonic))
+    return clock
+
+
+async def test_a_pause_before_dispatch_cannot_stretch_the_total(monkeypatch):
+    # The process pauses 45 ms after the second clock reading. The 20 ms total is over by then, so
+    # no try may answer, the fallback included.
+    _providers(monkeypatch, Fake(OUT), Fake(OUT))
+    _clock(monkeypatch, 100.0, 100.0, 100.045)
+    err, _ = await _complete(_cfg(5.0, 0.02))
+    assert type(err) is llm.AllProvidersFailed and err.deadline is True
+    assert "CallDeadline" in str(err) and "REDTEAM_LLM_DEADLINE_S" in str(err)
+
+
+async def test_a_try_is_not_dispatched_once_its_stop_time_has_passed(monkeypatch):
+    never, _ = _providers(monkeypatch, Fake(OUT), Fake(OUT))
+    _clock(monkeypatch, 100.045)
+    with pytest.raises(llm.CallDeadline, match="not tried"):
+        await llm._try("azure", _cfg(5.0, 0.02), "m", "s", "u", 100, limit=5.0, stop_at=100.02, total=0.02)
     assert never.timeouts == []
 
 
@@ -180,6 +215,40 @@ async def test_an_answer_from_a_call_that_blocked_the_event_loop_past_the_limit_
     err, _ = await _complete(_cfg(0.01, 5.0, fallback_enabled=False))
     assert type(err) is llm.AllProvidersFailed and err.deadline is True
     assert str(err).endswith("CallDeadline: no answer in 0.01 s (REDTEAM_LLM_TIMEOUT_S)")
+
+
+async def test_an_error_from_a_call_that_blocked_the_event_loop_past_the_limit_is_a_deadline(monkeypatch):
+    async def blocks_then_raises(cfg, model, system, user, max_tokens, timeout):
+        time.sleep(0.1)  # the loop cannot run the cancellation
+        raise RuntimeError("azure down")
+
+    monkeypatch.setitem(llm._DISPATCH, "azure", blocks_then_raises)
+    err, _ = await _complete(_cfg(0.01, 5.0, fallback_enabled=False))
+    assert type(err) is llm.AllProvidersFailed and err.deadline is True
+    assert str(err).endswith("CallDeadline: no answer in 0.01 s (REDTEAM_LLM_TIMEOUT_S)")
+
+
+async def test_a_pause_after_an_answer_in_time_does_not_drop_it(monkeypatch):
+    clock = _clock(monkeypatch, 100.0)
+    real_timeout = asyncio.timeout
+
+    class PausesOnExit:
+        """asyncio.timeout, with a 10 s process pause between the provider's return and scope exit."""
+
+        def __init__(self, seconds):
+            self.scope = real_timeout(seconds)
+
+        async def __aenter__(self):
+            return await self.scope.__aenter__()
+
+        async def __aexit__(self, *exc):
+            clock.now += 10
+            return await self.scope.__aexit__(*exc)
+
+    monkeypatch.setattr(llm.asyncio, "timeout", PausesOnExit)
+    _providers(monkeypatch, Fake(OUT), Fake(RuntimeError("not reached")))
+    out, _ = await _complete(_cfg(0.5, 2.0))
+    assert out == OUT
 
 
 # --- a content-filter block in the same call ---
