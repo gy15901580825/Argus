@@ -5,6 +5,7 @@
 ## Unreleased notes
 
 - Judge-decided findings record the rubric SHA-256 in `evidence.rubric_sha256`. Argus reports and `judge-check` display the digest.
+- Judge and attacker model calls have time limits: `REDTEAM_LLM_TIMEOUT_S` (default 120 seconds for one try) and `REDTEAM_LLM_DEADLINE_S` (default 300 seconds for all tries of one call). Before this a call could wait without limit. A call cut by a limit fails with `AllProvidersFailed` and `deadline=True`.
 
 ## One-time setup
 

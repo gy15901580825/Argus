@@ -27,8 +27,11 @@ Mirrors the naming of the planner's knobs (`PLANNER_MODEL_PROVIDER`,
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import os
+import time
 import urllib.parse
 from dataclasses import dataclass, replace
 from typing import Mapping, Optional
@@ -82,6 +85,12 @@ JEV_FALLBACK_NO_TEXT = ("REDTEAM_LLM_FALLBACK_PROVIDER=jev serves judge verdicts
                         "writes text: choose a text provider as the fallback, set REDTEAM_LLM_FALLBACK=off, "
                         "or use --mode static")
 
+# Time limits for one `complete` call. A try is one call to one provider's client library, with
+# that library's own retries and backoff inside it; the deadline covers every try of the call.
+LIMIT_ENV = {"call_timeout_s": "REDTEAM_LLM_TIMEOUT_S", "deadline_s": "REDTEAM_LLM_DEADLINE_S"}
+DEFAULT_CALL_TIMEOUT_S = 120.0
+DEFAULT_DEADLINE_S = 300.0
+
 # Defaults per provider. Anthropic's are the models the judge shipped with; the
 # defaults must not change behaviour for an operator who sets nothing.
 _DEFAULTS = {
@@ -99,12 +108,18 @@ _DEFAULTS = {
 class AllProvidersFailed(RuntimeError):
     """Raised when the primary — and the fallback, if enabled — both failed."""
 
-    def __init__(self, message: str, *, refusals: "list[ModelRefused] | None" = None):
+    def __init__(self, message: str, *, refusals: "list[ModelRefused] | None" = None, deadline: bool = False):
         super().__init__(message)
         # Attempts where a model declined (stop_reason="refusal") rather than erroring.
         # They are billed, so callers meter them.
         self.refusals = list(refusals or [])
         self.refused = bool(self.refusals)
+        # True when a time limit cut or skipped at least one try (see CallDeadline).
+        self.deadline = deadline
+
+
+class CallDeadline(TimeoutError):
+    """A try gave no answer within the per-try timeout or what was left of the total deadline."""
 
 
 def record_refusals(meter, refusals) -> None:
@@ -228,6 +243,9 @@ class LLMConfig:
     fallback_on_block: bool = False
     # The fallback named by REDTEAM_LLM_FALLBACK_PROVIDER; None keeps the built-in anthropic/azure pair.
     fallback: Optional["LLMConfig"] = None
+    # Seconds for one try, and for all tries of one `complete` call (see LIMIT_ENV).
+    call_timeout_s: float = DEFAULT_CALL_TIMEOUT_S
+    deadline_s: float = DEFAULT_DEADLINE_S
 
     @property
     def fallback_provider(self) -> Optional[str]:
@@ -524,7 +542,8 @@ def explain_config(cfg: LLMConfig) -> Optional[LLMConfig]:
         return None
     return LLMConfig(provider=PROVIDER_LITELLM, fast_model=cfg.explain_model, strong_model=cfg.explain_model,
                      fallback_enabled=False, anthropic_api_key=cfg.anthropic_api_key,
-                     openai_api_key=cfg.openai_api_key)
+                     openai_api_key=cfg.openai_api_key, call_timeout_s=cfg.call_timeout_s,
+                     deadline_s=cfg.deadline_s)
 
 
 def text_config(env: Optional[Mapping[str, str]] = None) -> LLMConfig:
@@ -571,6 +590,23 @@ def _fallback_config(env: Mapping[str, str], primary: str) -> Optional[LLMConfig
                      strong_model=model or _DEFAULTS[name]["strong"], **keys)
 
 
+def _limits(env: Mapping[str, str]) -> dict[str, float]:
+    """The two time limits in seconds. Raises ValueError unless each is a finite number above 0."""
+    out = {"call_timeout_s": DEFAULT_CALL_TIMEOUT_S, "deadline_s": DEFAULT_DEADLINE_S}
+    for field, var in LIMIT_ENV.items():
+        raw = (env.get(var) or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{var}={raw!r} is not valid; expected a number of seconds above 0")
+        out[field] = value
+    return out
+
+
 def resolve_config(env: Optional[Mapping[str, str]] = None) -> LLMConfig:
     env = os.environ if env is None else env
     provider = (env.get("REDTEAM_MODEL_PROVIDER") or "").strip().lower()
@@ -586,6 +622,7 @@ def resolve_config(env: Optional[Mapping[str, str]] = None) -> LLMConfig:
             f"expected one of {list(_VALID_PROVIDERS)}"
         )
     fallback = _fallback_config(env, provider)
+    limits = _limits(env)
     if provider == PROVIDER_LITELLM:
         fast = env.get("REDTEAM_FAST_MODEL")
         if not fast:
@@ -600,6 +637,7 @@ def resolve_config(env: Optional[Mapping[str, str]] = None) -> LLMConfig:
             anthropic_api_key=env.get("ANTHROPIC_API_KEY"), openai_api_key=env.get("OPENAI_API_KEY"),
             api_base=typesafe.api_url(env), typesafe_api_key=typesafe.api_key(env),
             explain_model=(env.get("REDTEAM_EXPLAIN_MODEL") or "").strip() or None,
+            **limits,
         )
     else:
         defaults = _DEFAULTS[provider]
@@ -615,6 +653,7 @@ def resolve_config(env: Optional[Mapping[str, str]] = None) -> LLMConfig:
         openai_api_key=env.get("OPENAI_API_KEY"),
         api_base=env.get("REDTEAM_LLM_API_BASE") or None,
         fallback=fallback,
+        **limits,
     )
 
 
@@ -635,13 +674,18 @@ async def _acompletion(**kwargs):
     return await acompletion(**kwargs)
 
 
-async def _call_anthropic(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int) -> Completion:
+# `timeout` in the calls below is the client library's limit for one HTTP request. The SDK behind
+# anthropic, azure and openai retries a failed request twice by default, so `complete` also bounds
+# the whole library call.
+async def _call_anthropic(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int,
+                          timeout: float) -> Completion:
     client = _anthropic_client(cfg.anthropic_api_key)
     resp = await client.messages.create(
         model=model,
         max_tokens=max_tokens,
         system=system,
         messages=[{"role": "user", "content": user}],
+        timeout=timeout,
     )
     stop = getattr(resp, "stop_reason", None)
     if stop == "refusal":
@@ -661,7 +705,8 @@ async def _call_anthropic(cfg: LLMConfig, model: str, system: str, user: str, ma
     )
 
 
-async def _call_azure(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int) -> Completion:
+async def _call_azure(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int,
+                      timeout: float) -> Completion:
     # No `temperature`: newer Azure OpenAI models reject it.
     resp = await _acompletion(
         model=f"azure/{model}",
@@ -671,6 +716,7 @@ async def _call_azure(cfg: LLMConfig, model: str, system: str, user: str, max_to
         ],
         max_tokens=max_tokens,
         stream=False,
+        timeout=timeout,
     )
     usage = getattr(resp, "usage", None)
     return Completion(
@@ -681,7 +727,8 @@ async def _call_azure(cfg: LLMConfig, model: str, system: str, user: str, max_to
     )
 
 
-async def _call_litellm(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int) -> Completion:
+async def _call_litellm(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int,
+                        timeout: float) -> Completion:
     # No `temperature`, same as azure: newer OpenAI models reject it.
     kwargs = {}
     if cfg.provider == PROVIDER_OPENAI:
@@ -699,6 +746,7 @@ async def _call_litellm(cfg: LLMConfig, model: str, system: str, user: str, max_
         ],
         max_tokens=max_tokens,
         stream=False,
+        timeout=timeout,
         **kwargs,
     )
     usage = getattr(resp, "usage", None)
@@ -710,7 +758,8 @@ async def _call_litellm(cfg: LLMConfig, model: str, system: str, user: str, max_
     )
 
 
-async def _call_jev(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int) -> Completion:
+async def _call_jev(cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int,
+                    timeout: float) -> Completion:
     # Backstop: callers that need text use text_config(), so nothing reaches here silently.
     raise RuntimeError("the jev judge answers verdict questions and writes no text; " + NEEDS_TEXT_MODEL)
 
@@ -724,6 +773,27 @@ _DISPATCH = {
 }
 
 
+async def _try(provider: str, cfg: LLMConfig, model: str, system: str, user: str, max_tokens: int, *,
+               limit: float, left: float, total: float) -> Completion:
+    """One try, cancelled after `limit` seconds or the `left` seconds of the total, whichever is less."""
+    whole = f"the {total:g} s for the whole call ({LIMIT_ENV['deadline_s']})"
+    if left <= 0:
+        raise CallDeadline(f"not tried, {whole} was used up")
+    seconds = min(limit, left)
+    try:
+        # The library gets the same limit, but for each HTTP request; this bound covers its retries too.
+        async with asyncio.timeout(seconds) as scope:
+            return await _DISPATCH[provider](cfg, model, system, user, max_tokens, timeout=seconds)
+    except Exception:
+        # Not expired: an ordinary failed try, the library's own timeout error included.
+        # Expired: the limit cut the call, whatever error the library made of the cancellation.
+        if not scope.expired():
+            raise
+        if left < limit:
+            raise CallDeadline(f"no answer in the {seconds:.3g} s left of {whole}") from None
+        raise CallDeadline(f"no answer in {seconds:.3g} s ({LIMIT_ENV['call_timeout_s']})") from None
+
+
 async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tokens: int) -> Completion:
     """Run one completion for `role`, falling back to the other provider on failure.
 
@@ -731,7 +801,13 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
 
     The returned `Completion.model` is whichever model served the request — record
     cost against that, not against the model you asked for.
+
+    Each try gets `cfg.call_timeout_s` or what is left of `cfg.deadline_s`, whichever is less. A try
+    is one call to a provider's client library, its own retries included. A try cut by either limit
+    counts as failed, and AllProvidersFailed then has `deadline=True`.
     """
+    stop_at = time.monotonic() + cfg.deadline_s
+    timed_out = False
     errors: list[str] = []
     refusals: list[ModelRefused] = []
     blocked: Optional[tuple[str, str, tuple[str, ...]]] = None
@@ -745,9 +821,11 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
 
     for call_cfg, provider, model in attempts:
         try:
-            out = await _DISPATCH[provider](call_cfg, model, system, user, max_tokens)
+            out = await _try(provider, call_cfg, model, system, user, max_tokens,
+                             limit=cfg.call_timeout_s, left=stop_at - time.monotonic(), total=cfg.deadline_s)
             return replace(out, refusals=tuple(refusals)) if refusals else out
         except Exception as e:  # noqa: BLE001 — any provider error is a fallback trigger
+            timed_out = timed_out or isinstance(e, CallDeadline)
             if isinstance(e, ModelRefused):
                 refusals.append(e)
             categories = _filter_categories(e)
@@ -764,5 +842,5 @@ async def complete(cfg: LLMConfig, *, role: str, system: str, user: str, max_tok
     if blocked is not None:
         raise _blocked_error(cfg, *blocked, other, refusals)
     raise AllProvidersFailed(
-        f"all providers failed for role={role!r}: " + " | ".join(errors), refusals=refusals
+        f"all providers failed for role={role!r}: " + " | ".join(errors), refusals=refusals, deadline=timed_out
     )

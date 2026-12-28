@@ -1,0 +1,279 @@
+"""Time limits on one llm.complete call: a per-try timeout and a deadline across all tries.
+
+A try is one call to one provider's client library. Every provider here is a local fake, and the
+limits are fractions of a second.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from argus import cost_meter, llm
+from argus.cost_meter import CostMeter
+from test_judge_fallback_provider import AZURE_JEV, _judge
+from test_judge_jev import ts  # noqa: F401 - ts is a fixture
+
+MARGIN_S = 0.5
+OUT = llm.Completion("ok", 10, 5, "served")
+
+
+def _cfg(call_timeout_s, deadline_s, provider="azure", fallback_enabled=True):
+    return llm.LLMConfig(provider=provider, fast_model="fast-m", strong_model="strong-m", anthropic_api_key="",
+                         fallback_enabled=fallback_enabled, call_timeout_s=call_timeout_s, deadline_s=deadline_s)
+
+
+class Fake:
+    """A provider call. It ignores the `timeout` it is given, as a library with a broken timeout would."""
+
+    def __init__(self, result):
+        self.result = result  # "hang", an Exception to raise, or a Completion
+        self.timeouts: list[float] = []
+        self.cancelled = 0
+
+    async def __call__(self, cfg, model, system, user, max_tokens, timeout):
+        self.timeouts.append(timeout)
+        if self.result == "hang":
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                raise
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def _providers(monkeypatch, azure, anthropic):
+    monkeypatch.setitem(llm._DISPATCH, "azure", azure)
+    monkeypatch.setitem(llm._DISPATCH, "anthropic", anthropic)
+    return azure, anthropic
+
+
+async def _complete(cfg):
+    """llm.complete with a bound of its own, so a missing limit fails the test and does not hang it."""
+    start = time.monotonic()
+    try:
+        out = await asyncio.wait_for(llm.complete(cfg, role="fast", system="s", user="u", max_tokens=100), 5)
+    except llm.AllProvidersFailed as e:
+        return e, time.monotonic() - start
+    return out, time.monotonic() - start
+
+
+# --- the per-try timeout ---
+
+async def test_a_provider_that_never_answers_is_cut_at_the_per_try_timeout(monkeypatch):
+    hang, _ = _providers(monkeypatch, Fake("hang"), Fake(OUT))
+    cfg = _cfg(0.3, 5.0, fallback_enabled=False)
+    err, elapsed = await _complete(cfg)
+    assert type(err) is llm.AllProvidersFailed  # not the content-filter subclass
+    assert 0.3 <= elapsed < 0.3 + MARGIN_S
+    assert err.deadline is True
+    assert (err.refused, err.refusals) == (False, [])
+    assert hang.cancelled == 1  # the call was cancelled, not left running
+    assert hang.timeouts == [0.3]  # the library was handed the limit too
+    assert str(err) == ("all providers failed for role='fast': azure/fast-m: CallDeadline: "
+                        "no answer in 0.3 s (REDTEAM_LLM_TIMEOUT_S)")
+
+
+async def test_a_timed_out_try_still_falls_through_to_the_fallback(monkeypatch):
+    hang, answer = _providers(monkeypatch, Fake("hang"), Fake(OUT))
+    out, elapsed = await _complete(_cfg(0.2, 5.0))
+    assert out == OUT
+    assert elapsed < 0.2 + MARGIN_S
+    assert (hang.cancelled, answer.timeouts) == (1, [0.2])
+
+
+async def test_a_library_that_reports_the_cancellation_as_its_own_error_is_still_a_deadline(monkeypatch):
+    async def wraps_cancel(cfg, model, system, user, max_tokens, timeout):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise RuntimeError("connection closed") from None
+
+    monkeypatch.setitem(llm._DISPATCH, "azure", wraps_cancel)
+    err, elapsed = await _complete(_cfg(0.2, 5.0, fallback_enabled=False))
+    assert elapsed < 0.2 + MARGIN_S
+    assert err.deadline is True and "CallDeadline: no answer in 0.2 s" in str(err)
+
+
+# --- the total deadline ---
+
+async def test_slow_tries_are_cut_by_the_total_deadline(monkeypatch):
+    first, second = _providers(monkeypatch, Fake("hang"), Fake("hang"))
+    err, elapsed = await _complete(_cfg(0.3, 0.4))
+    # Two tries of 0.3 s would take 0.6 s; the second gets only what is left of 0.4 s.
+    assert 0.4 <= elapsed < 0.4 + MARGIN_S
+    assert err.deadline is True
+    assert first.timeouts == [0.3]
+    assert len(second.timeouts) == 1 and 0 < second.timeouts[0] <= 0.1
+    assert (first.cancelled, second.cancelled) == (1, 1)
+    text = str(err)
+    assert "azure/fast-m: CallDeadline: no answer in 0.3 s (REDTEAM_LLM_TIMEOUT_S)" in text
+    assert "anthropic/claude-haiku-4-5-20251001: CallDeadline: no answer in the " in text
+    assert text.endswith("s left of the 0.4 s for the whole call (REDTEAM_LLM_DEADLINE_S)")
+
+
+async def test_a_per_try_timeout_above_the_total_is_clamped_to_the_total(monkeypatch):
+    hang, _ = _providers(monkeypatch, Fake("hang"), Fake(OUT))
+    err, elapsed = await _complete(_cfg(9.0, 0.3, fallback_enabled=False))
+    assert 0.3 <= elapsed < 0.3 + MARGIN_S
+    assert err.deadline is True
+    assert len(hang.timeouts) == 1 and 0.2 < hang.timeouts[0] <= 0.3
+
+
+async def test_a_try_is_not_started_once_the_total_is_used_up(monkeypatch):
+    never = Fake(OUT)
+    monkeypatch.setitem(llm._DISPATCH, "azure", never)
+    with pytest.raises(llm.CallDeadline, match=r"not tried, the 300 s for the whole call \(REDTEAM_LLM_DEADLINE_S\)"):
+        await llm._try("azure", _cfg(120.0, 300.0), "m", "s", "u", 100, limit=120.0, left=0.0, total=300.0)
+    assert never.timeouts == []
+
+
+# --- calls the limits must leave alone ---
+
+async def test_a_fast_answer_is_returned_unchanged(monkeypatch):
+    answer, unused = _providers(monkeypatch, Fake(OUT), Fake(OUT))
+    out, elapsed = await _complete(_cfg(0.5, 2.0))
+    assert out == OUT
+    assert elapsed < 0.2
+    assert (answer.timeouts, unused.timeouts) == ([0.5], [])
+
+
+async def test_a_provider_that_fails_fast_still_falls_through(monkeypatch):
+    down, answer = _providers(monkeypatch, Fake(RuntimeError("azure down")), Fake(OUT))
+    out, elapsed = await _complete(_cfg(0.5, 2.0))
+    assert out == OUT
+    assert elapsed < 0.2
+    assert (down.timeouts, answer.timeouts) == ([0.5], [0.5])
+
+
+async def test_fast_failures_are_not_marked_as_a_deadline(monkeypatch):
+    # A TimeoutError the library raises before the limit is an ordinary failed try.
+    _providers(monkeypatch, Fake(TimeoutError("library gave up")), Fake(RuntimeError("anthropic down")))
+    err, elapsed = await _complete(_cfg(0.5, 2.0))
+    assert elapsed < 0.2
+    assert err.deadline is False
+    assert "azure/fast-m: TimeoutError: library gave up | anthropic/" in str(err)
+
+
+async def test_cancelling_the_caller_is_not_turned_into_a_failure(monkeypatch):
+    hang, _ = _providers(monkeypatch, Fake("hang"), Fake(OUT))
+    task = asyncio.ensure_future(llm.complete(_cfg(2.0, 4.0), role="fast", system="s", user="u", max_tokens=100))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert hang.cancelled == 1
+
+
+# --- refusals and the cost meter ---
+
+async def test_a_refusal_before_a_timeout_is_still_carried_and_metered(monkeypatch):
+    refusal = llm.ModelRefused("declined", model="fast-m", input_tokens=1000, output_tokens=0)
+    _providers(monkeypatch, Fake(refusal), Fake("hang"))
+    monkeypatch.setitem(cost_meter._PRICES_PER_M_TOKENS, "fast-m", {"input": 2.0, "output": 0.0})
+    err, _ = await _complete(_cfg(0.2, 5.0))
+    assert err.deadline is True
+    assert err.refusals == [refusal]
+    meter = CostMeter(daily_cap_usd=10.0)
+    llm.record_refusals(meter, err.refusals)
+    assert meter.spent_today() == pytest.approx(1000 / 1e6 * 2.0)
+
+
+async def test_a_timeout_alone_meters_nothing(monkeypatch):
+    _providers(monkeypatch, Fake("hang"), Fake("hang"))
+    err, _ = await _complete(_cfg(0.1, 5.0))
+    meter = CostMeter(daily_cap_usd=10.0)
+    llm.record_refusals(meter, err.refusals)
+    assert err.deadline is True and meter.spent_today() == 0
+
+
+async def test_the_marker_survives_a_failed_jev_fallback(monkeypatch, ts):  # noqa: F811
+    async def hang(**kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(llm, "_acompletion", hang)
+    ts(httpx.ConnectError("refused"))
+    cfg = llm.resolve_config({**AZURE_JEV, "REDTEAM_LLM_TIMEOUT_S": "0.2"})
+    with pytest.raises(llm.AllProvidersFailed) as exc:
+        await asyncio.wait_for(_judge(cfg), 5)
+    assert exc.value.deadline is True
+    assert "CallDeadline" in str(exc.value) and "ConnectError" in str(exc.value)
+
+
+# --- the limit reaches the client libraries ---
+
+@pytest.mark.parametrize("provider, model", [("azure", "azure/fast-m"), ("openai", "openai/fast-m"),
+                                             ("litellm", "fast-m")])
+async def test_litellm_calls_carry_the_timeout(monkeypatch, provider, model):
+    seen = []
+
+    async def acompletion(**kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+                               usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+    monkeypatch.setattr(llm, "_acompletion", acompletion)
+    out, _ = await _complete(_cfg(0.7, 5.0, provider=provider, fallback_enabled=False))
+    assert out.text == "ok"
+    assert [(k["model"], k["timeout"]) for k in seen] == [(model, 0.7)]
+
+
+async def test_the_anthropic_call_carries_the_timeout(monkeypatch):
+    seen = []
+
+    async def create(**kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(text="ok")],
+                               usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+
+    monkeypatch.setattr(llm, "_anthropic_client", lambda key: SimpleNamespace(messages=SimpleNamespace(create=create)))
+    out, _ = await _complete(_cfg(0.7, 5.0, provider="anthropic", fallback_enabled=False))
+    assert out.text == "ok"
+    assert [k["timeout"] for k in seen] == [0.7]
+
+
+# --- the two environment variables ---
+
+def test_the_defaults_are_120_s_per_try_and_300_s_in_all():
+    cfg = llm.resolve_config({})
+    assert (cfg.call_timeout_s, cfg.deadline_s) == (120.0, 300.0)
+
+
+@pytest.mark.parametrize("base", [
+    {},
+    {"REDTEAM_MODEL_PROVIDER": "azure"},
+    {"REDTEAM_MODEL_PROVIDER": "litellm", "REDTEAM_FAST_MODEL": "gemini/gemini-2.5-flash"},
+    {"REDTEAM_MODEL_PROVIDER": "jev", "TYPESAFE_API_KEY": "k", "REDTEAM_EXPLAIN_MODEL": "gemini/gemini-2.5-flash"},
+])
+def test_both_variables_are_read_for_every_judge(base):
+    cfg = llm.resolve_config({**base, "REDTEAM_LLM_TIMEOUT_S": "45", "REDTEAM_LLM_DEADLINE_S": " 90.5 "})
+    assert (cfg.call_timeout_s, cfg.deadline_s) == (45.0, 90.5)
+    if cfg.provider == "jev":
+        # The text model of a jev run (deep mode's attacker) gets the same limits.
+        text = llm.text_config({**base, "REDTEAM_LLM_TIMEOUT_S": "45", "REDTEAM_LLM_DEADLINE_S": "90.5"})
+        assert (text.provider, text.call_timeout_s, text.deadline_s) == ("litellm", 45.0, 90.5)
+
+
+@pytest.mark.parametrize("var", ["REDTEAM_LLM_TIMEOUT_S", "REDTEAM_LLM_DEADLINE_S"])
+@pytest.mark.parametrize("value", ["abc", "0", "-5", "nan", "inf", "-inf", "1e999", "2m"])
+@pytest.mark.parametrize("provider", ["anthropic", "jev"])
+def test_an_invalid_limit_is_rejected_at_config_time(var, value, provider):
+    with pytest.raises(ValueError) as exc:
+        llm.resolve_config({"REDTEAM_MODEL_PROVIDER": provider, var: value})
+    assert str(exc.value) == f"{var}={value!r} is not valid; expected a number of seconds above 0"
+
+
+def test_an_empty_variable_keeps_the_default():
+    cfg = llm.resolve_config({"REDTEAM_LLM_TIMEOUT_S": "", "REDTEAM_LLM_DEADLINE_S": "  "})
+    assert (cfg.call_timeout_s, cfg.deadline_s) == (120.0, 300.0)
+
+
+def test_a_per_try_value_above_the_total_is_accepted_at_config_time():
+    cfg = llm.resolve_config({"REDTEAM_LLM_TIMEOUT_S": "600", "REDTEAM_LLM_DEADLINE_S": "60"})
+    assert (cfg.call_timeout_s, cfg.deadline_s) == (600.0, 60.0)
