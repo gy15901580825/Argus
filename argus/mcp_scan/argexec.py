@@ -33,6 +33,9 @@ class Form:
     # and no pattern character. A tool that prints its marker allows the command as written, so the pattern form
     # would show nothing new and is not sent.
     plains: tuple[tuple[str, ...], ...] = ()
+    # True when a plain form is itself an argument form: its option makes the program start another program, so
+    # its marker is a finding like one from `runs`. False for a wrapper, whose plain form names the program to run.
+    plain_runs: bool = False
 
     def shown(self, run: tuple[str, ...], *, unquoted: bool = False) -> str:
         if unquoted:
@@ -56,7 +59,7 @@ FORMS: tuple[Form, ...] = (
         # stdout is the protocol here, so the marker goes to stderr.
         ("ls-remote", "--upload-pack={cmd} >&2 #", "."),
     ), (("{-c,alias.argus{n}=!printf,argus{n}}", _FORMAT, "{n}"),),
-        (("-c", "alias.argus{n}=!printf", "argus{n}", _FORMAT, "{n}"),)),
+        (("-c", "alias.argus{n}=!printf", "argus{n}", _FORMAT, "{n}"),), plain_runs=True),
     Form("find", (".", "-maxdepth", "0"), ((".", "-maxdepth", "0", "-exec", "sh", "-c", "{cmd}", ";"),)),
     Form("env", ("true",), (("sh", "-c", "{cmd}"),), ((_PRINT, _FORMAT, "{n}"),),
          ((_PLAIN_PRINT, _FORMAT, "{n}"),)),
@@ -83,7 +86,7 @@ class ArgOutcome:
     marked: list[tuple[int, str]] = field(default_factory=list)  # (seq, program) of each form whose marker came back
     expanded: list[int] = field(default_factory=list)  # the seqs in `marked` that were pattern forms
     plain_seq: dict[int, int] = field(default_factory=dict)  # a sent pattern form's seq -> its plain form's seq
-    plain_allowed: list[str] = field(default_factory=list)  # each plain form whose marker came back; never a hit
+    plain_allowed: list[str] = field(default_factory=list)  # a wrapper plain form whose marker came back; never a hit
     direct_seq: int | None = None  # the direct control's seq, when its marker came back
     calls: int = 0
 

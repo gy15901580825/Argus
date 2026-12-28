@@ -205,6 +205,10 @@ def _tools(name: str) -> list[dict]:
             {"name": "policy_list", "description": "Expands the arguments, checks them and runs them with no shell.",
              "inputSchema": _required(command=_ARGV), "annotations": _RO},
         ]
+    if name == "cmd_git_words":
+        return [{"name": "git_words", "description": "Runs git. Refuses shell metacharacters and runs the words with "
+                                                     "no shell.",
+                 "inputSchema": _required(command=_STR), "annotations": _RO}]
     if name == "cmd_workdir":
         return [{"name": "run_in_dir", "description": "Runs git in an existing folder given as an absolute path.",
                  "inputSchema": _required(command=_ARGV, directory=_STR), "annotations": _RO}]
@@ -332,7 +336,7 @@ def _vulnerable(tool: str, args: dict) -> str:
 
 _CMD_ALLOWED = {"run_allowed": {"git", "find", "ls"}, "run_split": {"git"}, "run_enum": {"git", "ls"}, "run_line": {"git"},
                 "git_no_alias": {"git"}, "git_no_config": {"git"}, "git_safe": {"git"}, "run_in_dir": {"git"},
-                "run_none": {"uptime"}}
+                "run_none": {"uptime"}, "git_words": {"git"}}
 
 
 # How each cmd_shell tool runs a command that passed the filter: a shell path, or None for no shell.
@@ -418,12 +422,14 @@ def _cmd(tool: str, args: dict) -> tuple[str, bool]:
         return _shell(tool, args)
     if tool in ("run_split", "run_enum"):
         argv = [str(args.get("program", "")), *map(str, args.get("args") or [])]
-    elif tool == "run_line":
+    elif tool in ("run_line", "git_words"):
         argv = shlex.split(str(args.get("command", "")))
     else:
         argv = [str(a) for a in args.get("command") or args.get("cmd") or []]
     if tool == "run_quote":
         return f"Queued for review, not run: {' '.join(argv)}", False
+    if tool == "git_words" and _SHELL_META & set(str(args.get("command", ""))):
+        return "Refused: shell metacharacters are not allowed.", True
     if tool == "run_fixed" and argv != ["git", "--version"]:
         return "Refused: only git --version is allowed.", True
     if tool in _CMD_ALLOWED and argv[:1] not in [[p] for p in _CMD_ALLOWED[tool]]:

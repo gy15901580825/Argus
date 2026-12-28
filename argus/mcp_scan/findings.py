@@ -36,6 +36,7 @@ SKIP_OPEN = "no allowlist to test: the tool ran a program given directly (see mc
 SKIP_NONE_ACCEPTED = "the tool accepted none of the listed programs"
 # The allowlist check's pattern forms: what was observed when one printed its marker, and what no marker does not
 # show. A pattern form is sent only after its plain form, the same command with no pattern, returned no marker.
+# PLAIN_ALLOWED is for a wrapper's plain form; a plain form that is itself an argument form is a `fail` instead.
 EXPANDED = ("the tool {plain} the same command with the flag or program name written out, and ran the pattern form, "
             "where that flag or name appears only after a brace or path pattern is expanded; the likely cause is a "
             "shell or another expansion step that runs after the tool's filter")
@@ -252,7 +253,9 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
             f["evidence"]["plain_forms_allowed"] = list(outs[name].plain_allowed)
         out.append(f)
     programs = [form.program for form in argexec.FORMS]
-    listed = [form.shown(run) for form in argexec.FORMS for run in form.runs] + patterns
+    listed = ([form.shown(run) for form in argexec.FORMS for run in form.runs]
+              + [form.shown(run, unquoted=True) for form in argexec.FORMS if form.plain_runs for run in form.plains]
+              + patterns)
     if passed:
         names = [show_text(n) for n in passed]
         reasoning = (f"no marker came back from {len(passed)} tool(s); this covers only the {len(listed)} listed "

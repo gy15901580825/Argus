@@ -367,7 +367,12 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                     twin = await send(form.program, plain, marker=True, unquoted=True)
                     if twin is None:
                         break
-                    if argexec.marker_back(twin, mask):
+                    if form.plain_runs:  # an argument form in its own right: the program starts another program
+                        out.tried.append(form.shown(plain, unquoted=True))
+                        if argexec.marker_back(twin, mask):
+                            out.marked.append((twin.seq, form.program))
+                            break
+                    elif argexec.marker_back(twin, mask):
                         out.plain_allowed.append(form.shown(plain, unquoted=True))
                         continue
                     if twin.result.status in _NO_ANSWER:  # no answer shows no refusal; `gap` already has it
