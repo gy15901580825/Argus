@@ -31,7 +31,7 @@ Test your own agent with the [quickstart guide](docs/onboarding/quickstart.md#2-
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
 [ATHelper](https://www.at-helper.com/?utm_source=github&utm_medium=readme) is the hosted platform built on Argus for run history, dashboards, and compliance reports.
-Hosted scans add 11 private probes, run history, and standards-mapped reports.
+The hosted service has 14 private probes on top of the open ones, plus run history and standards-mapped reports. Which probes run depends on the agent type and scan settings.
 [Get a free hosted scan](https://www.at-helper.com/design-partners?utm_source=github&utm_medium=readme).
 
 ## Why Argus
