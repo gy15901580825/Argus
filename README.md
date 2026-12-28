@@ -1,4 +1,13 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/argus-icon-dark.svg">
+    <img src="docs/assets/argus-icon-light.svg" alt="Argus logo" width="128">
+  </picture>
+</p>
+
 # Argus
+
+**Attack your AI agent before someone else does.**
 
 Argus shows teams building AI agents where their agents fail security tests.
 
@@ -11,14 +20,11 @@ pip install argus-probe
 argus-probe quickstart
 ```
 
-The demo needs no API key. It wrote `argus-quickstart.html` about 11 seconds
-after install on one clean Linux container.
+The demo needs no API key. It took about a minute from scratch on one clean
+Linux container. Most of that time went to the download (about 100 MB).
 
-The demo run had 7 failed, 9 passed, and 2 skipped probes.
-
-- Pip offers an upgrade? You can continue to the quickstart.
 - PowerShell blocks activation? Follow the [Windows activation steps](docs/onboarding/windows.md#1-install-the-cli).
-- The demo reports failures? Open `argus-quickstart.html` to see what the demo agent did.
+- The demo agent is insecure on purpose, so some probes are expected to fail. Open `argus-quickstart.html` to see what the demo agent did.
 
 Test your own agent with the [quickstart guide](docs/onboarding/quickstart.md#2-generate-a-target-spec).
 
