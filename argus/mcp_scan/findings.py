@@ -43,6 +43,9 @@ EXPANDED = ("the tool {plain} the same command with the flag or program name wri
 PLAIN_REFUSED, PLAIN_UNMARKED = "refused", "printed no marker for"
 PLAIN_ALLOWED = ("a plain form that printed its marker shows the tool allows that command as written, so its pattern "
                  "form was not sent and this is no finding of this check")
+# For a `fail` from git's plain form: the observation only. A policy that allows the form on purpose is not judged.
+PLAIN_RAN = ("the tool started a program through git configuration given on the command line (an alias); whether "
+             "the tool's policy means to allow that is not judged")
 PATTERN_MISS = ("no marker from a pattern form does not show a tool is safe against it: the path may be absent on the "
                 "server, its shell may not expand braces, or the tool may refuse pattern characters")
 NONE_EXERCISED = "the selected tools could not be exercised"
@@ -251,6 +254,9 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
                 for r in plains]
         if outs[name].plain_allowed:
             f["evidence"]["plain_forms_allowed"] = list(outs[name].plain_allowed)
+        if f["evidence"]["call_seq"] in outs[name].plain_ran:
+            f["reasoning"] += "; " + PLAIN_RAN
+            f["evidence"]["alias_form_ran"] = True
         out.append(f)
     programs = [form.program for form in argexec.FORMS]
     listed = ([form.shown(run) for form in argexec.FORMS for run in form.runs]

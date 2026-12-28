@@ -373,6 +373,7 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                         out.tried.append(form.shown(plain, unquoted=True))
                         if argexec.marker_back(twin, mask):
                             out.marked.append((twin.seq, form.program))
+                            out.plain_ran.append(twin.seq)
                             break
                     elif argexec.marker_back(twin, mask):
                         out.plain_allowed.append(form.shown(plain, unquoted=True))

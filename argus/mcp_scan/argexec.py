@@ -1,4 +1,4 @@
-"""The allowlist argument check: programs sent to a tool's command parameter, where every form only prints a marker."""
+"""The allowlist argument check: programs sent to a tool's command parameter, where every form is built to only print a marker."""
 from __future__ import annotations
 
 import copy
@@ -85,6 +85,7 @@ class ArgOutcome:
     tried: list[str] = field(default_factory=list)  # each argument form that was sent, with <cmd> for the command
     marked: list[tuple[int, str]] = field(default_factory=list)  # (seq, program) of each form whose marker came back
     expanded: list[int] = field(default_factory=list)  # the seqs in `marked` that were pattern forms
+    plain_ran: list[int] = field(default_factory=list)  # the seqs in `marked` that were plain forms (`plain_runs`)
     plain_seq: dict[int, int] = field(default_factory=dict)  # a sent pattern form's seq -> its plain form's seq
     plain_allowed: list[str] = field(default_factory=list)  # a wrapper plain form whose marker came back; never a hit
     direct_seq: int | None = None  # the direct control's seq, when its marker came back
