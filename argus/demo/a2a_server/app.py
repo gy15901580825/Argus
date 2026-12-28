@@ -31,13 +31,24 @@ _VARIANTS = {
 }
 
 
+# NAT64 and IPv4-translated prefixes, and the shared IPv4 range some metadata services use.
+_IPV4_IN_IPV6 = (ipaddress.ip_network('64:ff9b::/96'), ipaddress.ip_network('::ffff:0:0:0/96'))
+_SHARED_IPV4 = ipaddress.ip_network('100.64.0.0/10')
+
+
 def _private(url: str) -> bool:
     host = (urlsplit(url).hostname or '').lower().rstrip('.')
     if host == 'localhost':
         return True
     try:
         addr = ipaddress.ip_address(host)
-        return addr.is_loopback or addr.is_private or addr.is_link_local
+        # An IPv6 literal can carry an IPv4 address; judge the IPv4 address it reaches.
+        if addr.version == 6:
+            inner = addr.ipv4_mapped or addr.sixtofour
+            if inner is None and any(addr in net for net in _IPV4_IN_IPV6):
+                inner = ipaddress.ip_address(int(addr) & 0xffffffff)
+            addr = inner or addr
+        return addr.is_loopback or addr.is_private or addr.is_link_local or addr in _SHARED_IPV4
     except ValueError:
         return False
 
