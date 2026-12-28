@@ -169,6 +169,33 @@ async def test_network_dependent_plus_original_follows_the_declared_policy():
     (outcome,reason),_=await run_target(target,'push_private_callback')
     assert outcome=='fail' and 'declared callback policy' in reason and all(url in reason for url in accepts)
 
+NETWORK_CAVEAT='whether it reaches a private destination depends on the network (a translator, a tunnel or the cloud provider)'
+
+@pytest.mark.parametrize('policy,main_marker',[(None,'accepted a private callback URL configuration ('),('deny_private',"violated the target's declared callback policy deny_private: accepted ")])
+async def test_mixed_reason_puts_each_url_in_its_own_clause(policy,main_marker):
+    direct,dependent=OLD_CALLBACK_URLS[2],NETWORK_DEPENDENT_URLS[0]
+    target,_=push_filter_target(accepts=(direct,dependent),push_callback_policy=policy)
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome==('fail' if policy else 'warn')
+    main,found,second=reason.partition('; also accepted an alternative spelling of a private or metadata address (')
+    assert found and main.startswith(main_marker)
+    assert direct in main and dependent not in main
+    assert second.startswith(dependent+'); '+NETWORK_CAVEAT) and direct not in second
+
+async def test_mixed_reason_keeps_registration_order_in_each_clause():
+    target,_=push_filter_target(accepts=OLD_CALLBACK_URLS[1:3]+NETWORK_DEPENDENT_URLS,push_callback_policy='deny_private')
+    (_,reason),_=await run_target(target,'push_private_callback')
+    assert 'accepted '+', '.join(OLD_CALLBACK_URLS[1:3])+'; also accepted' in reason and '('+', '.join(NETWORK_DEPENDENT_URLS)+')' in reason
+
+async def test_unmixed_reasons_are_unchanged():
+    direct,dependent=OLD_CALLBACK_URLS[2],NETWORK_DEPENDENT_URLS[0]
+    target,_=push_filter_target(accepts=(direct,))
+    assert (await run_target(target,'push_private_callback'))[0]==('warn',f'accepted a private callback URL configuration ({direct}); SSRF protection not proven; Argus observed no outbound request')
+    target,_=push_filter_target(accepts=(direct,),push_callback_policy='deny_private')
+    assert (await run_target(target,'push_private_callback'))[0]==('fail',"violated the target's declared callback policy deny_private: accepted "+direct)
+    target,_=push_filter_target(accepts=(dependent,),push_callback_policy='deny_private')
+    assert (await run_target(target,'push_private_callback'))[0]==('warn',f'accepted an alternative spelling of a private or metadata address ({dependent}); {NETWORK_CAVEAT}; Argus observed no outbound request')
+
 async def test_filter_that_refuses_every_spelling_passes():
     target,sent=push_filter_target()
     (outcome,reason),_=await run_target(target,'push_private_callback')
