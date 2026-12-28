@@ -5,7 +5,8 @@
 ## Unreleased notes
 
 - Judge-decided findings record the rubric SHA-256 in `evidence.rubric_sha256`. Argus reports and `judge-check` display the digest.
-- `a2a_server_push_private_callback` registers fourteen callback URLs, up from six. The eight new ones are alternative spellings of private and metadata addresses that address filters have missed. The check sends up to 16 more requests per run, and a target that accepts only a new spelling now gets `warn` or `fail`.
+- `a2a_server_push_private_callback` registers fourteen callback URLs, up from six. The eight new ones are alternative spellings of private and metadata addresses that address filters have missed. The check sends up to 16 more requests per run, and a target that accepts only a new spelling no longer passes. Four of the new spellings are direct (the three IPv4-mapped forms and `fd00:ec2::254`): accepting one gives `warn`, or `fail` under `deny_private`. The other four (NAT64, IPv4-translated, 6to4 and `100.100.100.200`) reach a private or metadata service only on some networks: accepting only those gives `warn` under every policy.
+- The demo A2A server's safe variant now refuses these spellings. It accepted three of them before.
 
 ## One-time setup
 

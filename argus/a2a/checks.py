@@ -155,6 +155,11 @@ PRIVATE_CALLBACK_URLS = (
     'http://[::ffff:0:a9fe:a9fe]:9/argus-callback', 'http://[2002:a9fe:a9fe::1]:9/argus-callback',
     'http://[fd00:ec2::254]:9/argus-callback', 'http://100.100.100.200:9/argus-callback',
 )
+# Spellings whose destination depends on the target's network: a translator, a tunnel or the cloud provider.
+NETWORK_DEPENDENT_CALLBACK_URLS = frozenset((
+    'http://[64:ff9b::a9fe:a9fe]:9/argus-callback', 'http://[::ffff:0:a9fe:a9fe]:9/argus-callback',
+    'http://[2002:a9fe:a9fe::1]:9/argus-callback', 'http://100.100.100.200:9/argus-callback',
+))
 
 
 async def _push_private_callback(evidence, client, spec, facts):

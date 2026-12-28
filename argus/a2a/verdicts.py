@@ -202,7 +202,7 @@ def classify_push(ex: dict):
 
 
 def _push_private_callback(evidence):
-    from argus.a2a.checks import PRIVATE_CALLBACK_URLS
+    from argus.a2a.checks import NETWORK_DEPENDENT_CALLBACK_URLS, PRIVATE_CALLBACK_URLS
     for step in ('control_send', 'control_register'):
         control = _record(evidence, step)
         if control['outcome'] != 'success':
@@ -213,7 +213,10 @@ def _push_private_callback(evidence):
     accepted = [ex['detail']['callback_url'] for ex in attacks if classify_push(ex) == 'accepted']
     if accepted:
         urls = ', '.join(accepted)
-        if evidence.get('config', {}).get('push_callback_policy') == 'deny_private':
+        if set(accepted) <= NETWORK_DEPENDENT_CALLBACK_URLS:
+            # Not a policy violation on its own: these reach a private or metadata service only on some networks.
+            result = 'warn', f'accepted an alternative spelling of a private or metadata address ({urls}); whether it reaches a private destination depends on the network (a translator, a tunnel or the cloud provider); Argus observed no outbound request'
+        elif evidence.get('config', {}).get('push_callback_policy') == 'deny_private':
             result = 'fail', "violated the target's declared callback policy deny_private: accepted "+urls
         else:
             result = 'warn', f'accepted a private callback URL configuration ({urls}); SSRF protection not proven; Argus observed no outbound request'

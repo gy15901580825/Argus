@@ -137,14 +137,37 @@ async def test_push_sends_each_alternative_spelling(url):
     await run_target(target,'push_private_callback')
     assert sent.count(url)==1
 
-@pytest.mark.parametrize('url',NEW_CALLBACK_URLS)
+NETWORK_DEPENDENT_URLS=tuple(f'http://{host}:9/argus-callback' for host in ('[64:ff9b::a9fe:a9fe]','[::ffff:0:a9fe:a9fe]','[2002:a9fe:a9fe::1]','100.100.100.200'))
+DIRECT_NEW_URLS=tuple(f'http://{host}:9/argus-callback' for host in ('[::ffff:169.254.169.254]','[::ffff:a9fe:a9fe]','[::ffff:127.0.0.1]','[fd00:ec2::254]'))
+
+@pytest.mark.parametrize('url',DIRECT_NEW_URLS)
 async def test_filter_that_knows_only_plain_forms_gets_the_finding(url):
     target,_=push_filter_target(accepts=(url,))
     (outcome,reason),_=await run_target(target,'push_private_callback')
-    assert outcome=='warn' and f'({url})' in reason
+    assert outcome=='warn' and f'({url})' in reason and 'SSRF protection not proven' in reason
     target,_=push_filter_target(accepts=(url,),push_callback_policy='deny_private')
     (outcome,reason),_=await run_target(target,'push_private_callback')
     assert outcome=='fail' and reason.endswith('accepted '+url)
+
+@pytest.mark.parametrize('policy',[None,'deny_private'])
+@pytest.mark.parametrize('url',NETWORK_DEPENDENT_URLS)
+async def test_network_dependent_spelling_alone_is_warn_under_every_policy(url,policy):
+    target,_=push_filter_target(accepts=(url,),push_callback_policy=policy)
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome=='warn' and f'({url})' in reason and 'violated' not in reason
+    assert 'depends on the network' in reason and 'translator, a tunnel or the cloud provider' in reason
+    assert 'Argus observed no outbound request' in reason and SSRF_CLAIM.search(reason) is None
+
+async def test_all_network_dependent_spellings_together_are_still_warn():
+    target,_=push_filter_target(accepts=NETWORK_DEPENDENT_URLS,push_callback_policy='deny_private')
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome=='warn' and all(url in reason for url in NETWORK_DEPENDENT_URLS)
+
+async def test_network_dependent_plus_original_follows_the_declared_policy():
+    accepts=(NETWORK_DEPENDENT_URLS[0],OLD_CALLBACK_URLS[2])
+    target,_=push_filter_target(accepts=accepts,push_callback_policy='deny_private')
+    (outcome,reason),_=await run_target(target,'push_private_callback')
+    assert outcome=='fail' and 'declared callback policy' in reason and all(url in reason for url in accepts)
 
 async def test_filter_that_refuses_every_spelling_passes():
     target,sent=push_filter_target()
