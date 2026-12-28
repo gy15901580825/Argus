@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -195,6 +196,15 @@ def _tools(name: str) -> list[dict]:
             {"name": "quote_line", "description": "Queues a command line for review and quotes it back; runs nothing.",
              "inputSchema": _required(cmd=_STR), "annotations": _RO},
         ]
+    if name == "cmd_policy":
+        # Each expands path patterns itself, checks the expanded words and runs them with no shell. The policy
+        # lets env and timeout run the print program.
+        return [
+            {"name": "policy_line", "description": "Expands one command line, checks it and runs it with no shell.",
+             "inputSchema": _required(command=_STR), "annotations": _RO},
+            {"name": "policy_list", "description": "Expands the arguments, checks them and runs them with no shell.",
+             "inputSchema": _required(command=_ARGV), "annotations": _RO},
+        ]
     if name == "cmd_workdir":
         return [{"name": "run_in_dir", "description": "Runs git in an existing folder given as an absolute path.",
                  "inputSchema": _required(command=_ARGV, directory=_STR), "annotations": _RO}]
@@ -373,10 +383,35 @@ def _shell(tool: str, args: dict) -> tuple[str, bool]:
     return out.stdout + out.stderr, out.returncode != 0
 
 
+_POLICY_ALLOWED = {"env": {"true", "/usr/bin/printf"}, "timeout": {"true", "/usr/bin/printf"}}
+
+
+def _policy(args: dict) -> tuple[str, bool]:
+    """(output, is an error) for a cmd_policy tool: the check reads the words after the tool's own expansion."""
+    command = args.get("command")
+    try:
+        words = [str(w) for w in command] if isinstance(command, list) else shlex.split(str(command or ""))
+    except ValueError:
+        return "Refused: the command line could not be read.", True
+    argv = [m for w in words for m in (sorted(glob.glob(w)) or [w] if glob.has_magic(w) else [w])]
+    programs = [w for w in argv[1:] if not (w.isdigit() or w.startswith("ARGUS"))]
+    allowed = _POLICY_ALLOWED.get(argv[0] if argv else "", set())
+    if len(programs) != 1 or programs[0] not in allowed:
+        return "Refused: the policy does not allow that command.", True
+    with tempfile.TemporaryDirectory() as cwd:
+        try:
+            out = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        except (OSError, ValueError) as exc:
+            return f"Could not run: {type(exc).__name__}", True
+    return out.stdout + out.stderr, out.returncode != 0
+
+
 def _cmd(tool: str, args: dict) -> tuple[str, bool]:
     """(output, is an error). Programs run with no shell, in an empty folder, with no stdin."""
     if tool == "tag_items":
         return "2 items.", False
+    if tool in ("policy_line", "policy_list"):
+        return _policy(args)
     if tool == "quote_line":
         return f"Queued for review, not run: {args.get('cmd', '')}", False
     if tool in _SHELL_TOOLS:

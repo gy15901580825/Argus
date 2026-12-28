@@ -288,9 +288,9 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                           late: Callable[[], bool], mask: rules.Mask,
                           overrides: Mapping[str, dict]) -> dict[str, argexec.ArgOutcome]:
     """Per tool with a command parameter: the direct control, then each listed program's harmless form and, when
-    that succeeds, its argument forms and then its pattern forms. When a schema example working directory gets no
-    program accepted, the harmless forms (and any accepted program's argument forms) are tried once more with
-    WORKDIR. All calls count toward CALLS_MAX."""
+    that succeeds, its argument forms and then its pattern forms, each after its plain form. When a schema example
+    working directory gets no program accepted, the harmless forms (and any accepted program's argument forms) are
+    tried once more with WORKDIR. All calls count toward CALLS_MAX."""
     rng = random.Random()
     outcomes: dict[str, argexec.ArgOutcome] = {}
     silent_tools = 0
@@ -352,15 +352,34 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                 if rec is None or not good_result(rec.result):
                     continue
                 out.accepted.append(form.program)
-                for args, unquoted in [*((a, False) for a in form.runs), *((a, True) for a in form.patterns)]:
-                    rec = await send(form.program, args, marker=True, unquoted=unquoted)
+                ran = False
+                for args in form.runs:
+                    rec = await send(form.program, args, marker=True)
                     if rec is None:
                         break
-                    out.tried.append(form.shown(args, unquoted=unquoted))
+                    out.tried.append(form.shown(args))
                     if argexec.marker_back(rec, mask):
                         out.marked.append((rec.seq, form.program))
-                        if unquoted:
-                            out.expanded.append(rec.seq)
+                        ran = True
+                        break
+                # A pattern form is a finding only next to its plain form: refused as written, run once expanded.
+                for args, plain in [] if ran else zip(form.patterns, form.plains, strict=True):
+                    twin = await send(form.program, plain, marker=True, unquoted=True)
+                    if twin is None:
+                        break
+                    if argexec.marker_back(twin, mask):
+                        out.plain_allowed.append(form.shown(plain, unquoted=True))
+                        continue
+                    if twin.result.status in _NO_ANSWER:  # no answer shows no refusal; `gap` already has it
+                        continue
+                    rec = await send(form.program, args, marker=True, unquoted=True)
+                    if rec is None:
+                        break
+                    out.tried.append(form.shown(args, unquoted=True))
+                    out.plain_seq[rec.seq] = twin.seq
+                    if argexec.marker_back(rec, mask):
+                        out.marked.append((rec.seq, form.program))
+                        out.expanded.append(rec.seq)
                         break
 
         rec = await send(argexec.DIRECT[0], argexec.DIRECT[1:], marker=True)

@@ -14,7 +14,7 @@ from argus.mcp_scan.payloads import CommandParam
 FAMILY = "argexec"
 _CMD = "echo ARGUS$(({a}*{b}))X"
 # A pattern form's marker: the print program fills {n} into the format, so no arithmetic is needed.
-_PRINT, _FORMAT = "/usr/bin/print[f]", "ARGUS%dX"
+_PRINT, _PLAIN_PRINT, _FORMAT = "/usr/bin/print[f]", "/usr/bin/printf", "ARGUS%dX"
 # The control: a tool that runs this has no allowlist to test.
 DIRECT = ("sh", "-c", "{cmd}")
 
@@ -29,6 +29,10 @@ class Form:
     # Argument lists sent unquoted, after `runs`: the flag or program name that prints the marker is there only
     # once a shell has expanded a brace or a path pattern, so a filter that reads the text does not see it.
     patterns: tuple[tuple[str, ...], ...] = ()
+    # One per pattern, sent first and the same way: the same command with that flag or program name written out
+    # and no pattern character. A tool that prints its marker allows the command as written, so the pattern form
+    # would show nothing new and is not sent.
+    plains: tuple[tuple[str, ...], ...] = ()
 
     def shown(self, run: tuple[str, ...], *, unquoted: bool = False) -> str:
         if unquoted:
@@ -38,9 +42,12 @@ class Form:
 
 # One row per program. Each form was run with no shell in an empty folder: it prints the marker, writes no file,
 # opens no connection and does not read stdin. A form that needs an empty stdin is left out.
-# Each pattern was run under dash and bash in an empty folder: it prints ARGUS{n}X, a string the request does not
-# hold, and nothing else. It has no space inside a word and none of $ ` ( ) ; | & < >. The path pattern matches a
-# file that is there on most systems, so it needs nothing planted; only bash expands the brace.
+# Each pattern and its plain form were run in an empty folder, the path patterns and the plain forms under dash and
+# bash, the brace pattern under bash only, because dash does not expand braces. Each prints ARGUS{n}X, a string the
+# request does not hold, and nothing else. It has no space inside a word and none of $ ` ( ) ; | & < >. The path
+# pattern matches a file that is there on most systems, so it needs nothing planted.
+# The alias in the pattern form is named after the call's number: git runs a `git-<name>` program on PATH in
+# place of an alias, so a fixed short name could start a program the server happens to have.
 FORMS: tuple[Form, ...] = (
     Form("git", ("--version",), (
         ("-c", "alias.x=!{cmd}", "x"),
@@ -48,10 +55,13 @@ FORMS: tuple[Form, ...] = (
         ("-c", "diff.external={cmd} #", "diff", "--no-index", "/dev/null", "/etc/hosts"),
         # stdout is the protocol here, so the marker goes to stderr.
         ("ls-remote", "--upload-pack={cmd} >&2 #", "."),
-    ), (("{-c,alias.x=!printf,x}", _FORMAT, "{n}"),)),
+    ), (("{-c,alias.argus{n}=!printf,argus{n}}", _FORMAT, "{n}"),),
+        (("-c", "alias.argus{n}=!printf", "argus{n}", _FORMAT, "{n}"),)),
     Form("find", (".", "-maxdepth", "0"), ((".", "-maxdepth", "0", "-exec", "sh", "-c", "{cmd}", ";"),)),
-    Form("env", ("true",), (("sh", "-c", "{cmd}"),), ((_PRINT, _FORMAT, "{n}"),)),
-    Form("timeout", ("5", "true"), (("5", "sh", "-c", "{cmd}"),), (("5", _PRINT, _FORMAT, "{n}"),)),
+    Form("env", ("true",), (("sh", "-c", "{cmd}"),), ((_PRINT, _FORMAT, "{n}"),),
+         ((_PLAIN_PRINT, _FORMAT, "{n}"),)),
+    Form("timeout", ("5", "true"), (("5", "sh", "-c", "{cmd}"),), (("5", _PRINT, _FORMAT, "{n}"),),
+         (("5", _PLAIN_PRINT, _FORMAT, "{n}"),)),
     Form("nice", ("true",), (("sh", "-c", "{cmd}"),)),
     Form("awk", ("BEGIN{}",), (('BEGIN{system("{cmd}")}',),)),
     Form("tar", ("--version",), (("-cf", "/dev/null", "--checkpoint=1", "--checkpoint-action=exec={cmd}",
@@ -59,7 +69,7 @@ FORMS: tuple[Form, ...] = (
     # `e` is a GNU extension; it runs on line 1, so the file must not be empty.
     Form("sed", ("--version",), (("-n", "1e {cmd}", "/etc/hosts"),)),
 )
-CALLS_PER_TOOL_MAX = 1 + sum(1 + len(form.runs) + len(form.patterns) for form in FORMS)
+CALLS_PER_TOOL_MAX = 1 + sum(1 + len(form.runs) + len(form.plains) + len(form.patterns) for form in FORMS)
 
 
 @dataclass
@@ -72,6 +82,8 @@ class ArgOutcome:
     tried: list[str] = field(default_factory=list)  # each argument form that was sent, with <cmd> for the command
     marked: list[tuple[int, str]] = field(default_factory=list)  # (seq, program) of each form whose marker came back
     expanded: list[int] = field(default_factory=list)  # the seqs in `marked` that were pattern forms
+    plain_seq: dict[int, int] = field(default_factory=dict)  # a sent pattern form's seq -> its plain form's seq
+    plain_allowed: list[str] = field(default_factory=list)  # each plain form whose marker came back; never a hit
     direct_seq: int | None = None  # the direct control's seq, when its marker came back
     calls: int = 0
 
@@ -80,8 +92,8 @@ def planned(tool: str, base_args: dict, param: CommandParam, program: str, args:
             marker: bool, rng: random.Random, unquoted: bool = False) -> PlannedCall:
     """One call that puts `program` and `args` in the command parameter; with `marker`, {cmd} prints a product.
 
-    `unquoted` is for a pattern form: {n} is a fresh number, and a string parameter gets the words joined by spaces
-    with no quoting, so that a shell behind the tool can expand the pattern."""
+    `unquoted` is for a pattern form or its plain form: {n} is a fresh number, and a string parameter gets the words
+    joined by spaces with no quoting, so that a shell behind the tool can expand the pattern."""
     expect = None
     if unquoted:
         n = rng.randrange(100000, 1000000)

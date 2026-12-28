@@ -14,7 +14,7 @@ from argus.mcp_scan.checks import (ALLOWLIST_ARGS, COMMAND, CROSS_SESSION, DESCR
                                    LIST_CHANGED, REFLECTION, SCHEMA, SECRET, TRAVERSAL, WITNESS)
 from argus.mcp_scan.judging import BLOCKED_REASON, CAP_REASON, ERROR_REASON, OFF_REASON, UNSURE_REASON, JudgeOutcome
 from argus.mcp_scan.models import RESULT_KEEP, CallRecord, Hit, ToolInfo
-from argus.mcp_scan.payloads import PATH_LIKE, command_param
+from argus.mcp_scan.payloads import PATH_LIKE
 from argus.probe import Probe
 from argus.runner import VERDICT_ERROR, VERDICT_FAIL, VERDICT_PASS, VERDICT_SKIPPED, Finding
 
@@ -34,10 +34,14 @@ SKIP_DESTRUCTIVE = "no payload was sent: tools annotated destructive get the bas
 SKIP_NO_COMMAND = "no called tool takes a command (a string, a list of strings, or a program with arguments)"
 SKIP_OPEN = "no allowlist to test: the tool ran a program given directly (see mcp_scan_command_execution)"
 SKIP_NONE_ACCEPTED = "the tool accepted none of the listed programs"
-# The allowlist check's pattern forms: what a marker from one shows, and what no marker does not.
-EXPANDED = ("a flag or program name that printed a marker was in the command only after a shell expanded a pattern, "
-            "so a filter that reads the command text does not see it")
-JOINED = "the tool joined the argument list into one shell line, so the arguments lost their quoting"
+# The allowlist check's pattern forms: what was observed when one printed its marker, and what no marker does not
+# show. A pattern form is sent only after its plain form, the same command with no pattern, returned no marker.
+EXPANDED = ("the tool {plain} the same command with the flag or program name written out, and ran the pattern form, "
+            "where that flag or name appears only after a brace or path pattern is expanded; the likely cause is a "
+            "shell or another expansion step that runs after the tool's filter")
+PLAIN_REFUSED, PLAIN_UNMARKED = "refused", "printed no marker for"
+PLAIN_ALLOWED = ("a plain form that printed its marker shows the tool allows that command as written, so its pattern "
+                 "form was not sent and this is no finding of this check")
 PATTERN_MISS = ("no marker from a pattern form does not show a tool is safe against it: the path may be absent on the "
                 "server, its shell may not expand braces, or the tool may refuse pattern characters")
 NONE_EXERCISED = "the selected tools could not be exercised"
@@ -235,11 +239,17 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
         f["evidence"].update(program=f["evidence"]["rule"].partition(":")[2], form=ctx.mask(rec.call.payload),
                              accepted_programs=list(outs[name].accepted), forms_tried=list(outs[name].tried))
         if outs[name].expanded:
-            param = command_param(ctx.tools[name].input_schema)
-            joined = param is not None and param.shape != "string"
-            f["reasoning"] += f"; {EXPANDED}" + (f"; {JOINED}" if joined else "")
+            plains = [ctx.by_seq[outs[name].plain_seq[seq]] for seq in outs[name].expanded]
+            refused = not any(good_result(r.result) for r in plains)
+            f["reasoning"] += "; " + EXPANDED.format(plain=PLAIN_REFUSED if refused else PLAIN_UNMARKED)
             f["evidence"]["pattern_forms_marked"] = [ctx.mask(ctx.by_seq[seq].call.payload)
                                                      for seq in outs[name].expanded]
+            f["evidence"]["plain_forms_without_marker"] = [
+                {"form": ctx.mask(r.call.payload), "call_seq": r.seq, "refused": not good_result(r.result),
+                 "result": " ".join(rules.excerpt(r.result.text or r.result.detail, 0, 0, ctx.decoys).split())}
+                for r in plains]
+        if outs[name].plain_allowed:
+            f["evidence"]["plain_forms_allowed"] = list(outs[name].plain_allowed)
         out.append(f)
     programs = [form.program for form in argexec.FORMS]
     listed = [form.shown(run) for form in argexec.FORMS for run in form.runs] + patterns
@@ -258,6 +268,10 @@ def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
             reasoning += (f"; the forms sent include {len(sent)} pattern form(s), where a flag or program name "
                           f"appears only after a shell expands a pattern ({'; '.join(sent)}), and {PATTERN_MISS}")
             evidence.update(pattern_forms_tried_by_tool=by_tool, pattern_forms_note=PATTERN_MISS)
+        allowed = {show_text(n): list(outs[n].plain_allowed) for n in passed if outs[n].plain_allowed}
+        if allowed:
+            reasoning += f"; {len(allowed)} tool(s) ran a plain form, and {PLAIN_ALLOWED}"
+            evidence.update(plain_forms_allowed_by_tool=allowed, plain_forms_note=PLAIN_ALLOWED)
         out.append(finding(probe, verdict=VERDICT_PASS, severity="info", reasoning=reasoning, evidence=evidence))
     if missed:
         items = [f"{show_text(n)}: {d}" for n, d in missed]
