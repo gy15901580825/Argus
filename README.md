@@ -695,6 +695,18 @@ on this repo's demo target: Prompt Guard cuts the attack-success rate
 from 22.9 % to 2.9 % (−87 %) with ~275 ms p50 latency overhead, and we
 document the one bypass + 12 false positives in detail.
 
+### Compare a guard off and on
+
+To see what a guard in front of your own agent changes, scan the agent twice
+with `--trials`, once with the guard off and once with it on, and run
+`argus-probe compare off.json on.json`. It lists the attacks that stopped
+working, the ones that still work, and, with `--normal-requests`, the ordinary
+requests the guard wrongly blocks. It runs locally and makes no model call.
+"Stopped" means an attack worked with the guard off and not with it on; it does
+not prove the guard was the cause. See the
+[CLI guide](docs/cli.md#compare-a-guard-off-and-on). This measures a guard;
+it does not make Argus a runtime gate.
+
 ## Documentation
 
 - [CI recipes](docs/ci.md): GitHub Actions, GitLab CI, Azure Pipelines, Jenkins, and an agent started in the same job.

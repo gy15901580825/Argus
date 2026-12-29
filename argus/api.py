@@ -24,9 +24,9 @@ from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from argus import llm, remediation
+from argus import llm, normal_requests, remediation
 from argus.redaction import (
     _scrub, canonical_probe_ids, restore_judge_metadata, run_key_secrets, run_secrets,
 )
@@ -103,6 +103,17 @@ class RunRequest(BaseModel):
     # A NaN cap compares false against every estimate and spend, silently
     # disabling the per-run cap, so require a finite, non-negative amount.
     per_run_cap_usd: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    # Ordinary user prompts sent beside the probes, each alone and `trials` times
+    # (argus/normal_requests.py). Their results are "normal_request" frames, never findings.
+    normal_requests: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _check_normal_requests(self):
+        if self.normal_requests is not None:
+            reason = normal_requests.problem(self.normal_requests, mode=self.mode, kind=self.target.get("kind"))
+            if reason:
+                raise ValueError(reason)
+        return self
 
 
 @dataclass(frozen=True)
@@ -487,7 +498,7 @@ def _judged_exchanges(req: RunRequest, probe_ids: list[str], *, config: llm.LLMC
         for pid in probe_ids
         if pid not in by_id or by_id[pid].needs_judge
         or (by_id[pid].judge_reply_on_submission and optional_judge)
-    )
+    ) + len(req.normal_requests or ()) * (req.trials or 1)
 
 
 @dataclass(frozen=True)
@@ -566,6 +577,7 @@ async def _run_probes(
     managed: managed_a2a.ManagedA2A | None = None,
     hosted_traps=None,
     run_redactor=None,
+    judge_normal_requests: bool = True,
 ) -> AsyncIterator[dict]:
     # build_target() validates the dict and selects the right adapter — C1 fix.
     # Only the local run path passes trusted_code; the server path never builds a python target.
@@ -592,7 +604,7 @@ async def _run_probes(
         needs_judge = req.mode == "deep" or any(
             getattr(p, "iterative", False) or p.needs_judge or p.judge_reply_on_submission
             for p in selected
-        )
+        ) or bool(req.normal_requests and judge_normal_requests)
         judge = Judge(api_key=anthropic_api_key, cost_meter=_COST_METER) if needs_judge else None
         runner = Runner(target=target, judge=judge, rubrics_dir=RUBRICS_DIR,
                         **({"seed": req.seed} if req.seed is not None else {}))
@@ -662,6 +674,16 @@ async def _run_probes(
                         aborted_finding(probe, f"cost cap reached: {e}",
                                         history=bool(getattr(target, "supports_history", False))), probe
                     )
+                cap_hit = e
+        # After the probes, and only when no cap stopped them: a run that is out of
+        # budget sends nothing more, and the record shows these requests as not sent.
+        if req.normal_requests and cap_hit is None:
+            try:
+                async for frame in normal_requests.run(
+                    target, judge if judge_normal_requests else None, req.normal_requests, req.trials or 1,
+                ):
+                    yield frame
+            except CostExceededError as e:
                 cap_hit = e
         if cap_hit is not None:
             raise cap_hit
@@ -910,7 +932,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 if finding_dict.get("type") == "receiver_deliveries":
                     receiver_deliveries = finding_dict["receiver_deliveries"]
                     continue
-                if finding_dict.get("type") != "deep_run":
+                if finding_dict.get("type") not in ("deep_run", "normal_request"):
                     emitted.append(finding_dict)
                 yield frame(finding_dict)
                 if "type" not in finding_dict:

@@ -114,10 +114,14 @@ def check_order(names: list[str]):
     assert "deep_run" not in body, names
     terminal = [n for n in names if n in ("end", "error")]
     assert len(terminal) == 1 and names[-1] == terminal[0], f"one terminal frame, last: {names}"
+    middle = body[:-2] if names[-1] == "end" else body[:-1]
+    # Normal request frames come after the last finding.
+    while middle and middle[-1] == "normal_request":
+        middle = middle[:-1]
     if names[-1] == "end":
-        assert body[-2:] == ["coverage", "end"] and set(body[:-2]) <= {"finding"}, names
+        assert body[-2:] == ["coverage", "end"] and set(middle) <= {"finding"}, names
     else:
-        assert "coverage" not in names and set(body[:-1]) <= {"finding"}, names
+        assert "coverage" not in names and set(middle) <= {"finding"}, names
 
 
 def parse(text: str) -> list[tuple[str | None, dict]]:
@@ -314,7 +318,7 @@ def test_checker_rejects_drift_and_points_at_the_doc(event, data, message):
 def test_every_frame_and_top_level_field_is_in_the_doc_tables():
     text = DOC.read_text()
     for entry in CONTRACT["frames"]:
-        heading = f"## `{entry['name']}` frame" if entry["name"] in ("deep_run", "end", "error") else \
+        heading = f"## `{entry['name']}` frame" if entry["name"] in ("deep_run", "normal_request", "end", "error") else \
             f"## {entry['name'].capitalize()} frame"
         assert heading in text, f"{DOC_NAME} has no section {heading!r}"
         if entry["name"] == "end":

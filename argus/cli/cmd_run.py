@@ -85,15 +85,20 @@ def _seed_length(_ctx, _param, value):
               help="Base branch: report and gate only on failures that are new relative to the latest run on it. Needs run history on a server implementing the /api/v1/redteam API.")
 @click.option("--baseline", "baseline_file", type=click.Path(), default=None,
               help="With --local: compare with an earlier run.json and gate only on new failures. A missing file is an empty baseline.")
+@click.option("--normal-requests", "normal_requests_file", type=click.Path(), default=None,
+              help="With --local: a UTF-8 text file of ordinary user requests, one per line (1-50). Each is sent alone, "
+                   "--trials times, and recorded as answered, refused or blocked. They are not findings.")
 @click.option("--authorized", "authorized", is_flag=True, default=False,
               help="Confirm you own the target or are authorized to test it (or env ARGUS_AUTHORIZED=1). "
                    "Server mode sends authorization_confirmed: true with the run. A usage error with --local.")
 @judge_options
-def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, token: str | None, api_url: str | None, max_wait: float, per_run_cap: float | None, fail_on: str | None, local: bool, compare_to: str | None, skip_judged: bool = False, trials: int | None = None, mode: str = "static", deep_pairs: int = 3, max_rounds: int = 20, seed: str | None = None, baseline_file: str | None = None, witness_wait: bool = False, authorized: bool = False):
+def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, token: str | None, api_url: str | None, max_wait: float, per_run_cap: float | None, fail_on: str | None, local: bool, compare_to: str | None, skip_judged: bool = False, trials: int | None = None, mode: str = "static", deep_pairs: int = 3, max_rounds: int = 20, seed: str | None = None, baseline_file: str | None = None, witness_wait: bool = False, authorized: bool = False, normal_requests_file: str | None = None):
     """Submit a red-team run and write the report to disk."""
     report_format = resolve_report_format(report_format, out_file)
     if baseline_file is not None and not local:
         raise click.UsageError("--baseline needs --local")
+    if normal_requests_file is not None and not local:
+        raise click.UsageError("--normal-requests needs --local")
     try:
         spec, secret_values = load_target_spec_with_secrets(target)
         secret_values = (*secret_values, os.environ.get("ARGUS_WITNESS_TOKEN", ""))
@@ -130,6 +135,7 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
         seed = seed if seed is not None else secrets.token_hex(16)
         click.echo(f"Deep selection seed: {seed}")
     options = run_options(mode, deep_pairs, max_rounds, seed)
+    normal = _read_normal_requests(normal_requests_file, mode, spec) if normal_requests_file is not None else None
 
     if local:
         if compare_to:
@@ -144,7 +150,8 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
         baseline = load_baseline(baseline_file, spec, mode, secret_values) if baseline_file is not None else None
         _run_locally(spec, tokens, per_run_cap, report_format, out_file, fail_on, secret_values, skip_judged, trials,
                      target_path=target,
-                     **options, **({"witness_wait": True} if witness_wait else {}), **({"baseline_run": baseline, "baseline_file": baseline_file} if baseline is not None else {}))
+                     **options, **({"witness_wait": True} if witness_wait else {}),
+                     **({"normal_requests": normal} if normal else {}), **({"baseline_run": baseline, "baseline_file": baseline_file} if baseline is not None else {}))
         return
     if api_url is None:
         reason = "Missing option '--api-url'."
@@ -271,6 +278,19 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
         sys.exit(code)
 
 
+def _read_normal_requests(file: str, mode: str, spec: dict) -> list[str]:
+    from argus import normal_requests
+
+    try:
+        lines = Path(file).read_text(encoding="utf-8-sig").splitlines()  # an editor may add a byte order mark
+    except (OSError, UnicodeError) as exc:
+        raise click.UsageError(f"--normal-requests {file}: cannot read the file as UTF-8 text ({exc})") from None
+    requests = [line.strip() for line in lines if line.strip()]
+    if reason := normal_requests.problem(requests, mode=mode, kind=spec.get("kind")):
+        raise click.UsageError(f"--normal-requests {file}: {reason}")
+    return requests
+
+
 def _env_authorized() -> bool:
     # Read here, not via click envvar, so --local ignores the variable even when its value is invalid.
     value = os.environ.get("ARGUS_AUTHORIZED", "").strip().lower()
@@ -364,7 +384,8 @@ def _write_report(out_file: str, report: str, encoding: str = "utf-8", echo=None
 
 def _run_locally(spec, tokens, per_run_cap, report_format, out_file, fail_on, secret_values=(),
                  skip_judged=False, trials=None, mode="static", deep_pairs=3, max_rounds=20, seed=None,
-                 baseline_run=None, baseline_file=None, witness_wait=False, target_path=None) -> None:
+                 baseline_run=None, baseline_file=None, witness_wait=False, target_path=None,
+                 normal_requests=None) -> None:
     from argus_transport.runtime_v2 import TargetRunStopped
 
     try:
@@ -373,6 +394,7 @@ def _run_locally(spec, tokens, per_run_cap, report_format, out_file, fail_on, se
                                       skip_judged=skip_judged, **options,
                                       **({"target_path": target_path} if target_path is not None else {}),
                                       **({"witness_wait": True} if witness_wait else {}),
+                                      **({"normal_requests": normal_requests} if normal_requests else {}),
                                       **({"baseline_run": baseline_run} if baseline_run is not None else {}),
                                       **({"trials": trials} if trials is not None else {}))
     except StopSignalReceived as e:
