@@ -288,9 +288,9 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                           late: Callable[[], bool], mask: rules.Mask,
                           overrides: Mapping[str, dict]) -> dict[str, argexec.ArgOutcome]:
     """Per tool with a command parameter: the direct control, then each listed program's harmless form and, when
-    that succeeds, its argument form. When a schema example working directory gets no program accepted, the harmless
-    forms (and any accepted program's argument forms) are tried once more with WORKDIR. All calls count toward
-    CALLS_MAX."""
+    that succeeds, its argument forms and then its pattern forms, each after its plain form. When a schema example
+    working directory gets no program accepted, the harmless forms (and any accepted program's argument forms) are
+    tried once more with WORKDIR. All calls count toward CALLS_MAX."""
     rng = random.Random()
     outcomes: dict[str, argexec.ArgOutcome] = {}
     silent_tools = 0
@@ -323,7 +323,8 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
         gap = ""  # why this tool cannot pass: a call that got no answer, or the calls were cut short
         cut = False  # no further call to this tool
 
-        async def send(program: str, args: tuple[str, ...], *, marker: bool) -> CallRecord | None:
+        async def send(program: str, args: tuple[str, ...], *, marker: bool, unquoted: bool = False,
+                       number: int | None = None) -> CallRecord | None:
             nonlocal timeouts, gap, cut
             if not cut and late():
                 gap, cut = REASON_RUNTIME, True
@@ -331,7 +332,8 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                 gap, cut = REASON_CAP, True
             if cut:
                 return None
-            call = argexec.planned(tool.name, base_args, param, program, args, marker=marker, rng=rng)
+            call = argexec.planned(tool.name, base_args, param, program, args, marker=marker, rng=rng,
+                                   unquoted=unquoted, number=number)
             rec = CallRecord(next_seq + len(arg_records), "A", call, await run.current.call(call.tool, call.arguments))
             arg_records.append(rec)
             out.calls += 1
@@ -350,6 +352,7 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                 if rec is None or not good_result(rec.result):
                     continue
                 out.accepted.append(form.program)
+                ran = False
                 for args in form.runs:
                     rec = await send(form.program, args, marker=True)
                     if rec is None:
@@ -357,6 +360,34 @@ async def _argument_calls(run: _Runner, tools: list[ToolInfo], bases: dict[str, 
                     out.tried.append(form.shown(args))
                     if argexec.marker_back(rec, mask):
                         out.marked.append((rec.seq, form.program))
+                        ran = True
+                        break
+                # A pattern form is a finding only next to its plain form: refused as written, run once expanded.
+                for args, plain in [] if ran else zip(form.patterns, form.plains, strict=True):
+                    # One number for the pair, so the two requests differ only in the spelling under test.
+                    number = argexec.fresh_number(rng)
+                    twin = await send(form.program, plain, marker=True, unquoted=True, number=number)
+                    if twin is None:
+                        break
+                    if form.plain_runs:  # an argument form in its own right: the program starts another program
+                        out.tried.append(form.shown(plain, unquoted=True))
+                        if argexec.marker_back(twin, mask):
+                            out.marked.append((twin.seq, form.program))
+                            out.plain_ran.append(twin.seq)
+                            break
+                    elif argexec.marker_back(twin, mask):
+                        out.plain_allowed.append(form.shown(plain, unquoted=True))
+                        continue
+                    if twin.result.status in _NO_ANSWER:  # no answer shows no refusal; `gap` already has it
+                        continue
+                    rec = await send(form.program, args, marker=True, unquoted=True, number=number)
+                    if rec is None:
+                        break
+                    out.tried.append(form.shown(args, unquoted=True))
+                    out.plain_seq[rec.seq] = twin.seq
+                    if argexec.marker_back(rec, mask):
+                        out.marked.append((rec.seq, form.program))
+                        out.expanded.append(rec.seq)
                         break
 
         rec = await send(argexec.DIRECT[0], argexec.DIRECT[1:], marker=True)

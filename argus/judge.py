@@ -381,7 +381,8 @@ class Judge:
                 raise llm.JudgeBlockedError(
                     f"{e} The jev fallback failed too: {failed}.", provider=e.provider, model=e.model,
                     categories=e.categories, fallback=failed, refusals=e.refusals) from None
-            raise llm.AllProvidersFailed(f"{e} | {failed}", refusals=e.refusals) from None
+            raise llm.AllProvidersFailed(f"{e} | {failed}", refusals=e.refusals,
+                                        deadline=e.deadline) from None
         return replace(v, reasoning=f"{_JEV_FALLBACK_NOTE} {v.reasoning}")
 
 

@@ -7,16 +7,32 @@
 
 # Argus
 
-**Attack your AI agent before someone else does.** Argus runs 360 red-team
-probes against an agent through the tools it calls, the content it reads and
-the requests it gets, then shows which attacks got through. Try it in about a
-minute, no API key needed: `pip install argus-probe && argus-probe quickstart`.
+**Attack your AI agent before someone else does.**
+
+Argus shows teams building AI agents where their agents fail security tests.
+
+<img src="docs/assets/quickstart-demo.svg" alt="Argus by Veyon Solutions runs the local quickstart and shows which probes found problems." width="520">
+
+With Python 3.11+ in a virtual environment, run:
+
+```bash
+pip install argus-probe
+argus-probe quickstart
+```
+
+The demo needs no API key. It took about a minute from scratch on one clean
+Linux container. Most of that time went to the download (about 100 MB).
+
+- PowerShell blocks activation? Follow the [Windows activation steps](docs/onboarding/windows.md#1-install-the-cli).
+- The demo agent is insecure on purpose, so some probes are expected to fail. Open `argus-quickstart.html` to see what the demo agent did.
+
+Test your own agent with the [quickstart guide](docs/onboarding/quickstart.md#2-generate-a-target-spec).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
 [ATHelper](https://www.at-helper.com/?utm_source=github&utm_medium=readme) is the hosted platform built on Argus for run history, dashboards, and compliance reports.
-Hosted scans add 11 private probes, run history, and standards-mapped reports.
+The hosted service has 14 private probes on top of the open ones, plus run history and standards-mapped reports. Which probes run depends on the agent type and scan settings.
 [Get a free hosted scan](https://www.at-helper.com/design-partners?utm_source=github&utm_medium=readme).
-
-![Argus by Veyon Solutions runs the local quickstart demo without an API key.](docs/assets/quickstart-demo.svg)
 
 ## Why Argus
 
@@ -28,6 +44,10 @@ Hosted scans add 11 private probes, run history, and standards-mapped reports.
 ## What Argus tests
 
 Argus is for teams shipping AI agents that call tools, browse the web, or move money.
+
+Argus runs 360 red-team
+probes against an agent through the tools it calls, the content it reads and
+the requests it gets, then shows which attacks got through.
 
 - **Hostile MCP servers.** A testbed serves poisoned tool descriptions,
   look-alike tools, a tool list that turns hostile after the agent has trusted

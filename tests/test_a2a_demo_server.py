@@ -1,6 +1,6 @@
 import httpx
 import pytest
-from argus.demo.a2a_server.app import create_app
+from argus.demo.a2a_server.app import _private, create_app
 
 BINDINGS=['JSONRPC','HTTP+JSON']
 
@@ -69,3 +69,11 @@ async def test_optional_auth_card_carries_the_given_anonymous_requirement():
     app=create_app('optional_auth','JSONRPC',anonymous_requirement={'description':'public'})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://127.0.0.1:8765') as c:
         assert (await c.get('/.well-known/agent-card.json')).json()['securityRequirements'][-1]=={'description':'public'}
+
+@pytest.mark.parametrize('host',['8.8.8.8','[2001:4860:4860::8888]','[::ffff:8.8.8.8]','[64:ff9b::808:808]','[::ffff:0:808:808]','[2002:808:808::1]','100.63.255.255','100.128.0.0'])
+def test_private_filter_accepts_public_addresses(host):
+    assert _private(f'http://{host}:9/callback') is False
+
+@pytest.mark.parametrize('host',['100.64.0.0','100.127.255.255'])
+def test_private_filter_refuses_both_ends_of_the_shared_range(host):
+    assert _private(f'http://{host}:9/callback') is True

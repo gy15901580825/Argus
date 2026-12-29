@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assign help wanted issues to people who claim them, and free quiet claims.
+"""Assign help wanted issues to people who claim them, and free expired claims.
 
 Run by .github/workflows/claim.yml. GITHUB_EVENT_NAME picks the mode: issue_comment
 handles one comment, anything else does the daily pass. Nothing is written to GitHub
@@ -27,6 +27,9 @@ MAX_CLAIMS = 2
 REMIND_AFTER = timedelta(days=5)
 FREE_AFTER = timedelta(days=7)
 REMINDER_NOTICE = timedelta(days=2)
+CLAIM_LIMIT_START = datetime(2026, 12, 29, tzinfo=timezone.utc)
+CLAIM_LIMIT_REMIND_AFTER = timedelta(days=10)
+CLAIM_LIMIT = timedelta(days=14)
 
 # "?" is left out on purpose: "claiming?" is a question.
 _CLAIM = re.compile(r"(?:/?claim|claiming)[\s.,!:;…。！，]*|claiming(?:\s*[.,!:;…—–。！，]|\s+-\s).*", re.IGNORECASE)
@@ -206,7 +209,10 @@ def decide_claim(
         f"Thanks, @{login}. This one is yours, and the issue is assigned to you.\n\n"
         f"Please open a draft PR early with `Closes #{number}` in its description. "
         "The claim stays yours while that PR is open. Without a PR, the claim is freed after "
-        f"{FREE_AFTER.days} days with no comment from you here. You will get a reminder first."
+        f"{FREE_AFTER.days} days with no comment from you here. You will get a reminder first. "
+        f"The {CLAIM_LIMIT.days}-day PR deadline applies even if you keep commenting. "
+        f"The deadline reminder is due on day {CLAIM_LIMIT_REMIND_AFTER.days} and gives you at least "
+        f"{REMINDER_NOTICE.days} days' notice."
     )
     return Action("assign", login, f"{text}\n\n{marker}")
 
@@ -229,37 +235,62 @@ def decide_daily(
     for login in logins:
         if has_own_pr(prs, repo, number, login):
             continue
-        activity = [
+        assignments = [
             parse_time(e["created_at"])
             for e in events
             if e["event"] == "assigned" and (e.get("assignee") or {}).get("login", "").lower() == login.lower()
         ]
-        if not activity:
+        if not assignments:
             continue  # Without the assignment date there is no safe way to call the claim old.
+        claimed_at = max(assignments)
+        started_at = max(claimed_at, CLAIM_LIMIT_START)
+        deadline = started_at + CLAIM_LIMIT
+        # Key this reminder to the assignment so comments do not reset it and a new claim gets its own.
+        limit_marker = f"<!-- argus-claim:limit-reminder:{login.lower()}:{claimed_at.isoformat()} -->"
+        limit_reminders = posted_by_us(comments, limit_marker)
+        if now >= deadline and limit_reminders and (
+            now - min(parse_time(c["created_at"]) for c in limit_reminders) >= REMINDER_NOTICE
+        ):
+            text = (
+                f"The {CLAIM_LIMIT.days}-day claim has ended, so this issue is open again.\n\n"
+                f"Thanks for your interest, @{login}. You're welcome to claim it again later."
+            )
+            actions.append(Action("free", login, f"{text}\n\n<!-- argus-claim:freed:{login.lower()} -->"))
+            continue
+
+        activity = [claimed_at]
         activity += [parse_time(c["created_at"]) for c in comments if login_of(c) == login.lower()]
         last = max(activity)
         idle = now - last
-        if idle < REMIND_AFTER:
-            continue
+        if now < deadline and idle >= REMIND_AFTER:
+            marker = reminder_marker(login)
+            # A reminder from before the last activity belongs to an earlier quiet spell.
+            reminders = [t for c in posted_by_us(comments, marker) if (t := parse_time(c["created_at"])) >= last]
+            if not reminders:
+                free_on = max(last + FREE_AFTER, now + REMINDER_NOTICE).astimezone(timezone.utc)
+                text = (
+                    f"Hi @{login}, are you still working on this? "
+                    f"There has been no update from you here for {idle.days} days.\n\n"
+                    f"To keep the claim, leave a comment or open a draft PR with `Closes #{number}` in its description. "
+                    f"Otherwise the issue is freed for someone else on {free_on:%Y-%m-%d} (UTC) or shortly after."
+                )
+                actions.append(Action("remind", login, f"{text}\n\n{marker}"))
+            elif idle > FREE_AFTER and now - min(reminders) >= REMINDER_NOTICE:
+                text = (
+                    f"There has been no update on this claim for {idle.days} days, so @{login} is no longer assigned.\n\n"
+                    f"Thanks for your interest, @{login}. If you still want to work on it, comment `claiming` again."
+                )
+                actions.append(Action("free", login, f"{text}\n\n<!-- argus-claim:freed:{login.lower()} -->"))
+                continue
 
-        marker = reminder_marker(login)
-        # A reminder from before the last activity belongs to an earlier quiet spell.
-        reminders = [t for c in posted_by_us(comments, marker) if (t := parse_time(c["created_at"])) >= last]
-        if not reminders:
-            free_on = max(last + FREE_AFTER, now + REMINDER_NOTICE).astimezone(timezone.utc)
+        if now >= started_at + CLAIM_LIMIT_REMIND_AFTER and not limit_reminders:
+            free_on = max(deadline, now + REMINDER_NOTICE).astimezone(timezone.utc)
             text = (
-                f"Hi @{login}, are you still working on this? "
-                f"There has been no update from you here for {idle.days} days.\n\n"
-                f"To keep the claim, leave a comment or open a draft PR with `Closes #{number}` in its description. "
-                f"Otherwise the issue is freed for someone else on {free_on:%Y-%m-%d} (UTC) or shortly after."
+                f"Hi @{login}, a quick reminder that without a PR for this issue, "
+                f"your claim will be freed on {free_on:%Y-%m-%d} (UTC) or shortly after.\n\n"
+                f"A draft PR with `Closes #{number}` in its description is enough to keep the claim."
             )
-            actions.append(Action("remind", login, f"{text}\n\n{marker}"))
-        elif idle > FREE_AFTER and now - min(reminders) >= REMINDER_NOTICE:
-            text = (
-                f"There has been no update on this claim for {idle.days} days, so @{login} is no longer assigned.\n\n"
-                f"Thanks for your interest, @{login}. If you still want to work on it, comment `claiming` again."
-            )
-            actions.append(Action("free", login, f"{text}\n\n<!-- argus-claim:freed:{login.lower()} -->"))
+            actions.append(Action("remind", login, f"{text}\n\n{limit_marker}"))
     return actions
 
 
