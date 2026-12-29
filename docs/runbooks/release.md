@@ -4,7 +4,10 @@
 
 ## Unreleased notes
 
-None. Notes for released versions are in `docs/releases/`.
+- JUnit reports escape characters forbidden by XML 1.0 so CI tools can parse reports containing terminal control characters.
+- A reply with a lone surrogate no longer leaves the HTML or JSON report empty. HTML reports show control characters as visible escapes.
+
+Notes for released versions are in `docs/releases/`.
 
 ## One-time setup
 

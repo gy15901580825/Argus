@@ -328,6 +328,12 @@ def render_sarif(run: dict, *, target_path: str | None = None) -> str:
 
 
 _JUNIT_ERROR_VERDICTS = ("error", "aborted_cost")
+_XML_INVALID_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _escape_invalid_xml_chars(xml: str) -> str:
+    # ElementTree leaves XML 1.0 forbidden characters in Unicode output.
+    return _XML_INVALID_CHARS.sub(lambda match: match[0].encode("unicode_escape").decode("ascii"), xml)
 
 
 def render_junit(run: dict) -> str:
@@ -404,4 +410,4 @@ def render_junit(run: dict) -> str:
         ET.SubElement(case, "system-out").text = "\n".join(output)
     if notes:
         ET.SubElement(suite, "system-out").text = "\n".join(notes)
-    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(suites, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + _escape_invalid_xml_chars(ET.tostring(suites, encoding="unicode"))
