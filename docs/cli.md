@@ -589,7 +589,7 @@ Secret references in your target spec (`${OPENAI_API_KEY}`, etc.) are resolved f
 
 - `html`: human-readable report. The first 12 characters of the rubric SHA-256 appear beside the judge attribution when available.
 - `sarif`: SARIF 2.1.0 for GitHub code scanning
-- `junit`: JUnit XML for CI test results. When available, the full digest appears as `rubric_sha256: <hex>` in the testcase's `system-out`.
+- `junit`: JUnit XML for CI test results. When available, the full digest appears as `rubric_sha256: <hex>` in the testcase's `system-out`. Characters forbidden by XML 1.0 appear as visible escapes such as `\x1b`.
 - `json`: run.json record for local runs, baselines and `compare`
 
 For `run`, `report` and `mcp-trap`, omitting `--format` infers it from
