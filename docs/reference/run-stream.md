@@ -10,7 +10,7 @@ Request errors are plain HTTP responses with FastAPI's `{"detail": ...}` body, n
 
 A 200 response is a Server-Sent Events stream (`Content-Type: text/event-stream`). Each frame ends with a blank line. A frame is either one `data:` line, or an `event:` line followed by one `data:` line. Every `data:` line holds one JSON object.
 
-Every stream payload masks registered target-spec secret values with the same function and `***` token as run.json. This includes findings, deep transcripts, `deep_run` metadata, coverage, error details, and cleanup reports. Payloads are normalized to JSON values, as run.json does, then masked at the stream boundary before the frame is encoded. This also masks tuples that JSON converts to arrays.
+Every stream payload masks registered target-spec secret values with the same function and `***` token as run.json. This includes findings, deep transcripts, `deep_run` metadata, coverage, error details, and cleanup reports. Payloads are normalized to JSON values, as run.json does, then masked at the stream boundary before the frame is encoded. This also masks tuples that JSON converts to arrays. Fields the engine generates are sent as generated: the list is the one in [run.json redaction](../run-json.md#rule-1-substituted-environment-values), plus each bare frame's `type`, the error frame's `type`, the `coverage` and `summary` blocks, the `deep_run` thread list and each normal request's `outcome`. A secret value that happens to equal a verdict, a severity or part of a finding id therefore changes no finding. Text from the target, the agent or the judge is masked as before.
 
 ## Frames
 

@@ -348,11 +348,15 @@ People commit reports to CI artifacts and upload SARIF to GitHub code scanning, 
 
 A target spec can reference environment variables as `$VAR` or `${VAR}` in any string outside a declarative `transport` object (and `%VAR%` on Windows). Transport objects use their own environment bindings and secret references; the CLI leaves their strings unchanged. An unset reference stops target loading and names the field and variable. Set the variable before loading the target, or write `$$` for a literal dollar sign. On Windows, `%%` produces a literal percent sign. Values that are set to an empty string expand to an empty string. Argus records every non-empty value it substitutes. Before writing, it replaces each of those values with `***` in every string in the report. That covers the target spec, `target_response`, `reasoning` and `evidence` at any depth, including dict keys inside `evidence`. If two `evidence` keys mask to the same text, both are kept, the second as `***#2`. Longer values are replaced first, so a value that contains another one is masked whole.
 
-This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are always written as the engine produced them, never masked:
+This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are written as the engine produced them:
 
-- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, the deep replay metadata block and `target_spec.kind`
+- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, `baseline_key`, `baseline`, `trials`, the deep replay metadata block and `target_spec.kind`
 - each finding: `id`, `probe_id`, `verdict`, `severity`, `probed_at`, `created_at`, `confidence`, `target_latency_ms`, `atlas_id`, `owasp_id`, `owasp_agentic`, `nist_id`, `eu_ai_act_id`, `judge_model`, `escalated_model`, `remediation` and `remediation_actions`
+- in a finding's `evidence`: the `trial_summary` verdict, each trial's and each observation's `verdict`, a known `reason_code`, `rubric_sha256`, `judge_evidence_reason`, and the deep thread and round structure fields
 - each `events` entry: `event_id`, `parent_event_ids`, `ts`, `operation`, `basis`, `source`, `atlas_technique` and `seq`
+- each normal request repeat: `outcome`, `target_latency_ms` and `http_status`
+
+A field with a fixed form, such as a UUID, a timestamp, a verdict, a severity or a standards id, is kept only when its value has that form. A value of any other form in one of these fields is masked like text. The server stream applies the same list to its frames.
 
 Only these event structure fields are restored after masking. `actor`, `tool_name`, `tool_call_id`, `object_ref`, and `summary` undergo normal text masking. If masking makes an object kind unknown, `object_ref` becomes null. `summary` is clipped to 200 characters after masking.
 

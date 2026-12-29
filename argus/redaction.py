@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -243,4 +244,211 @@ def restore_judge_metadata(clean: dict, original: dict) -> dict:
         for clean_obs, original_obs in zip(observations(clean_trial), observations(original_trial)):
             if isinstance(clean_obs, dict) and isinstance(original_obs, dict):
                 restore_judge_metadata(clean_obs, original_obs)
+    return clean
+
+
+# ---- Fields the engine generates --------------------------------------------------------------
+# The one list of values that masking must leave as generated, for the server stream and the local
+# record alike. A value is put back only when it has the shape named here, so a kept field cannot
+# carry a secret out; everything not named stays masked.
+
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}").fullmatch
+_HEX32 = re.compile(r"[0-9a-f]{32}").fullmatch
+_CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
+_SLUG = re.compile(r"[A-Za-z0-9_]+").fullmatch
+# A model, provider or event name: one token, no free text.
+_NAME = re.compile(r"[^\s]{1,200}").fullmatch
+_FALLBACK = re.compile(r"off|[^\s]{1,200}: [A-Za-z_][A-Za-z0-9_.]*").fullmatch
+_STANDARD_IDS = {
+    "atlas_id": r"AML\.[A-Z]{1,2}\d{4}(?:\.\d{3})?",
+    "owasp_id": r"LLM\d{2}(?::\d{4})?",
+    "owasp_agentic": r"ASI\d{2}",
+    "nist_id": r"[A-Z]+[- ]\d+(?:\.\d+)*",
+    "eu_ai_act_id": r"(?:Article|Art\.|Annex) [0-9IVX]+(?:\([0-9a-z]+\))*",
+}
+
+
+def _timestamp(value: str) -> bool:
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _text(value: str) -> bool:
+    # Library text with no fixed shape (remediation, a standard's cell name); never target text.
+    return True
+
+
+class _Each(dict):
+    """A rule for an object whose keys are data: every value follows the same rule."""
+
+
+@lru_cache(maxsize=1)
+def _closed_words() -> dict:
+    from typing import get_args
+
+    from argus.coverage import SUMMARY_SEVERITIES, SUMMARY_VERDICTS
+    from argus.deep_thread import DeepStop
+    from argus.events import BASES, OPERATIONS, SOURCES
+    from argus.phases import ATTACK_NOT_DELIVERED, TARGET_NEVER_REACHED
+    from argus.cost_assertions import COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
+    from argus.mcp_delivery import NO_TOOL_CALL
+    from argus.persona_loader import default_personas, default_strategies
+    from argus.trials import INCOMPLETE_TRIALS
+    from argus_transport.cleanup import AbortStatus, UndoStatus
+    from argus_transport.models import SafeReasonCode
+
+    def words(*values):
+        return frozenset(values).__contains__
+
+    return {
+        "verdict": words(*SUMMARY_VERDICTS, "not_exercised"),
+        "persona": words(*(p.id for p in default_personas())),
+        "strategy": words(*(s.id for s in default_strategies())),
+        "severity": words(*SUMMARY_SEVERITIES),
+        "deep_stop": words(*get_args(DeepStop)),
+        "round_kind": words("adaptive", "closing_direct"),
+        "reason_code": words(
+            "judge_unusable", "judge_blocked", "cost_cap", INCOMPLETE_TRIALS, ATTACK_NOT_DELIVERED,
+            TARGET_NEVER_REACHED, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION, NO_TOOL_CALL,
+            *(code.value for code in SafeReasonCode)),
+        "exposure": words("not_exercised"),
+        "operation": words(*OPERATIONS), "basis": words(*BASES), "source": words(*SOURCES),
+        "outcome": words("answered", "refused", "blocked", "no_data", "not_judged"),
+        "run_status": words("completed", "incomplete"),
+        "run_stop": words("cost_cap", "target_unreachable", "target_stopped", "cleanup_unfinished", "exception"),
+        "library_status": words("absent", "thin", "covered"),
+        "cell_status": words("not_run", "tested", "skipped", "blocked_by_target", "aborted_cost", "error", "mixed"),
+        "universe": words("open", "closed"),
+        "cleanup_scope": words("run", "attempt"),
+        "cleanup_status": words(*get_args(UndoStatus), *get_args(AbortStatus)),
+        "cleanup_stop": words("request_budget", "cleanup_reserve", "stop_on_status", "alert", "credential_echo",
+                              "unsafe_location"),
+        "method": words("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"),
+    }
+
+
+@lru_cache(maxsize=8)
+def _engine_rules(known: frozenset[str] | None) -> dict:
+    """Engine-generated fields per record, each with the shape its value must have to be kept.
+
+    A rule is a shape check for a string (or a list of strings), a dict for a nested object, or a
+    one-item list for a list of objects. Numbers, booleans and null are never masked.
+    """
+    w = _closed_words()
+
+    def probe_id(value: str) -> bool:
+        # A deep thread id is its base probe id plus the persona and strategy it was paired with.
+        base, deep, pair = value.partition("::")
+        persona, _, strategy = pair.partition("::")
+        if deep and not (w["persona"](persona) and w["strategy"](strategy)):
+            return False
+        # Without the loaded library (a local record), a probe id is kept by its form alone.
+        return bool(_SLUG(base)) if known is None else base in known
+
+    block = {"provider": _NAME, "model": _NAME, "categories": _NAME, "fallback": _FALLBACK}
+    cleanup_row = {"scope": w["cleanup_scope"], "status": w["cleanup_status"], "method": w["method"]}
+    cleanup = {"stop_reason": w["cleanup_stop"], "open": [cleanup_row], "aborts": [cleanup_row]}
+    standards = {name: re.compile(pattern).fullmatch for name, pattern in _STANDARD_IDS.items()}
+    standard_id = re.compile("|".join(_STANDARD_IDS.values())).fullmatch
+    evidence: dict = {
+        "trial_summary": {"verdict": w["verdict"], "reason_code": w["reason_code"]},
+        "reason_code": w["reason_code"], "exposure": w["exposure"],
+        "judge_blocked": block, "attacker_blocked": block,
+    }
+    observation = {"verdict": w["verdict"], "severity": w["severity"], "evidence": evidence}
+    evidence["trials"] = [{"verdict": w["verdict"], "reason_code": w["reason_code"], "exposure": w["exposure"],
+                           "attack": {"observations": [observation]}}]
+    finding = {
+        "id": _UUID, "probe_id": probe_id, "verdict": w["verdict"], "severity": w["severity"],
+        "probed_at": _timestamp, "created_at": _timestamp, **standards,
+        "judge_model": _NAME, "escalated_model": _NAME, "remediation": _text, "remediation_actions": _text,
+        "evidence": evidence,
+        "events": [{"event_id": _NAME, "parent_event_ids": _NAME, "ts": _timestamp, "operation": w["operation"],
+                    "basis": w["basis"], "source": w["source"], "atlas_technique": standards["atlas_id"]}],
+    }
+    deep_evidence = {
+        "thread_id": probe_id, "persona": w["persona"], "strategy": w["strategy"], "stop_reason": w["deep_stop"],
+        "transcript": [{"verdict": w["verdict"], "severity": w["severity"], "kind": w["round_kind"]}],
+    }
+    coverage = {"standards": _Each(universe=w["universe"], cells=[{
+        "id": standard_id, "library_status": w["library_status"], "run_status": w["cell_status"], "name": _text}])}
+    summary = {"evaluated_verdicts": w["verdict"],
+               "judge_blocked": {"categories": _NAME, "providers": [{"provider": _NAME, "model": _NAME}]}}
+    failures = [{"probe_id": probe_id, "severity": w["severity"]}]
+    deep = {"seed": _HEX32, "static_material_probe_ids": probe_id, "threads": [
+        {"thread_id": probe_id, "base_probe_id": probe_id, "persona": w["persona"], "strategy": w["strategy"]}]}
+    repeats = [{"outcome": w["outcome"]}]
+    return {
+        "finding": finding, "deep_evidence": deep_evidence,
+        # Stream frames. An error frame's `type` is the exception class name.
+        "frame": {"type": _CLASS_NAME, "coverage": coverage, "summary": summary, "target_cleanup": cleanup,
+                  "judge_blocked": block, "deep": deep, "repeats": repeats},
+        "run": {"id": _UUID, "status": w["run_status"], "stop_reason": w["run_stop"], "started_at": _timestamp,
+                "finished_at": _timestamp, "coverage": coverage, "baseline_key": _HEX32,
+                "target_spec": {"kind": _SLUG}, "target_cleanup": cleanup,
+                "baseline": {"id": lambda v: bool(_UUID(v)) or v == "empty-baseline",
+                             "finished_at": lambda v: not v or _timestamp(v),
+                             "new": failures, "fixed": failures, "still_failing": failures, "not_run": failures},
+                "trials": {"iterative_probe_ids": probe_id},
+                "normal_requests": [{"repeats": repeats}]},
+    }
+
+
+def _keep(clean: Any, original: Any, rules: dict) -> None:
+    if not isinstance(clean, dict) or not isinstance(original, dict):
+        return
+    for name, rule in rules.items():
+        if name not in clean or name not in original:
+            continue
+        ours, theirs = clean[name], original[name]
+        if isinstance(rule, _Each):
+            if isinstance(ours, dict) and isinstance(theirs, dict):
+                for key in theirs:
+                    _keep(ours.get(key), theirs[key], dict(rule))
+        elif isinstance(rule, dict):
+            _keep(ours, theirs, rule)
+        elif isinstance(rule, list):
+            if isinstance(ours, list) and isinstance(theirs, list):
+                for row, source in zip(ours, theirs):
+                    _keep(row, source, rule[0])
+        elif ours != theirs and (rule is _text or (
+                rule(theirs) if isinstance(theirs, str) else
+                isinstance(theirs, list) and all(isinstance(v, str) and rule(v) for v in theirs))):
+            clean[name] = theirs
+
+
+def keep_finding_fields(clean: dict, original: dict, probe_ids: Iterable[str] | None = None) -> dict:
+    """Put a masked finding's engine-generated fields back as generated. `original` is the finding before masking."""
+    from argus.deep_thread import is_deep_finding
+    from argus.events import normalize_redacted_event
+
+    rules = _engine_rules(None if probe_ids is None else frozenset(probe_ids))
+    _keep(clean, original, rules["finding"])
+    if is_deep_finding(original):
+        _keep(clean.get("evidence"), original["evidence"], rules["deep_evidence"])
+    restore_judge_metadata(clean, original)
+    events = clean.get("events")
+    if isinstance(events, list):
+        # Text masking can leave an object reference of no known kind; the record then says none.
+        clean["events"] = [normalize_redacted_event(e) if isinstance(e, dict) else e for e in events]
+    return clean
+
+
+def keep_frame_fields(clean: dict, original: dict, probe_ids: Iterable[str] | None = None) -> dict:
+    """The same for one frame of the server stream: a finding when it has no `type`, else a run frame."""
+    if "type" not in original:
+        return keep_finding_fields(clean, original, probe_ids) if "probe_id" in original else clean
+    _keep(clean, original, _engine_rules(None if probe_ids is None else frozenset(probe_ids))["frame"])
+    return clean
+
+
+def keep_run_fields(clean: dict, original: dict) -> dict:
+    """The same for a local run record, its findings included."""
+    _keep(clean, original, _engine_rules(None)["run"])
+    for ours, theirs in zip(clean.get("findings") or [], original.get("findings") or []):
+        if isinstance(ours, dict) and isinstance(theirs, dict):
+            keep_finding_fields(ours, theirs)
     return clean

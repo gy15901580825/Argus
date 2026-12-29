@@ -4,7 +4,9 @@
 
 ## Unreleased notes
 
-None. Notes for released versions are in `docs/releases/`.
+- Result integrity: secret masking no longer changes engine-generated fields (finding id, probe id, verdict, severity, frame `type`, standards ids, coverage and summary, per-repeat verdicts) in the server stream or in run.json when a target-spec value happens to equal one of them. Text from the target, the agent and the judge is masked as before.
+
+Notes for released versions are in `docs/releases/`.
 
 ## One-time setup
 

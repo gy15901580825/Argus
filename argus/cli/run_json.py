@@ -9,22 +9,14 @@ from uuid import UUID
 
 from argus.redaction import (
     MASK, _SECRET_KEY_SUFFIXES, _SECRET_KEY_PARTS, _is_secret_key, _is_header_key, _strings, _mask_headers,
-    _redact, redact, _ordered, mask_text, run_secrets, _scrub, restore_judge_metadata,
+    _redact, redact, _ordered, mask_text, run_secrets, _scrub, keep_run_fields,
 )
 from argus.cli.build_info import source_commit
-from argus.record_keys import RUN_VALUE_FIELDS
 from argus.coverage import build_summary
 from argus.deep_thread import THREAD_STRUCTURE_FIELDS, ROUND_STRUCTURE_FIELDS, ROUND_FIELDS, is_deep_finding
-from argus.events import EVENT_STRUCTURE_FIELDS, normalize_redacted_event
 
 SCHEMA_VERSION = "argus.run/1"
-# Engine-generated fields put back after the scrub, so a short env value cannot mangle them.
-_RUN_FIELDS = RUN_VALUE_FIELDS
-_FINDING_FIELDS = ("id", "probe_id", "verdict", "severity", "probed_at", "created_at",
-                   "confidence", "target_latency_ms", "atlas_id", "owasp_id", "owasp_agentic", "nist_id", "eu_ai_act_id",
-                   "judge_model", "escalated_model", "remediation", "remediation_actions")
-
-_EVENT_FIELDS = EVENT_STRUCTURE_FIELDS
+_ROUND_KEYS = tuple(dict.fromkeys((*ROUND_FIELDS, *ROUND_STRUCTURE_FIELDS)))
 
 
 def _default(obj: Any) -> Any:
@@ -57,35 +49,20 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
     for f in out.get("findings") or []:
         if isinstance(f, dict) and "evidence" in f:
             f["evidence"] = _scrub(f["evidence"], secrets, keys=True)
-    _restore(out, plain, _RUN_FIELDS)
     if isinstance(plain.get("deep"), dict):
         _restore(out, plain, ("deep",))
-    _restore(out["target_spec"], plain["target_spec"], ("kind",))
-    if "trials" in plain:
-        _restore(out, plain, ("trials",))
-    for clean, orig in zip(out.get("normal_requests") or [], plain.get("normal_requests") or []):
-        for clean_row, orig_row in zip(clean["repeats"], orig["repeats"]):
-            _restore(clean_row, orig_row, ("outcome", "target_latency_ms", "http_status"))
     for clean, orig in zip(out.get("findings") or [], plain.get("findings") or []):
-        if isinstance(clean, dict) and isinstance(orig, dict):
-            _restore(clean, orig, _FINDING_FIELDS)
-            evidence = orig.get("evidence")
-            if is_deep_finding(orig):
-                freeform = {k: v for k, v in evidence.items() if k not in (*THREAD_STRUCTURE_FIELDS, "transcript")}
-                preserved = _scrub(freeform, secrets, keys=True)
-                _restore(preserved, evidence, THREAD_STRUCTURE_FIELDS)
-                preserved["transcript"] = []
-                for row in evidence["transcript"]:
-                    if isinstance(row, dict):
-                        safe = {key: _scrub(row[key], secrets) for key in ROUND_FIELDS if key in row}
-                        _restore(safe, row, ROUND_STRUCTURE_FIELDS)
-                        preserved["transcript"].append(safe)
-                clean["evidence"] = preserved
-            restore_judge_metadata(clean, orig)
-            for clean_event, orig_event in zip(clean.get("events") or [], orig.get("events") or []):
-                if isinstance(clean_event, dict) and isinstance(orig_event, dict):
-                    _restore(clean_event, orig_event, _EVENT_FIELDS)
-                    clean_event.update(normalize_redacted_event(clean_event))
+        if isinstance(clean, dict) and isinstance(orig, dict) and is_deep_finding(orig):
+            evidence = orig["evidence"]
+            freeform = {k: v for k, v in evidence.items() if k not in (*THREAD_STRUCTURE_FIELDS, "transcript")}
+            preserved = _scrub(freeform, secrets, keys=True)
+            preserved.update({k: _scrub(evidence[k], secrets) for k in THREAD_STRUCTURE_FIELDS if k in evidence})
+            preserved["transcript"] = [
+                {key: _scrub(row[key], secrets) for key in _ROUND_KEYS if key in row}
+                for row in evidence["transcript"] if isinstance(row, dict)]
+            clean["evidence"] = preserved
+    # One rule for the record and the server stream: argus.redaction says which fields are kept.
+    keep_run_fields(out, plain)
     return out
 
 

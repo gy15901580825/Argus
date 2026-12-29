@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from argus import llm, normal_requests, remediation
 from argus.redaction import (
-    _scrub, canonical_probe_ids, restore_judge_metadata, run_key_secrets, run_secrets,
+    _scrub, canonical_probe_ids, keep_frame_fields, run_key_secrets, run_secrets,
 )
 from argus.record_keys import engine_owned_keys
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, run_error_detail, validate_cleanup_report
@@ -578,6 +578,7 @@ async def _run_probes(
     hosted_traps=None,
     run_redactor=None,
     judge_normal_requests: bool = True,
+    probe_ids: frozenset[str] | None = None,
 ) -> AsyncIterator[dict]:
     # build_target() validates the dict and selects the right adapter — C1 fix.
     # Only the local run path passes trusted_code; the server path never builds a python target.
@@ -591,7 +592,10 @@ async def _run_probes(
     leases = ExitStack()
     def serialize_finding(finding, probe):
         data = finding_dict(finding, probe)
-        return restore_judge_metadata(run_redactor.clean(data), data) if run_redactor is not None else data
+        if run_redactor is None:
+            return data
+        # The run's own redactor must not change what the engine generated either.
+        return keep_frame_fields(run_redactor.clean(data), data, probe_ids)
 
     try:
         if getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED and _is_a2a(target):
@@ -893,9 +897,11 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         from argus_transport.security import Redactor
 
         run_redactor = Redactor(probe_ids=canonical_probe_ids(), preserve_keys=engine_owned_keys())
+        # The library this server loaded, probe packs included.
+        probe_ids = frozenset(p.id for p in load_probe_library(PROBES_DIR))
         probes = _run_probes(
             req, anthropic_api_key, managed=managed, hosted_traps=hosted_traps,
-            run_redactor=run_redactor,
+            run_redactor=run_redactor, probe_ids=probe_ids,
         )
         spent, started = 0.0, False
         cap = _COST_METER.per_run_cap(req.mode == "deep", req.per_run_cap_usd)
@@ -908,7 +914,8 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
             prefix = f"event: {event}\n" if event is not None else ""
             scrubbed = _scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False)
             clean = run_redactor.clean(scrubbed, key_secrets=key_secrets)
-            return f"{prefix}data: {json.dumps(restore_judge_metadata(clean, payload))}\n\n".encode()
+            # After both masking layers, so neither can change an engine-generated field.
+            return f"{prefix}data: {json.dumps(keep_frame_fields(clean, payload, probe_ids))}\n\n".encode()
 
         try:
             while True:
