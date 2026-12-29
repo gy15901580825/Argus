@@ -173,14 +173,14 @@ def _trials_of(run: dict, side: str, probe_id: str, count: int) -> dict[int, lis
     for finding in findings:
         evidence = finding.get("evidence")
         rows = evidence.get("trials") if isinstance(evidence, dict) else None
-        if rows is None:
+        if rows is not None and not isinstance(rows, list):
+            raise _unreadable(side, probe_id, "has trial rows that are not a list")
+        if not rows:
             # A probe that never ran has no rows and is no data. One that failed without them was not repeated.
             if finding.get("verdict") == "fail":
                 raise _unreadable(side, probe_id, "failed but records no repeats, so it cannot be compared; "
                                                   "run both scans without this probe")
             continue
-        if not isinstance(rows, list):
-            raise _unreadable(side, probe_id, "has trial rows that are not a list")
         for row in rows:
             attack = row.get("attack") if isinstance(row, dict) else None
             observations = attack.get("observations") if isinstance(attack, dict) else None

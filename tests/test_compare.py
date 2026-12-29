@@ -783,6 +783,8 @@ UNREADABLE = [
      lambda run: run["findings"].append({"probe_id": "d", "verdict": F, "evidence": {"document": {"trials": 5}}})),
     ("evidence.trials", "failed but records no repeats",
      lambda run: run["findings"].append({"probe_id": "d", "verdict": F, "evidence": None})),
+    ("evidence.trials", "failed but records no repeats",
+     lambda run: run["findings"].append({"probe_id": "d", "verdict": F, "evidence": {"trials": []}})),
 ]
 
 
