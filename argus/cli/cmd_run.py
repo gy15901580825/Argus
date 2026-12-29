@@ -372,7 +372,7 @@ def _check_out_dir(out_file: str | None) -> None:
 def _write_report(out_file: str, report: str, encoding: str = "utf-8", echo=None) -> None:
     """Write the report, or exit 1 with the reason; no traceback for the operator."""
     try:
-        Path(out_file).write_text(report, encoding=encoding)
+        Path(out_file).write_text(report, encoding=encoding, errors="backslashreplace")
     except OSError as e:
         message = f"Error: cannot write {out_file}: {e}"
         if echo is not None:

@@ -94,6 +94,20 @@ def _fake(monkeypatch, result=None, *, raises=None, during=None):
     return seen
 
 
+def test_scan_mcp_console_handles_lone_surrogate(monkeypatch):
+    reply = "before\ud800after"
+
+    async def diagnostic(cfg, mask, echo):
+        echo(reply, err=True)
+
+    record = _f(checks.COMMAND, reasoning=reply, target_response=reply)
+    _fake(monkeypatch, _result([record]), during=diagnostic)
+    result = _invoke(URL, "--format", "sarif")
+    assert result.exit_code == 0, result.exception or result.output
+    assert r"before\ud800after" in result.stdout
+    assert r"before\ud800after" in result.stderr
+
+
 def _no_sdk(monkeypatch):
     for name in [m for m in sys.modules if m == "mcp" or m.startswith("mcp.")]:
         monkeypatch.delitem(sys.modules, name)

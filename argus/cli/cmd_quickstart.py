@@ -5,6 +5,7 @@ import sys
 
 import click
 
+from argus.cli.cmd_run import _write_report
 from argus.cli.local_run import run_local_and_render
 from argus.demo import bypass_proxy_for_localhost
 
@@ -28,8 +29,7 @@ def cmd_quickstart(out: str) -> None:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
-    with open(out, "w", encoding="utf-8") as f:
-        f.write(report)
+    _write_report(out, report)
     n_fail = sum(1 for x in findings if x.get("verdict") == "fail")
     click.echo(f"Wrote report to {out}")
     click.echo(f"{n_fail} of {len(findings)} probes caught the demo agent doing something unsafe.")
