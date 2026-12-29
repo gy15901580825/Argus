@@ -192,7 +192,9 @@ def _trials_record(trials: int, findings: list[dict]) -> dict:
     probes = [p for p in api.load_probe_library(api.PROBES_DIR) if p.id in ran]
     return {
         "count": trials,
-        "conversation_probe_ids": sorted(p.id for p in probes if p.conversation or p.sessions),
+        # Observations a finished repeat of a conversation has: with assertions only the last turn is recorded.
+        "conversation_observations": {p.id: 1 if p.assertions else len(p.prompts)
+                                      for p in sorted(probes, key=lambda p: p.id) if p.conversation or p.sessions},
         "iterative_probe_ids": sorted(p.id for p in probes if getattr(p, "iterative", False)),
     }
 

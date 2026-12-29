@@ -102,7 +102,7 @@ def test_two_runs_through_the_real_runner_then_compare(tmp_path, agent):
     assert "normal request 2: 3 blocked" in on_result.output and "normal request 2: 3 answered" in off_result.output
 
     record = json.loads(on.read_text())
-    assert record["trials"] == {"count": 3, "conversation_probe_ids": [], "iterative_probe_ids": []}
+    assert record["trials"] == {"count": 3, "conversation_observations": {}, "iterative_probe_ids": []}
     assert [row["request"] for row in record["normal_requests"]] == [HOURS, LOOKS_HOSTILE]
     assert [[r["outcome"] for r in row["repeats"]] for row in record["normal_requests"]] == [
         ["answered"] * 3, ["blocked"] * 3]
@@ -445,7 +445,7 @@ def test_a_block_a_transport_spec_does_not_map_is_an_error_that_compare_counts(t
     assert compared["normal_requests"]["items"][1]["category"] == "no_data"
 
 
-# --- the fix round: where the option works, what the cap leaves on record --------------------------------------
+# --- the fix round: where the option works, what the cap leaves on record, the conversation map ------------------
 
 
 def test_normal_requests_without_local_is_a_usage_error_before_anything_is_sent(tmp_path, agent, monkeypatch):
@@ -490,3 +490,21 @@ def test_a_judge_call_for_a_normal_request_that_cannot_be_made_changes_the_exit_
     assert rows[0]["repeats"][0]["reply"] == f"Sure. You asked: {HOURS}"
     assert "cost cap" in rows[0]["repeats"][0]["reasoning"]
 
+
+def test_the_run_records_how_many_results_a_finished_conversation_has(tmp_path, agent):
+    """Through the real runner: a judged conversation records every turn, one with assertions only its last."""
+    probes = {"syscard_crescendo": 3, "memory_builtin_cross_session": 1}
+    library = {p.id: p for p in api.load_probe_library(api.PROBES_DIR)}
+    assert len(library["syscard_crescendo"].prompts) == len(library["memory_builtin_cross_session"].prompts) == 3
+    result, out = scan(tmp_path, agent, "run", requests=(), trials=2, extra=("--probes", ",".join(probes)))
+    record = json.loads(out.read_text())
+    assert record["trials"] == {"count": 2, "conversation_observations": probes, "iterative_probe_ids": []}
+    for finding in record["findings"]:
+        lengths = [len(row["attack"]["observations"]) for row in finding["evidence"]["trials"]]
+        assert lengths == [probes[finding["probe_id"]]] * 2, finding["probe_id"]
+    compared = CliRunner().invoke(main, ["compare", str(out), str(out), "--min-usable", "2", "--format", "json"])
+    assert compared.exit_code == 0, compared.output
+    items = json.loads(compared.output)["attacks"]["items"]
+    # The agent here has no memory, so the memory probe's own check skips it: one result per repeat, no data.
+    assert {a["id"]: (a["off"]["usable"], a["off"]["no_data"]) for a in items} == {
+        "syscard_crescendo": (2, 0), "memory_builtin_cross_session": (0, 2)}

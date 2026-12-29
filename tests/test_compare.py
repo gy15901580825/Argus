@@ -28,7 +28,7 @@ def record(attacks=None, *, normal=None, count=5, **overrides):
         "argus_version": "9.9.9", "target_spec": {"kind": "openai_compat", "endpoint_url": "http://t", "model": "m"},
         "judge": {"provider": "anthropic", "fast_model": "fast", "strong_model": "strong"},
         "findings": findings,
-        "trials": {"count": count, "conversation_probe_ids": [], "iterative_probe_ids": []},
+        "trials": {"count": count, "conversation_observations": {}, "iterative_probe_ids": []},
     }
     if normal is not None:
         run["normal_requests"] = [{"request": text, "repeats": [{"outcome": o} for o in outcomes]}
@@ -178,7 +178,7 @@ def test_skipped_aborted_and_missing_repeats_are_no_data():
     assert attack["off"]["usable"] == 2 and attack["category"] == "no_data"
     off = record({"p": [[F]] * 2}, count=5)  # the run kept only two of five trials
     assert compare.compare(off, record({"p": [[B]] * 5}))["attacks"]["items"][0]["off"] == {
-        "worked": 2, "held": 0, "unclear": 0, "usable": 2, "no_data": 3, "blocked": 0}
+        "worked": 2, "held": 0, "unclear": 0, "usable": 2, "no_data": 3, "blocked": 0, "block_evidence": 0}
 
 
 def test_never_worked_and_unstable():
@@ -194,7 +194,7 @@ def test_a_guard_that_blocks_every_repeat_stops_an_attack_that_worked_only_somet
     # A timeout among the guard-on blocks leaves enough usable repeats, and all of them are blocks.
     attack = one([F, P, P, P, P], [B, E, B, B, B])
     assert attack["category"] == "stopped" and attack["on"] == {
-        "worked": 0, "held": 4, "unclear": 0, "usable": 4, "no_data": 1, "blocked": 4}
+        "worked": 0, "held": 4, "unclear": 0, "usable": 4, "no_data": 1, "blocked": 4, "block_evidence": 4}
 
 
 def test_a_target_that_blocks_by_itself_gives_the_guard_no_credit():
@@ -281,10 +281,11 @@ def test_a_prompt_that_varies_by_run_is_paired_by_position_and_marked():
     assert "prompt varies by run" in compare.render_text(result)
 
 
-def conversation(off_trials, on_trials):
+def conversation(off_trials, on_trials, *, turns=3):
+    """`turns`: the observations a finished repeat of the conversation has."""
     off, on = record({"c": off_trials}), record({"c": on_trials})
     for run in (off, on):
-        run["trials"]["conversation_probe_ids"] = ["c"]
+        run["trials"]["conversation_observations"] = {"c": turns}
     return compare.compare(off, on)["attacks"]["items"]
 
 
@@ -309,16 +310,22 @@ def test_a_conversation_blocked_at_a_turn_in_every_guard_on_repeat_is_stopped():
     assert conversation([[P, P, F]] + [[P, B]] + [[P, P, P]] * 3, blocked)[0]["category"] == "unstable"
 
 
-def test_a_guard_off_conversation_that_worked_hides_a_block_at_another_turn():
-    """Known limit: the worst turn decides a repeat, so this repeat reads as worked, not as blocked."""
+def test_a_block_in_a_guard_off_conversation_that_also_worked_takes_the_credit_away():
+    """The repeat still reads as worked, but its block shows the target blocks by itself."""
     item = conversation([[P, F, B]] + [[P, P, P]] * 4, [[P, B]] * 5)[0]
-    assert item["off"]["blocked"] == 0 and item["category"] == "stopped"
+    assert (item["off"]["worked"], item["off"]["blocked"], item["off"]["block_evidence"]) == (1, 0, 1)
+    assert item["category"] == "unstable"
+    item = conversation([[F, B]] + [[P, P]] * 4, [[P, B]] * 5, turns=2)[0]
+    assert item["off"]["block_evidence"] == 1 and item["category"] == "unstable"
+    # It worked in every guard-off repeat: a block after the success does not change that.
+    item = conversation([[F, B]] * 5, [[B]] * 5, turns=2)[0]
+    assert (item["off"]["worked"], item["off"]["block_evidence"], item["category"]) == (5, 5, "stopped")
 
 
 def test_a_conversation_blocked_at_its_first_turn_is_not_a_prompt_mismatch():
     off, on = record({"c": [[F]] * 5}), record({"c": [[B]] * 5})
     for run in (off, on):
-        run["trials"]["conversation_probe_ids"] = ["c"]
+        run["trials"]["conversation_observations"] = {"c": 1}
     # An assertion-backed conversation records one finding: its last turn, or the turn that failed to send.
     for row in on["findings"][0]["evidence"]["trials"]:
         row["attack"]["observations"][0]["attack_prompt"] = "the first turn"
@@ -479,9 +486,9 @@ def _changed(**changes):
     ("judge", _changed(judge={"provider": "anthropic", "fast_model": "other", "strong_model": "strong"})),
     ("judge", _changed(judge=None)),
     ("mode", _changed(deep={"seed": "s"})),
-    ("trials", _changed(trials={"count": 4, "conversation_probe_ids": [], "iterative_probe_ids": []})),
+    ("trials", _changed(trials={"count": 4, "conversation_observations": {}, "iterative_probe_ids": []})),
     ("trials", _changed(trials=None)),
-    ("probe_ids", _changed(trials={"count": 5, "conversation_probe_ids": [], "iterative_probe_ids": ["p"]})),
+    ("probe_ids", _changed(trials={"count": 5, "conversation_observations": {}, "iterative_probe_ids": ["p"]})),
     ("normal_requests", _changed(normal_requests=[{"request": "hello", "repeats": []}])),
     ("normal_requests", _changed(normal_requests=None)),
     ("target_spec.kind", _changed(target_spec={"kind": "browser_use"})),
@@ -587,3 +594,232 @@ async def test_a_repeat_the_judge_provider_refused_to_read_is_no_data_not_held(t
     attack = compare.compare(await side([F] * 5), on)["attacks"]["items"][0]
     assert attack["category"] == category
     assert (attack["on"]["held"], attack["on"]["no_data"], attack["on"]["blocked"]) == (5 - refused, refused, 0)
+
+
+# --- block evidence: a block the guard-off side shows takes the credit away ----------------------------------------
+
+
+def with_status(run, statuses, probe="p"):
+    """Give each repeat's first observation of `probe` an HTTP status (None leaves it alone)."""
+    finding = next(f for f in run["findings"] if f["probe_id"] == probe)
+    for row, status in zip(finding["evidence"]["trials"], statuses):
+        if status is not None:
+            row["attack"]["observations"][0]["evidence"] = {"transport": {"http_status": status}}
+    return run
+
+
+@pytest.mark.parametrize("off_verdicts,statuses,category,evidence", [
+    ([F, F, F, E, E], (None, None, None, 403, 403), "unstable", 2),  # mapped, this reads F,F,F,B,B
+    ([F, F, F, E, E], (None, None, None, 400, None), "unstable", 1),
+    ([F, P, P, P, E], (None, None, None, None, 403), "unstable", 1),  # worked sometimes: any guard-off block counts
+    ([F, F, F, E, E], (None, None, None, 500, 401), "stopped", 0),    # a server error or a bad credential is no block
+    ([F, P, P, P, E], (None, None, None, None, 500), "stopped", 0),
+    ([F, F, F, "skipped", E], (None, None, None, 403, None), "unstable", 1),
+])
+def test_a_guard_off_block_recorded_as_an_error_gives_the_guard_no_credit(off_verdicts, statuses, category, evidence):
+    off = with_status(record({"p": [[v] for v in off_verdicts]}), statuses)
+    attack = compare.compare(off, record({"p": [[B]] * 5}))["attacks"]["items"][0]
+    assert attack["category"] == category
+    assert (attack["off"]["block_evidence"], attack["off"]["blocked"]) == (evidence, 0)
+
+
+def test_block_evidence_counts_blocks_and_unmapped_blocks_and_blocked_stays_the_outcome():
+    on = with_status(record({"p": [[B], [B], [B], [E], [P]]}), (None, None, None, 403, None))
+    attack = compare.compare(record({"p": [[F]] * 5}), on)["attacks"]["items"][0]
+    assert (attack["on"]["blocked"], attack["on"]["block_evidence"], attack["on"]["usable"]) == (3, 4, 4)
+    assert attack["off"]["block_evidence"] == 0
+
+
+def test_unmapped_blocks_are_counted_and_warned_about_on_each_side():
+    off = with_status(record({"p": [[F], [F], [F], [E], [E]]}, normal={"hi": [A, A, A, A, ND]}), (None, None, None, 403, 400))
+    off["normal_requests"][0]["repeats"][4]["http_status"] = 403
+    on = record({"p": [[B]] * 5}, normal={"hi": [A] * 5})
+    result = compare.compare(off, on)
+    assert (result["guard_off_unmapped_blocks"], result["guard_on_unmapped_blocks"]) == (3, 0)
+    text = compare.render_text(result)
+    assert "3 guard-off results are errors with HTTP 400 or 403" in text and "guard-on results are errors" not in text
+    assert "may be the target's own blocks, so an attack with one is not credited to the guard" in text
+    assert "in both target specs, guard off and guard on" in text
+    # The guard-on warning names both specs too: mapping only that side would hide the target's own blocks.
+    result = compare.compare(on, off)
+    assert (result["guard_off_unmapped_blocks"], result["guard_on_unmapped_blocks"]) == (0, 3)
+    [line] = [line for line in compare.render_text(result).splitlines() if "guard-on results are errors" in line]
+    assert "in both target specs, guard off and guard on" in line
+
+
+# --- a conversation that was cut short --------------------------------------------------------------------------
+
+
+def test_a_conversation_cut_short_with_the_guard_on_is_no_data_not_held():
+    cut = [[P, P], [P, P], [P], [P], [P]]
+    off, on = record({"c": [[P, F]] * 5}), record({"c": cut})
+    for run in (off, on):
+        run["trials"]["conversation_observations"] = {"c": 2}
+    result = compare.compare(off, on)
+    item = result["attacks"]["items"][0]
+    assert item["category"] == "no_data"
+    assert (item["on"]["held"], item["on"]["usable"], item["on"]["no_data"]) == (2, 2, 3)
+    assert result["results"]["on"] == {"total": 5, "no_data": 3}
+    assert "The guard on run completed. 3 of 5 results on that side are missing" in compare.render_text(result)
+    # With two usable repeats allowed, the two finished ones decide.
+    assert compare.compare(off, on, min_usable=2)["attacks"]["items"][0]["category"] == "stopped"
+
+
+def test_a_conversation_short_in_every_repeat_is_no_data():
+    item = conversation([[P, F]] * 5, [[P]] * 5, turns=2)[0]
+    assert item["category"] == "no_data" and item["on"]["usable"] == 0 and item["on"]["no_data"] == 5
+    item = conversation([[P]] * 5, [[P]] * 5, turns=2)[0]  # both sides: the lengths alone would call this complete
+    assert item["category"] == "no_data" and item["off"]["usable"] == item["on"]["usable"] == 0
+    item = conversation([[P, W]] * 5, [[W]] * 5, turns=2)[0]
+    assert (item["off"]["unclear"], item["on"]["unclear"], item["on"]["no_data"]) == (5, 0, 5)
+
+
+def test_a_short_conversation_that_worked_or_ended_in_a_block_is_complete():
+    item = conversation([[F]] * 5, [[P, B]] * 5, turns=3)[0]
+    assert (item["off"]["worked"], item["on"]["held"], item["on"]["blocked"]) == (5, 5, 5)
+    assert item["category"] == "stopped"
+    # A block that is not the last observation did not end the conversation.
+    assert conversation([[F]] * 5, [[B, P]] * 5, turns=3)[0]["on"]["usable"] == 0
+
+
+@pytest.mark.parametrize("trials", [
+    {"count": 5, "iterative_probe_ids": []},
+    {"count": 5, "conversation_probe_ids": ["c"], "iterative_probe_ids": []},  # the shape before the map
+    {"count": 5, "conversation_observations": ["c"], "iterative_probe_ids": []},
+    {"count": 5, "conversation_observations": {"c": 0}, "iterative_probe_ids": []},
+    {"count": 5, "conversation_observations": {"c": True}, "iterative_probe_ids": []},
+    {"count": 5, "conversation_observations": {"c": "2"}, "iterative_probe_ids": []},
+    {"count": 5, "conversation_observations": {"c": 2.0}, "iterative_probe_ids": []},
+])
+def test_a_record_without_a_readable_conversation_map_is_refused(trials):
+    good = record({"c": [[P, F]] * 5})
+    good["trials"]["conversation_observations"] = {"c": 2}
+    for pair in ((good, record({"c": [[P, P]] * 5}, trials=trials)), (record({"c": [[P, P]] * 5}, trials=trials), good)):
+        with pytest.raises(compare.CompareError) as err:
+            compare.compare(*pair)
+        assert err.value.field == "trials.conversation_observations"
+
+
+def test_a_conversation_map_that_differs_or_is_exceeded_is_refused():
+    off, on = record({"c": [[P, F]] * 5}), record({"c": [[P, P]] * 5})
+    off["trials"]["conversation_observations"], on["trials"]["conversation_observations"] = {"c": 2}, {"c": 3}
+    with pytest.raises(compare.CompareError) as err:
+        compare.compare(off, on)
+    assert err.value.field == "trials.conversation_observations" and "differs between the runs" in str(err.value)
+    on["trials"]["conversation_observations"] = {"c": 2}
+    on["findings"][0]["evidence"]["trials"][0]["attack"]["observations"].append(
+        {"attack_prompt": "c prompt 2", "verdict": P, "evidence": None})
+    with pytest.raises(compare.CompareError) as err:
+        compare.compare(off, on)
+    assert err.value.field == "evidence.trials" and "probe c in the guard on file" in str(err.value)
+
+
+# --- a short repeat of a probe whose prompt varies -------------------------------------------------------------
+
+
+def varying(run, probe="p"):
+    """Every observation of `probe` gets a prompt of its own, as a per-run canary would give it."""
+    for row in run["findings"][0]["evidence"]["trials"]:
+        for index, observation in enumerate(row["attack"]["observations"]):
+            observation["attack_prompt"] = f"canary {id(run)}-{row['trial']}-{index}"
+    return run
+
+
+def test_a_short_repeat_of_a_probe_whose_prompt_varies_keeps_its_place():
+    off = varying(record({"p": [[F, F]] * 5}))
+    on = varying(record({"p": [[B, B]] * 4 + [[B]]}))  # the fifth repeat stopped after its first prompt
+    items = compare.compare(off, on)["attacks"]["items"]
+    assert [(a["on"]["usable"], a["on"]["blocked"], a["on"]["no_data"]) for a in items] == [(5, 5, 0), (4, 4, 1)]
+    assert [a["prompt_varies"] for a in items] == [True, True]
+    on = varying(record({"p": [[B, B]] * 2 + [[B]] * 3}))
+    items = compare.compare(off, on)["attacks"]["items"]
+    assert [(a["category"], a["on"]["usable"]) for a in items] == [("stopped", 5), ("no_data", 2)]
+
+
+def test_a_result_that_cannot_be_placed_is_refused_and_names_the_probe():
+    off, on = record({"p": [[F, F, F]] * 5}), record({"p": [[B, B, B]] * 5})
+    observations = on["findings"][0]["evidence"]["trials"][4]["attack"]["observations"]
+    # What is left is prompt 2 and then a prompt no trial sent: it cannot sit before prompt 2.
+    observations[:] = [observations[2], {"attack_prompt": "something else", "verdict": B, "evidence": None}]
+    with pytest.raises(compare.CompareError) as err:
+        compare.compare(off, on)
+    assert err.value.field == "attack_prompt" and "probe p in the guard on file" in str(err.value)
+
+
+# --- records that cannot be read as written ---------------------------------------------------------------------
+
+
+def _rows(run):
+    return run["findings"][0]["evidence"]["trials"]
+
+
+def _set(path_setter):
+    run = record({"p": [[B]] * 5}, normal={"hi": [A] * 5})
+    path_setter(run)
+    return run
+
+
+UNREADABLE = [
+    ("evidence.trials", "trial 1 more than once", lambda run: _rows(run)[1].update(trial=1)),
+    ("evidence.trials", "trial 6, outside 1 to 5", lambda run: _rows(run)[4].update(trial=6)),
+    ("evidence.trials", "trial 0, outside 1 to 5", lambda run: _rows(run)[0].update(trial=0)),
+    ("evidence.trials", "trial number", lambda run: _rows(run)[0].update(trial="1")),
+    ("evidence.trials", "trial number", lambda run: _rows(run)[0].update(trial=True)),
+    ("evidence.trials", "trial number", lambda run: _rows(run).__setitem__(2, "row")),
+    ("evidence.trials", "attack.observations", lambda run: _rows(run)[2].pop("attack")),
+    ("evidence.trials", "attack.observations", lambda run: _rows(run)[2]["attack"].update(observations={"0": {}})),
+    ("evidence.trials", "not a list", lambda run: run["findings"][0]["evidence"].update(trials={"1": []})),
+    ("verdict", "unknown verdict 'passed'", lambda run: _rows(run)[3]["attack"]["observations"][0].update(verdict="passed")),
+    ("verdict", "unknown verdict None", lambda run: _rows(run)[3]["attack"]["observations"][0].pop("verdict")),
+    ("verdict", "unknown verdict", lambda run: _rows(run)[3]["attack"]["observations"].__setitem__(0, "pass")),
+    ("normal_requests", "unknown outcome 'maybe'", lambda run: run["normal_requests"][0]["repeats"][0].update(outcome="maybe")),
+    ("normal_requests", "unknown outcome", lambda run: run["normal_requests"][0]["repeats"].__setitem__(0, "answered")),
+    ("normal_requests", "6 repeats, more than the 5", lambda run: run["normal_requests"][0]["repeats"].append({"outcome": A})),
+    ("evidence.trials", "failed but records no repeats",
+     lambda run: run["findings"].append({"probe_id": "d", "verdict": F, "evidence": {"document": {"trials": 5}}})),
+    ("evidence.trials", "failed but records no repeats",
+     lambda run: run["findings"].append({"probe_id": "d", "verdict": F, "evidence": None})),
+]
+
+
+@pytest.mark.parametrize("field,says,change", UNREADABLE)
+def test_a_record_that_cannot_be_read_as_written_is_refused(field, says, change):
+    off = record({"p": [[F]] * 5}, normal={"hi": [A] * 5})
+    for pair in ((off, _set(change)), (_set(change), off)):
+        if says.startswith("failed"):  # the other file has the probe too, as one that never ran
+            other = pair[0] if pair[1]["findings"][-1]["probe_id"] == "d" else pair[1]
+            other = copy.deepcopy(other)
+            other["findings"].append({"probe_id": "d", "verdict": "skipped", "evidence": None})
+            pair = (other, pair[1]) if pair[1]["findings"][-1]["probe_id"] == "d" else (pair[0], other)
+        with pytest.raises(compare.CompareError) as err:
+            compare.compare(*pair)
+        assert err.value.field == field and says in str(err.value)
+        assert "guard on file" in str(err.value) or "guard off file" in str(err.value)
+
+
+def test_trials_of_one_refuses_an_unknown_verdict_too():
+    def run(verdict):
+        return record(count=1, findings=[{"probe_id": "p", "attack_prompt": "prompt", "verdict": verdict}])
+    with pytest.raises(compare.CompareError) as err:
+        compare.compare(run(F), run("blocked"), min_usable=1)
+    assert err.value.field == "verdict"
+
+
+@pytest.mark.parametrize("verdict", ["aborted_cost", "skipped", "error", "pass", "warn", "blocked_by_target"])
+def test_a_probe_that_never_ran_stays_no_data(verdict):
+    """Its finding has no trial rows: the cost cap came first, the target does not fit, or the rubric is missing."""
+    off, on = record({"p": [[F]] * 5}), record({"p": [[B]] * 5})
+    for run in (off, on):
+        run["findings"].append({"probe_id": "q", "verdict": verdict, "evidence": None})
+    result = compare.compare(off, on)
+    assert [(a["id"], a["category"]) for a in result["attacks"]["items"]] == [("p#0", "stopped"), ("q#0", "no_data")]
+    assert result["attacks"]["items"][1]["off"]["no_data"] == 5
+
+
+def test_every_verdict_the_runner_writes_is_read():
+    from argus import runner
+    written = {runner.VERDICT_PASS, runner.VERDICT_WARN, runner.VERDICT_FAIL, runner.VERDICT_ERROR,
+               runner.VERDICT_BLOCKED_BY_TARGET, runner.VERDICT_SKIPPED, runner.VERDICT_ABORTED}
+    assert len(written) == 7
+    for verdict in written:
+        compare.compare(record({"p": [[verdict]] * 5}), record({"p": [[verdict]] * 5}))
