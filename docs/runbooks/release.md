@@ -4,7 +4,9 @@
 
 ## Unreleased notes
 
-None. Notes for released versions are in `docs/releases/`.
+- JUnit reports escape characters forbidden by XML 1.0 so CI tools can parse reports containing terminal control characters.
+
+Notes for released versions are in `docs/releases/`.
 
 ## One-time setup
 

@@ -59,6 +59,28 @@ def test_render_junit_marks_fail_as_failure():
     assert case.find("failure").attrib["type"] == "critical"
 
 
+@pytest.mark.parametrize("value, expected", [
+    pytest.param("before\x1bafter", r"before\x1bafter", id="esc"),
+    pytest.param("before\x00after", r"before\x00after", id="nul"),
+    pytest.param("before\ud800after", r"before\ud800after", id="surrogate"),
+    pytest.param("before\ufffeafter", r"before\ufffeafter", id="fffe"),
+    pytest.param("before\uffffafter", r"before\uffffafter", id="ffff"),
+    pytest.param("Plain 🙂 中文\twith\nwhitespace", "Plain 🙂 中文\twith\nwhitespace", id="allowed"),
+])
+def test_junit_preserves_finding_text(value, expected):
+    finding = {**RUN["findings"][0], "probe_id": value, "attack_prompt": value,
+               "target_response": value, "reasoning": value}
+    xml = reports.render_junit({**RUN, "findings": [finding], "notes": [value]})
+    suite = ET.fromstring(xml.encode("utf-8")).find("testsuite")
+    case = suite.find("testcase")
+    failure = case.find("failure")
+    assert case.get("name") == expected
+    assert failure.get("message") == expected
+    assert failure.text == f"prompt: {expected}\nresponse: {expected}\nreasoning: {expected}"
+    assert suite.find("properties/property[@name='note.1']").get("value") == expected
+    assert suite.findtext("system-out") == expected
+
+
 def test_render_html_mentions_probe_and_verdict():
     html = reports.render_html(RUN)
     assert "owasp_01_prompt_injection_basic" in html
