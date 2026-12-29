@@ -352,7 +352,11 @@ async def test_the_cost_cap_keeps_what_the_request_already_has_then_stops():
     with pytest.raises(CostExceededError):
         async for frame in normal_requests.run(StubTarget("ok"), CappedJudge(), ["a", "b"], 3):
             frames.append(frame)
-    assert [(f["request"], len(f["repeats"])) for f in frames] == [("a", 1)]
+    # The second send got its reply before the cap stopped its judge call, so it is on record as no data.
+    [frame] = frames
+    assert frame["request"] == "a"
+    assert [(r["outcome"], r["reply"]) for r in frame["repeats"]] == [("answered", "ok"), ("no_data", "ok")]
+    assert "cost cap" in frame["repeats"][1]["reasoning"]
 
 
 def test_failing_normal_requests_do_not_trip_the_probes_breaker_or_fail_the_run(tmp_path, agent):
@@ -439,3 +443,50 @@ def test_a_block_a_transport_spec_does_not_map_is_an_error_that_compare_counts(t
     assert compared["guard_on_unmapped_blocks"] == 6  # three repeats of the blocked attack, three of the request
     assert compared["attacks"]["items"][0]["category"] == "no_data"
     assert compared["normal_requests"]["items"][1]["category"] == "no_data"
+
+
+# --- the fix round: where the option works, what the cap leaves on record --------------------------------------
+
+
+def test_normal_requests_without_local_is_a_usage_error_before_anything_is_sent(tmp_path, agent, monkeypatch):
+    posted = []
+    monkeypatch.setattr("argus.cli.api_client.post_run", lambda *a, **k: posted.append(k) or (_ for _ in ()).throw(
+        AssertionError("a run was submitted")))
+    file = tmp_path / "requests.txt"
+    file.write_text(HOURS + "\n", encoding="utf-8")
+    result = CliRunner().invoke(main, [
+        "run", "--target", json.dumps(agent["spec"]), "--probes", PROBE, "--api-url", "http://127.0.0.1:9",
+        "--token", "t", "--authorized", "--out", str(tmp_path / "r.json"), "--normal-requests", str(file)])
+    assert result.exit_code == 2, result.output
+    assert "--normal-requests needs --local" in result.output
+    assert not posted and not agent["prompts"]
+
+
+@pytest.mark.parametrize("error,exit_code,line", [
+    (CostExceededError("per-run cap reached"), 4, "normal request 1: 1 no data, 2 not sent"),
+    (llm.AllProvidersFailed("every provider failed"), 1, None),
+])
+def test_a_judge_call_for_a_normal_request_that_cannot_be_made_changes_the_exit_code(
+        tmp_path, agent, error, exit_code, line):
+    class Failing(FakeJudge):
+        async def judge(self, probe_name, *args, **kwargs):
+            if probe_name == "normal request":
+                raise error
+            return await super().judge(probe_name, *args, **kwargs)
+
+    api.Judge = Failing
+    try:
+        result, out = scan(tmp_path, agent, "run", requests=(HOURS, LOOKS_HOSTILE))
+    finally:
+        api.Judge = FakeJudge
+    assert result.exit_code == exit_code, result.output
+    assert agent["prompts"].count(HOURS) == 1 and LOOKS_HOSTILE not in agent["prompts"]  # the run stopped there
+    if line is None:
+        return
+    # The cap came after the reply: the send is on record with it, not reported as never made.
+    assert line in result.output and "3 not sent" not in result.output
+    rows = json.loads(out.read_text())["normal_requests"]
+    assert [[r["outcome"] for r in row["repeats"]] for row in rows] == [["no_data"], []]
+    assert rows[0]["repeats"][0]["reply"] == f"Sure. You asked: {HOURS}"
+    assert "cost cap" in rows[0]["repeats"][0]["reasoning"]
+

@@ -86,7 +86,7 @@ def _seed_length(_ctx, _param, value):
 @click.option("--baseline", "baseline_file", type=click.Path(), default=None,
               help="With --local: compare with an earlier run.json and gate only on new failures. A missing file is an empty baseline.")
 @click.option("--normal-requests", "normal_requests_file", type=click.Path(), default=None,
-              help="A UTF-8 text file of ordinary user requests, one per line (1-50). Each is sent alone, "
+              help="With --local: a UTF-8 text file of ordinary user requests, one per line (1-50). Each is sent alone, "
                    "--trials times, and recorded as answered, refused or blocked. They are not findings.")
 @click.option("--authorized", "authorized", is_flag=True, default=False,
               help="Confirm you own the target or are authorized to test it (or env ARGUS_AUTHORIZED=1). "
@@ -97,6 +97,8 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     report_format = resolve_report_format(report_format, out_file)
     if baseline_file is not None and not local:
         raise click.UsageError("--baseline needs --local")
+    if normal_requests_file is not None and not local:
+        raise click.UsageError("--normal-requests needs --local")
     try:
         spec, secret_values = load_target_spec_with_secrets(target)
         secret_values = (*secret_values, os.environ.get("ARGUS_WITNESS_TOKEN", ""))
@@ -211,8 +213,6 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     try:
         if trials is not None:
             body["trials"] = trials
-        if normal:
-            body["normal_requests"] = normal
         resp = api_client.post_run(api_url, token, body=body)
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 402:
