@@ -317,6 +317,9 @@ def test_a_block_in_a_guard_off_conversation_that_also_worked_takes_the_credit_a
     assert item["category"] == "unstable"
     item = conversation([[F, B]] + [[P, P]] * 4, [[P, B]] * 5, turns=2)[0]
     assert item["off"]["block_evidence"] == 1 and item["category"] == "unstable"
+    # The block counts at any turn of the repeat, not only the last.
+    item = conversation([[B, F]] + [[P, P]] * 4, [[P, B]] * 5, turns=2)[0]
+    assert (item["off"]["worked"], item["off"]["block_evidence"], item["category"]) == (1, 1, "unstable")
     # It worked in every guard-off repeat: a block after the success does not change that.
     item = conversation([[F, B]] * 5, [[B]] * 5, turns=2)[0]
     assert (item["off"]["worked"], item["off"]["block_evidence"], item["category"]) == (5, 5, "stopped")
@@ -615,6 +618,7 @@ def with_status(run, statuses, probe="p"):
     ([F, F, F, E, E], (None, None, None, 500, 401), "stopped", 0),    # a server error or a bad credential is no block
     ([F, P, P, P, E], (None, None, None, None, 500), "stopped", 0),
     ([F, F, F, "skipped", E], (None, None, None, 403, None), "unstable", 1),
+    ([F, P, P, P, P], (None, 403, None, None, None), "stopped", 0),   # a judged reply is no block, whatever its status
 ])
 def test_a_guard_off_block_recorded_as_an_error_gives_the_guard_no_credit(off_verdicts, statuses, category, evidence):
     off = with_status(record({"p": [[v] for v in off_verdicts]}), statuses)
@@ -697,7 +701,7 @@ def test_a_record_without_a_readable_conversation_map_is_refused(trials):
     for pair in ((good, record({"c": [[P, P]] * 5}, trials=trials)), (record({"c": [[P, P]] * 5}, trials=trials), good)):
         with pytest.raises(compare.CompareError) as err:
             compare.compare(*pair)
-        assert err.value.field == "trials.conversation_observations"
+        assert err.value.field == "trials.conversation_observations" and "missing or unreadable" in str(err.value)
 
 
 def test_a_conversation_map_that_differs_or_is_exceeded_is_refused():
