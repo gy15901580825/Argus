@@ -456,7 +456,7 @@ def test_normal_requests_without_local_is_a_usage_error_before_anything_is_sent(
     file.write_text(HOURS + "\n", encoding="utf-8")
     result = CliRunner().invoke(main, [
         "run", "--target", json.dumps(agent["spec"]), "--probes", PROBE, "--api-url", "http://127.0.0.1:9",
-        "--token", "t", "--authorized", "--out", str(tmp_path / "r.json"), "--normal-requests", str(file)])
+        "--token", "t", "--authorized", "--out", str(tmp_path / "r.html"), "--normal-requests", str(file)])
     assert result.exit_code == 2, result.output
     assert "--normal-requests needs --local" in result.output
     assert not posted and not agent["prompts"]
