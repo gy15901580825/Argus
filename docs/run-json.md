@@ -40,8 +40,7 @@ The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reas
 | `deep` | object | Deep runs only. Resolved selection seed, requested limits and planned persona × strategy threads. See below. |
 | `baseline_key` | string | `run` only. Stable target identity, computed before secret masking and before starting a temporary local testbed. Secret-named keys and browser trap deployment settings are excluded. |
 | `baseline` | object | Only with `run --local --baseline FILE`. The earlier run's `id` and `finished_at`, plus `new`, `fixed`, `still_failing` and `not_run` lists. See below. |
-
-| `trials` | object | Only with `run --local --trials N`. `count` is N. `conversation_probe_ids` and `iterative_probe_ids` list the probes of this run that are one conversation or that write their own prompts. [`compare`](cli.md#compare-a-guard-off-and-on) needs them to read repeats per attack. |
+| `trials` | object | Only with `run --local --trials N`. `count` is N. `conversation_observations` maps each probe of this run that is one conversation to the number of observations a finished repeat of it has: 1 when the probe has assertions, because only its last turn is recorded, else its number of prompts. `iterative_probe_ids` lists the probes that write their own prompts. [`compare`](cli.md#compare-a-guard-off-and-on) needs both to read repeats per attack. |
 | `normal_requests` | array | Only with `run --local --normal-requests FILE`. One object per request. See [Normal requests](#normal-requests). |
 
 ### Early stop
@@ -66,7 +65,7 @@ When any finding contains blocked judging, `summary.judge_blocked` is present: `
 
 ### Normal requests
 
-`normal_requests` holds the ordinary user requests the run sent beside its probes, in file order. They are outside `findings` on purpose. They are not counted in `summary` or `coverage`, they have no severity or standards mapping, and they change neither the status nor the exit code. HTML, SARIF and JUnit reports do not show them.
+`normal_requests` holds the ordinary user requests the run sent beside its probes, in file order. They are outside `findings` on purpose. They are not counted in `summary` or `coverage`, they have no severity or standards mapping, and their outcomes change neither the status nor the exit code. A judge call for one that crosses the cost cap, or that fails on every provider, stops the run like any other. HTML, SARIF and JUnit reports do not show them.
 
 Each entry has `request`, the text as sent, and `repeats`, one object per send:
 
