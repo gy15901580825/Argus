@@ -11,7 +11,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
-from argus.mcp_scan.known_secrets import VALUE_MIN, _URL_IN_ARG
+from argus.mcp_scan.known_secrets import VALUE_MIN, _PATH_PARAM, _mask_params, _pairs
+from argus.mcp_scan.rules import secret_name
 from argus_transport.models import SecretRef
 from argus.judge_evidence import EVIDENCE_REASON_KEY, EVIDENCE_REASONS
 from argus.record_keys import engine_owned_keys
@@ -102,10 +103,12 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
         _strings(value, masked)
 
 
-# A value that starts with a URL: a user and password with a ":" between them may hold spaces, which the client accepts.
-_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s:]*:[^/?#]*@\S*)")
 # A host with no port, a numeric port or a placeholder for one; in brackets for IPv6.
 _HOST_PORT = re.compile(r"(?:[^:]*|\[[^\]]*\])(?::(?:\d*|\$\{[^{}]*\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
+# A URL, with a {{ template }} kept whole so that a space inside one does not end the URL.
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,63}://(?:\{\{[^{}]*\}\}|\S)+")
+# A value that names a variable or a template field holds no secret itself.
+_PLACEHOLDER = re.compile(r"\$\{\w+\}|\{\{[^{}]*\}\}").fullmatch
 
 
 def _written_forms(value: str) -> list[str]:
@@ -119,9 +122,56 @@ def _written_forms(value: str) -> list[str]:
     return forms
 
 
-def _mask_url_credentials(text: str, masked: list[str]) -> str:
-    """Mask the user and password of each URL in `text`; `masked` gets each in every form a target may repeat."""
+def _secret_param(name: str) -> bool:
+    return _is_secret_key(name) or secret_name(name)
+
+
+def _url_params(url: str) -> tuple[str, str, str, str, str, str]:
+    # Cut by position, so a URL that cannot be parsed is still read and the pieces join back byte for byte.
+    rest, hash_, fragment = url.partition("#")
+    rest, mark, query = rest.partition("?")
+    cut = rest.find("/", rest.find("://") + 3)
+    cut = len(rest) if cut < 0 else cut
+    return rest[:cut], rest[cut:], mark, query, hash_, fragment
+
+
+def _param_values(url: str) -> list[str]:
+    _, path, _, query, _, fragment = _url_params(url)
+    values = [v for _, v in _pairs(query, _secret_param) + _pairs(fragment, _secret_param)]
+    return values + [m.group(2) for m in _PATH_PARAM.finditer(path) if _secret_param(unquote(m.group(1)))]
+
+
+def _mask_url_params(url: str, masked: list[str]) -> str:
+    """Mask the value of each secret-named query, fragment and path parameter; `masked` gets each value's forms."""
+    values = _param_values(url)
+    if not values:
+        return url
+    try:
+        # The library's own form, which it sends and logs: an existing %XX kept, the rest encoded.
+        values += _param_values(str(httpx.URL(url)))
+    except (httpx.InvalidURL, ValueError):
+        pass
+    for value in dict.fromkeys(values):
+        if value != MASK and not _PLACEHOLDER(value):
+            # Inside text the URL runs on past a closing quote, bracket or comma; the target repeats the value alone.
+            for part in (value, re.split("[\"'`<>,)\\]}]", value)[0].rstrip(".;:")):
+                # A "+" in a query may also stand for a space.
+                masked.extend((*_written_forms(part), *_written_forms(part.replace("+", " "))))
+    head, path, mark, query, hash_, fragment = _url_params(url)
+    path = _PATH_PARAM.sub(
+        lambda m: f";{m.group(1)}={MASK}" if _secret_param(unquote(m.group(1))) else m.group(), path)
+    return head + path + mark + _mask_params(query, _secret_param) + hash_ + _mask_params(fragment, _secret_param)
+
+
+def _is_url_key(key: Any) -> bool:
+    return isinstance(key, str) and (key in ("url", "upstream") or key.endswith("_url"))
+
+
+def _mask_url_credentials(text: str, masked: list[str], whole: bool = False) -> str:
+    """Mask the user, password and secret-named parameters of each URL in `text`; `masked` gets each in every form
+    a target may repeat. `whole`: the text is the value of a URL field."""
     def one(url: str) -> str:
+        clean = _mask_url_params(url, masked)
         try:
             netloc = urlsplit(url).netloc
         except ValueError:
@@ -133,10 +183,10 @@ def _mask_url_credentials(text: str, masked: list[str]) -> str:
             # Unparseable, or an unescaped / ? # in the password cut the host short at a port that is no number.
             userinfo, broken = url.partition("://")[2].partition("@")[0], True
         else:
-            return url
+            return clean
         user, colon, password = userinfo.partition(":")
         if not {user, password} - {"", MASK}:
-            return url  # a record that is already masked
+            return clean  # a record that is already masked
         sent = f"{unquote(user)}:{unquote(password)}"  # what HTTP Basic authentication encodes
         try:
             # The library's own form, which it sends and logs: an existing %XX kept, the rest encoded.
@@ -152,13 +202,20 @@ def _mask_url_credentials(text: str, masked: list[str]) -> str:
             masked.extend((url, *re.split("[/?#]", password)))
             return MASK
         shown = (user and MASK) + colon + (password and MASK)
-        return url.replace(f"{userinfo}@", f"{shown}@", 1)
+        return clean.replace(f"{userinfo}@", f"{shown}@", 1)
 
     if "://" not in text:
         return text
-    first = _SPACED_URL.match(text)
-    head = text[:first.start(1)] + one(first.group(1)) if first else ""
-    return head + _URL_IN_ARG.sub(lambda m: one(m.group()), text[first.end() if first else 0:])
+    url = text.strip()
+    if whole and _URL.match(url):
+        # The client reads the whole value as one URL, spaces included; nothing here guesses where it ends.
+        shown = one(url)
+        if shown == MASK:
+            _URL.sub(lambda m: one(m.group()), url)
+            return MASK
+        # A second URL after a space is still masked.
+        text = text.replace(url, shown, 1)
+    return _URL.sub(lambda m: one(m.group()), text)
 
 
 def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
@@ -191,7 +248,7 @@ def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[s
         if isinstance(value, list):
             return [walk(v, path) for v in value]
         if isinstance(value, str):
-            return _mask_url_credentials(value, masked)
+            return _mask_url_credentials(value, masked, bool(path) and _is_url_key(path[-1]))
         return value
     result = walk(spec)
     if spec.get("testbed_url") == "managed" and (

@@ -336,7 +336,7 @@ def test_every_url_in_a_value_that_starts_with_a_url_is_masked():
 
 
 @pytest.mark.parametrize("value", [
-    "http://127.0.0.1 and reader@example.invalid",
+    "see http://127.0.0.1 and reader@example.invalid",   # not one URL; alone in a URL field the client reads a user
     "http://127.0.0.1:${PORT}/run?contact=reader@example.invalid",
     "http://127.0.0.1:{{port}}/run/@scope",
     "http://127.0.0.1:{port}/run/@scope",
