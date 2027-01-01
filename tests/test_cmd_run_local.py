@@ -4,6 +4,7 @@ in sys.modules, so these tests run no probes."""
 import json
 import sys
 import types
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -285,6 +286,15 @@ def _invoke(tmp_path, *extra, target=None):
     return CliRunner().invoke(
         cmd_run, ["--local", "--target", target or _target(tmp_path), "--probes", "p", *extra],
     )
+
+
+def test_local_writes_junit_with_escaped_response(tmp_path, monkeypatch):
+    _install_fake_engine(monkeypatch, _engine({**FAIL_FINDING, "target_response": "before\x1bafter"}))
+    out = tmp_path / "report.xml"
+    result = _invoke(tmp_path, "--format", "junit", "--out", str(out))
+    assert result.exit_code == 0, result.output
+    failure = ET.parse(out).find("testsuite/testcase/failure")
+    assert r"response: before\x1bafter" in failure.text.splitlines()
 
 
 def test_error_finding_exits_1_and_wins_over_fail_on(tmp_path, monkeypatch):

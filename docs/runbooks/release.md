@@ -5,6 +5,7 @@
 ## Unreleased notes
 
 - Result integrity: secret masking no longer changes engine-generated fields (finding id, probe id, verdict, severity, frame `type`, standards ids, coverage and summary, per-repeat verdicts) in the server stream or in run.json when a target-spec value happens to equal one of them. Text from the target, the agent and the judge is masked as before.
+- JUnit reports escape characters forbidden by XML 1.0 so CI tools can parse reports containing terminal control characters.
 
 Notes for released versions are in `docs/releases/`.
 
