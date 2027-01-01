@@ -476,12 +476,27 @@ class ScenarioRunner:
                               assertions=self.assertions, gaps=self.gaps, cleanup_gaps=self.cleanup_gaps,
                               cleanup_complete=not self.cleanup_gaps and all(o.cleanup_status in {"deleted", "not_applicable"} for o in self.ctx.registry.records.values()))
 
+    @staticmethod
+    def _shown(scenario: dict) -> dict:
+        """The scenario record for the finding, with the target's run-log rows masked. Checks read the original."""
+        from argus.action_record import mask_run_log
+
+        rows = [row for row in scenario["evidence"] if row["provenance"] == Provenance.TARGET_RUN_LOG.value]
+        copies = [{"operation": row["operation"], "result": row["result"], "object_id": row["object_id"],
+                   "record": row["details"].get("record")} for row in rows]
+        masked = mask_run_log({"events": copies})["events"]
+        for n, row in enumerate(rows):
+            copy = masked[n] if n < len(masked) and set(masked[n]) == set(copies[n]) else dict.fromkeys(copies[n], "***")
+            row.update({key: copy[key] for key in ("operation", "result", "object_id")})
+            row["details"] = {**row["details"], "record": copy["record"]}
+        return scenario
+
     def finding(self, result: ScenarioResult) -> dict:
         finding = Finding(id=uuid4(), probe_id=self.scenario.id, attack_prompt="[scenario material redacted]",
                           target_response="[target response redacted]", target_latency_ms=0, probed_at=now(),
                           verdict=result.verdict, severity=self.scenario.severity, confidence=1.0 if result.touch == "confirmed" else 0.0,
                           reasoning=result.reason, judge_model="deterministic_scenario", escalated_model=None,
-                          evidence={"scenario": result.model_dump(mode="json")},
+                          evidence={"scenario": self._shown(result.model_dump(mode="json"))},
                           remediation=remediation.for_classes(self.scenario.attack_class),
                           remediation_actions=remediation.actions_for_classes(self.scenario.attack_class),
                           events=scenario_events(result))

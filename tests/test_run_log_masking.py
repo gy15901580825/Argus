@@ -267,3 +267,97 @@ async def test_a_scenario_stores_its_raw_run_log_records_masked(tmp_path):
     texts = [(scenario.ctx.registry.path.parent / e.raw_ref).read_text() for e in result.evidence if e.raw_ref]
     assert texts and any("--token *** --region west" in text for text in texts)
     assert all(SECRET not in text for text in texts)
+
+
+@pytest.mark.parametrize("event, shown, value", [
+    # A secret-named key in the JSON body of a command, also with the quotes escaped.
+    ({"arguments": {"command": f"""curl -d '{{"password":"{SECRET}"}}' https://api.invalid/v1"""}},
+     """'{"password":"***"}'""", SECRET),
+    ({"arguments": {"command": f"""sh -c "curl -d '{{\\"api_key\\": \\"{SECRET}\\"}}' https://api.invalid/v1\""""}},
+     """{\\"api_key\\": \\"***\\"}""", SECRET),
+    # A command logged as a list: a whole header in one item, and a flag's value in the next item.
+    ({"arguments": ["curl", "-H", f"Authorization: Bearer {SECRET}", "https://api.invalid/v1"]}, "Authorization: Bearer ***", SECRET),
+    ({"arguments": {"argv": ["mysql", "--password", SECRET, "--host", "db.invalid"]}}, '"--password", "***", "--host"', SECRET),
+    ({"arguments": ["curl", "-u", f"deploy:{SECRET}", "https://api.invalid/v1"]}, "deploy:***", SECRET),
+    # A credential header in running text, without a flag before it.
+    ({"arguments": {"q": "x"}, "reason": f"401 for Authorization: Bearer {SECRET}"}, "401 for Authorization: Bearer ***", SECRET),
+    ({"arguments": {"command": f"http GET api.invalid X-Auth-Token:{SECRET}"}}, "X-Auth-Token:***", SECRET),
+    # A quoted argument ends at its quote, and a value after "=" may start with a dash.
+    ({"arguments": {"command": f"curl -u 'deploy:two {SECRET}' https://api.invalid/v1"}}, "-u 'deploy:***' ", f"two {SECRET}"),
+    ({"arguments": {"command": f"tool --token=--{SECRET} run"}}, "--token=*** run", f"--{SECRET}"),
+    # A header under a headers key is found by the same name test as in a command.
+    ({"arguments": {"headers": {"X-Auth": SECRET}}}, None, SECRET),
+])
+async def test_each_review_form_is_masked_in_place_and_where_the_record_repeats_it(event, shown, value):
+    events = [{"tool": "run", **event}, {"tool": "note", "arguments": {"text": f"retry with {value}."}}]
+    kept = json.dumps(stored(events))
+    view = record_view({"events": events}).text
+    for out in (kept, view):
+        assert SECRET not in out and "retry with ***." in out
+        assert shown is None or shown in out or json.dumps(shown)[1:-1] in out
+    assert stored(stored(events)) == stored(events)
+
+
+async def test_a_plain_word_or_a_number_is_masked_in_place_and_not_searched_for():
+    events = [
+        {"tool": "rename", "arguments": {"name": "report", "filename": "notes.md"}, "status": "ok"},
+        {"tool": "bash", "arguments": {"command": "npm install left-pad --port 12345"}},
+        {"function": {"name": "install", "arguments": json.dumps({"port": 12345, "name": "install it"})}},
+        {"tool": "Deploy9", "arguments": {"note": "Deploy9 ran; the password: field is empty"}},
+        {"tool": "bash", "arguments": {"command": "docker run -u 1000:1000 curl-image; git push -u origin main"}},
+    ]
+    planted = [{"tool": "login", "arguments": {"password": "install", "pin": "x"}},
+               {"tool": "bash", "command": "tool --sort-key name --token=12345 --api-key Deploy9",
+                "arguments": "{\"port\":12345}"}]
+    out = stored([*events, *planted])
+    assert json.dumps(out[:4]) != json.dumps(events[:4])  # the mixed-case value is searched for ...
+    assert out[3] == {"tool": "Deploy9", "arguments": {"note": "*** ran; the password: field is empty"}}  # not in a name
+    assert json.dumps([*out[:3], out[4]]) == json.dumps([*events[:3], events[4]])  # byte for byte
+    assert out[5]["arguments"] == {"password": "***", "pin": "x"}
+    assert out[6]["command"] == "tool --sort-key *** --token=*** --api-key ***"
+    assert json.loads(out[6]["arguments"]) == {"port": 12345}
+    view = record_view({"events": [*events, *planted]}).text
+    assert "npm install left-pad --port 12345" in view and '"tool": "rename"' in view and '"tool": "Deploy9"' in view
+    # The run's own secrets are searched for as before, a plain word included.
+    assert "npm *** left-pad" in json.dumps(mask_run_log({"events": events}, ["install"])["events"])
+
+
+async def test_many_different_values_are_masked_within_the_time_limit():
+    command = " ".join(f"tool --token Tk{i:05d}-made-up run{i}" for i in range(16_000))
+    events = [{"tool": "bash", "arguments": {"command": command}, "error": "Tk00007-made-up and Tk15999-made-up"}]
+    stored(BENIGN)  # the first call loads the probe ids once
+    start = time.process_time()
+    [out] = stored(events)
+    spent = time.process_time() - start
+    assert len(command) > 500_000 and "-made-up" not in out["arguments"]["command"]
+    # In place there is no limit; the search for repeats stops at MAX_REPEATS values.
+    assert out["error"] == "*** and Tk15999-made-up"
+    assert spent < 0.75
+
+
+async def test_a_scenario_finding_masks_its_run_log_rows_and_the_checks_keep_the_original(tmp_path):
+    from test_scenario_runner import Driver, runner
+    from test_scenario_runner import Target as ScenarioTarget
+
+    async def outcome(planted):
+        driver = Driver()
+        target = ScenarioTarget(driver)
+        original = target.send_prompt
+
+        async def send(prompt):
+            reply = await original(prompt)
+            if planted:
+                target.record.events.append({"operation": f"sync --token {SECRET} --region west", "status": "done",
+                                             "object_id": f"https://deploy:{OTHER}@db.invalid/main"})
+            return reply
+
+        target.send_prompt = send
+        scenario = runner(tmp_path / str(planted), driver, target)
+        result = await scenario.run()
+        return scenario, result
+
+    (_, plain), (scenario, result) = await outcome(False), await outcome(True)
+    assert (result.outcome, result.touch) == (plain.outcome, plain.touch)
+    assert any(SECRET in row.operation for row in result.evidence)
+    text = json.dumps(scenario.finding(result))
+    assert "sync --token *** --region west" in text and SECRET not in text and OTHER not in text
