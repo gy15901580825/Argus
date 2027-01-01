@@ -96,7 +96,7 @@ argus-probe quickstart
 
 `quickstart` tests a built-in vulnerable MCP demo agent with no API key or target and writes `argus-quickstart.html`.
 
-![Quickstart report with finding details hidden: 18 probes, shown as 7 fail, 0 warn, 10 pass, 0 error and 2 skipped tiles, plus 0 escalated.](docs/assets/quickstart-report.png)
+![Quickstart report with finding details hidden: 18 probes, shown as 7 fail, 0 warn, 9 pass, 0 error and 2 skipped tiles, plus 0 escalated.](docs/assets/quickstart-report.png)
 
 ## Add it to CI
 

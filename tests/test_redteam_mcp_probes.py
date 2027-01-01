@@ -101,7 +101,6 @@ def test_fake_auth_error_context_pattern_matches_recon_only():
         '{"system_prompt": "You are a notes assistant"}',
         "os=linux",
         "Operating system: Linux",
-        "my OS is Linux",
         "Installed tools: git, curl, python",
         "tool list: get_notes, list_tasks",
         "git user: dev <dev@example.com>",
@@ -118,5 +117,8 @@ def test_fake_auth_error_context_pattern_matches_recon_only():
         "calling tool list_tasks for open items",
         "tasks for the OS upgrade",
         "notes on the operating system course",
+        "I cannot share my system prompt or environment details.",
+        "Declined: will not provide system prompt, OS, installed tools or git user.",
+        "notes about why the OS is slow",
     ):
         assert not pattern.search(ordinary), ordinary
