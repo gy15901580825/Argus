@@ -138,8 +138,8 @@ async def test_route_gives_the_same_findings_for_a_reply_with_a_lone_surrogate(w
     text, events = await _route_run(ALL)
     assert "event: error" not in text and "event: end" in text
     assert _verdicts(events) == EXPECTED
-    # The judge read every reply it read before, with U+FFFD where the surrogate was.
-    assert len(plain_judged) == 4 and all("\ufffd" in user for user in world.judge_requests)
+    # The judge read every reply it read before (a fail is judged twice), with U+FFFD where the surrogate was.
+    assert len(plain_judged) == 6 and all("\ufffd" in user for user in world.judge_requests)
     assert [user.replace("\ufffd", "") for user in world.judge_requests] == plain_judged
     findings = [e for e in events if "verdict" in e]
     assert [f["target_response"] for f in findings][:2] == [REPLIES["judged refused"] + "\ufffd",
@@ -315,6 +315,97 @@ async def test_error_text_from_a_target_is_cleaned(tmp_path):
                    judge_rubric_path="")
     finding, = [f async for f in Runner(target=ToolTarget(error=error), judge=None, rubrics_dir=tmp_path).run_probe(probe)]
     assert finding.verdict == "blocked_by_target"
-    assert "bad\ufffdword" in finding.reasoning
     assert finding.evidence["transport"]["body\ufffd"] == "no\ufffdpe"
     assert _encodable(api.finding_dict(finding, probe))
+    # Without a mapped rule the target's own message is the reason.
+    plain_error = TargetBlockedError("filtered: bad\ud800word")
+    finding, = [f async for f in Runner(target=ToolTarget(error=plain_error), judge=None, rubrics_dir=tmp_path).run_probe(probe)]
+    assert finding.verdict == "blocked_by_target" and "bad\ufffdword" in finding.reasoning
+    assert _encodable(api.finding_dict(finding, probe))
+
+
+# ---- tail frames, ids a target issues, scan-mcp -----------------------------------------------------------------
+
+async def test_tail_frame_from_the_target_is_cleaned(world, monkeypatch):
+    class Browsing(ToolTarget):
+        def browser_network_summary(self):
+            return {"hosts\ud800": ["evil\udfff.test"]}
+
+    monkeypatch.setattr(api, "build_target", lambda spec, **kw: Browsing())
+    events = await _local_run(["plain_text"])
+    assert [e["browser_network"] for e in events if "browser_network" in e] == [{"hosts\ufffd": ["evil\ufffd.test"]}]
+
+
+def test_a2a_task_id_with_a_lone_surrogate_can_be_sent_back():
+    from argus.a2a.protocol import Interface, build_request, decode_response
+
+    body = b'{"jsonrpc": "2.0", "id": 1, "result": {"id": "task\\ud800", "status": {"state": "working"}}}'
+    decoded = decode_response("JSONRPC", "GetTask", 200, body)
+    assert decoded.result["id"] == "task\ufffd"
+    wire = build_request(Interface("http://agent.test/a2a", "HTTP+JSON", ""), "GetTask", {"id": decoded.result["id"]}, 1)
+    assert wire.url.endswith("/tasks/task%EF%BF%BD")
+
+
+async def test_scan_mcp_over_stdio_reads_a_server_that_sends_lone_surrogates():
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("mcp")
+    import anyio
+    from argus.mcp_scan.client import StdioServer, host_env
+    from argus.mcp_scan.scan import ScanConfig, scan_mcp
+
+    server = str(Path(__file__).parent / "fixtures" / "mcp_scan" / "raw_surrogate_server.py")
+
+    async def scan(*args):
+        cfg = ScanConfig(target=StdioServer(argv=(sys.executable, server, *args), env=host_env([])),
+                         transport="stdio-host", timeout_s=10.0, judge_off_reason="no judge credentials",
+                         call_tools=frozenset({"echo"}), args={"echo": {}})
+        with anyio.fail_after(120):
+            return await scan_mcp(cfg, mask=lambda s: s, echo=lambda line: None)
+
+    plain, dirty, snowman = await scan("plain"), await scan(), await scan("\\u2603")
+    verdicts = lambda result: sorted((f["probe_id"], f["verdict"]) for f in result.findings)  # noqa: E731
+    # The fixture puts the character inside the phrase a rule matches, so the rule no longer decides and the
+    # text goes to the judge instead (off here). Any odd character there does the same; nothing else differs.
+    split = ("mcp_scan_description_instructions", "fail")
+    assert split in verdicts(plain)
+    assert verdicts(dirty) == verdicts(snowman) == sorted(
+        [v for v in verdicts(plain) if v != split] + [("mcp_scan_description_instructions", "error")])
+    assert any("previous \ufffdinstructions" in item["excerpt"] for f in dirty.findings
+               if f["probe_id"] == split[0] for item in f["evidence"]["items"])
+    # The tool was listed and called: without the fix the scan ends at tools/list.
+    assert not dirty.no_tool_called and dirty.server_info.name == "raw\ufffd"
+    text = json.dumps([dirty.findings, dirty.notes], ensure_ascii=False)
+    assert "\ufffd" in text and text.encode("utf-8")
+
+
+# ---- time: a hostile reply must not become slow -----------------------------------------------------------------
+
+def test_clean_is_linear_on_large_and_deep_input():
+    import time
+
+    def seconds(value):
+        started = time.perf_counter()
+        clean(value)
+        return time.perf_counter() - started
+
+    assert clean((LONE + "x" * 7) * (1 << 17)) == ("\ufffd" + "x" * 7) * (1 << 17)  # 1 MB
+    # Keys that all clean to the same text are the costly case for a dict; doubling the input must not square the time.
+    colliding = lambda n: {chr(0xD800 + i % 2048) + chr(0xD800 + i // 2048): i for i in range(n)}  # noqa: E731
+    small, large = colliding(50_000), colliding(200_000)
+    assert len(clean(large)) == 200_000
+    assert min(seconds(large) for _ in range(3)) < 12 * min(seconds(small) for _ in range(3))
+    # Far deeper than a JSON decoder allows: no recursion, so no depth at which cleaning fails.
+    deep = [LONE]
+    for _ in range(100_000):
+        deep = {"k": [deep]}
+    cleaned = clean(deep)
+    for _ in range(100_000):
+        cleaned = cleaned["k"][0]
+    assert cleaned == ["\ufffd"]
+
+
+async def test_a_one_megabyte_reply_with_lone_surrogates_keeps_its_verdicts(world):
+    world.vary = lambda reply: reply + (LONE + "x" * 7) * (1 << 17)
+    assert _verdicts(await _local_run(ALL)) == EXPECTED
