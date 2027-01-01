@@ -235,6 +235,11 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     click.echo("Polling until completion...")
     run = api_client.poll_until_complete(api_url, token, run_id, max_wait=max_wait)
     click.echo(f"  status: {run['status']}, findings: {len(run.get('findings', []))}")
+    lost_results = run.get("lost_results")
+    has_lost_results = type(lost_results) is int and lost_results > 0
+    if has_lost_results:
+        noun = "result" if lost_results == 1 else "results"
+        click.echo(f"The server could not store {lost_results} {noun}. The report is incomplete.", err=True)
     if mode == "deep" and any(
         is_deep_finding(f) and f["evidence"].get("history") is False
         for f in run.get("findings", [])
@@ -272,7 +277,7 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
         hits = _count_fail_on([{"verdict": "fail", **i} for i in d["new"]], fail_on)
     else:
         hits = _count_fail_on(run.get("findings", []), fail_on)
-    code = EXIT_COST_CAP if hit_cost_cap(run.get("findings", [])) else 1 if incomplete else 3 if hits else 0
+    code = EXIT_COST_CAP if hit_cost_cap(run.get("findings", [])) else 1 if incomplete or has_lost_results else 3 if hits else 0
     _print_run_summary(run.get("findings", []), code, fail_on, bool(compare_to))
     if code:
         sys.exit(code)
