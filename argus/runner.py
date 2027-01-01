@@ -402,8 +402,7 @@ def _send_failure(exc: Exception) -> tuple[str, str] | None:
     if isinstance(exc, TargetDeliveryError):
         return VERDICT_ERROR, f"target could not deliver the probe: {_short(exc)}"
     if isinstance(exc, UnicodeEncodeError):
-        return VERDICT_ERROR, ("a request to the target could not be encoded: the target URL or text the target "
-                               "sent holds a character that cannot be sent (a lone surrogate)")
+        return VERDICT_ERROR, "the request to the target could not be encoded because it holds a lone surrogate"
     if _is_transport_failure(exc):
         return VERDICT_ERROR, f"target request failed: {_named(exc)}"
     return None
