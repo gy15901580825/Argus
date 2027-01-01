@@ -6,7 +6,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from argus.mcp_scan.known_secrets import VALUE_MIN
 from argus_transport.models import SecretRef
@@ -99,6 +99,34 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
         _strings(value, masked)
 
 
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+
+
+def _mask_url_credentials(text: str, masked: list[str]) -> str:
+    """Mask the user and password of each URL in `text`; `masked` gets each in every form a target may repeat."""
+    def one(match: re.Match) -> str:
+        url = match.group()
+        try:
+            # The client reads credentials from here, so an "@" in the path or query is not one.
+            userinfo, broken = urlsplit(url).netloc.rpartition("@")[0], False
+        except ValueError:
+            userinfo, broken = url.partition("://")[2].partition("@")[0] if "@" in url else "", True
+        user, colon, password = userinfo.partition(":")
+        if not {user, password} - {"", MASK}:
+            return url  # none, or a record that is already masked
+        sent = f"{unquote(user)}:{unquote(password)}"  # what HTTP Basic authentication encodes
+        for part in (user, password, userinfo, sent):
+            masked.extend((part, unquote(part), quote(unquote(part), safe="")))
+        masked.extend(base64.b64encode(pair.encode()).decode() for pair in (sent, f"{user}:{password}"))
+        if broken:
+            masked.append(url)
+            return MASK  # no telling where the credentials end
+        shown = (user and MASK) + colon + (password and MASK)
+        return url.replace(f"{userinfo}@", f"{shown}@", 1)
+
+    return _URL.sub(one, text) if "://" in text else text
+
+
 def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
     masked: list[str] = []
 
@@ -128,6 +156,8 @@ def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[s
             return out
         if isinstance(value, list):
             return [walk(v, path) for v in value]
+        if isinstance(value, str):
+            return _mask_url_credentials(value, masked)
         return value
     result = walk(spec)
     if spec.get("testbed_url") == "managed" and (

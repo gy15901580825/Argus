@@ -374,6 +374,7 @@ A secret written directly in the target file, without a `${VAR}` reference, is c
 
 - A key ending in `key`, `token` or `authheader`, or containing `secret`, `password`, `authorization`, `credential` or `cookie`, has its whole value replaced with `***`. This catches `privateKey`, `accessKey`, `access_token`, `clientSecret` and `authHeader`. Counters such as `max_tokens` end in `tokens`, do not match, and are kept.
 - A key named `headers`, or ending in `headers` (for example `extra_headers`), keeps every header name and masks every header value. This works for header lists such as `[["Authorization", "Bearer ..."]]` and for header objects such as `{"Authorization": "Bearer ..."}`.
+- A URL in any other value has its user name and password replaced with `***` each, under any key name: `https://user:password@agent.example/chat` is written as `https://***:***@agent.example/chat`. Scheme, host, port, path and query are kept. A URL that cannot be parsed and contains `@` is replaced whole.
 
 ### Rule 3: literal values found by rule 2
 
@@ -381,7 +382,9 @@ Every value that rule 2 masks is also added to the list from rule 1. So if the t
 
 ### Limits
 
-Masking matches exact text. A secret that the target changes before echoing it, for example base64-encoded, URL-encoded, split across lines or reversed, is not caught. A secret written literally under a key name that rule 2 does not match, and with no `${VAR}` reference, is not caught either. Pass secrets through environment variables so rule 1 covers them.
+Masking matches exact text. A secret that the target changes before echoing it, for example base64-encoded, URL-encoded, split across lines or reversed, is not caught. The one exception is the user name and password of a URL written literally in the target file: they are also masked percent-decoded, percent-encoded and as the base64 of `user:password` that HTTP Basic authentication sends. A secret written literally under a key name that rule 2 does not match, outside the user and password of a URL, and with no `${VAR}` reference, is not caught either. Pass secrets through environment variables so rule 1 covers them.
+
+A URL user name is masked like any other secret: a name of four or more characters, such as `admin`, is replaced wherever that text appears in the run.
 
 ## Compatibility
 

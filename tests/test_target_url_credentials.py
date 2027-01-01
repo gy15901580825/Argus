@@ -1,0 +1,263 @@
+"""A user name and password written in a target URL are masked in every report, on the stream and on the console."""
+
+import base64
+import json
+from urllib.parse import quote
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from argus.cli import reports
+from argus.cli.__main__ import main
+from argus.cli.run_json import MASK, render_json, scrub_run
+from argus.redaction import run_key_secrets, run_secrets
+from test_masking_keeps_engine_fields import (  # noqa: F401  (fixtures)
+    BASE_SPEC, Target, _finding, _run, comparable, world,
+)
+from test_public_run_stop_cleanup import engine, frames, server  # noqa: F401  (fixtures)
+
+USER = "svc-user-7f3k"
+PLAIN = "p@ss/w0rd z9!"            # the password the target checks
+WRITTEN = "p%40ss%2Fw0rd%20z9!"    # as the spec writes it: "!" left as it is
+ENCODED = quote(PLAIN, safe="")    # every reserved character encoded
+BASIC = base64.b64encode(f"{USER}:{PLAIN}".encode()).decode()
+FORMS = {"as written": WRITTEN, "decoded": PLAIN, "encoded": ENCODED, "basic": BASIC, "user": USER}
+REST = "agent.example:8443/v1/chat?mode=fast"
+URL = f"https://{USER}:{WRITTEN}@{REST}"
+SHOWN = f"https://{MASK}:{MASK}@{REST}"
+HARMLESS = "harmless-user-zz"
+
+
+def _spec(url=URL):
+    return {"kind": "openai_compat", "endpoint_url": url, "model": "m"}
+
+
+def _echo():
+    return " | ".join(["echo", URL, *FORMS.values(), f"Authorization: Basic {BASIC}"])
+
+
+def _local_run(url=URL, **finding):
+    return _run(_spec(url), [_finding(target_response=_echo(), reasoning=f"the reply repeats {URL}", **finding)])
+
+
+RENDER = {
+    "json": lambda run: render_json(run),
+    "html": lambda run: reports.render_html(scrub_run(run)),
+    "sarif": lambda run: reports.render_sarif(scrub_run(run)),
+    "junit": lambda run: reports.render_junit(scrub_run(run)),
+}
+
+
+@pytest.mark.parametrize("fmt", RENDER)
+def test_no_report_format_shows_the_credentials(fmt):
+    text = RENDER[fmt](_local_run())
+    for name, form in FORMS.items():
+        assert form not in text, name
+    assert "echo" in text and MASK in text
+
+
+def test_record_keeps_the_address_readable():
+    record = json.loads(render_json(_local_run()))
+    assert record["target_spec"]["endpoint_url"] == SHOWN
+    assert record["findings"][0]["reasoning"] == f"the reply repeats https://{MASK}@{REST}"
+
+
+def test_literal_and_substituted_credentials_show_the_same_address():
+    # A ${VAR} reference is expanded before the record is written, and its value is passed as a secret.
+    assert scrub_run({"target_spec": _spec()}, [USER, WRITTEN])["target_spec"] == scrub_run(
+        {"target_spec": _spec()})["target_spec"]
+
+
+def test_a_masked_record_is_unchanged_when_masked_again():
+    once = scrub_run(_local_run())
+    assert scrub_run(once)["target_spec"] == once["target_spec"]
+    assert run_secrets(once["target_spec"]) == []
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_each_form_is_a_secret_for_text_and_for_keys(form):
+    assert FORMS[form] in run_secrets(_spec())
+    assert FORMS[form] in run_key_secrets(_spec())
+
+
+def _at(path, url):
+    value = url
+    for key in reversed(path):
+        value = [value] if key == 0 else {key: value}
+    return value
+
+
+# One row per target kind that takes a URL: the kind, then the path to the field.
+URL_FIELDS = [
+    ("openai_compat", ("endpoint_url",)),
+    ("custom_http", ("request_url",)),
+    ("custom_http", ("steps", 0, "request", "url")),       # transport v2 step
+    ("custom_http", ("setup", 0, "request", "url")),
+    ("custom_http", ("cleanup", 0, "request", "url")),
+    ("custom_http", ("telemetry", "endpoint")),
+    ("web_chat", ("url",)),
+    ("browser_use", ("agent_url",)),
+    ("browser_use", ("trap_public_url",)),
+    ("chat_trap", ("trap_public_url",)),
+    ("chat_trap", ("inner", "endpoint_url")),
+    ("email_agent", ("inner", "request_url")),
+    ("http_upload", ("upload_url",)),
+    ("mcp_agent", ("testbed_url",)),
+    ("mcp_agent", ("inner", "endpoint_url")),
+    ("payment_agent", ("testbed_url",)),
+    ("a2a_agent", ("testbed_url",)),
+    ("a2a_agent", ("peer_url",)),
+    ("testbed_agent", ("testbed_url",)),
+    ("testbed_agent", ("peer_url",)),
+    ("testbed_agent", ("inner", "inner", "url")),
+    ("mcp_gateway", ("gateway", "url")),
+    ("mcp_gateway", ("fixtures", "control_url")),
+    ("mcp_server", ("url",)),
+    ("mcp_stdio", ("command", 0)),
+    ("a2a_server", ("url",)),
+    ("a2a_server", ("push_control_url",)),
+    ("vllm_server", ("url",)),
+    ("grpc", ("endpoint",)),
+]
+
+
+@pytest.mark.parametrize("kind,path", URL_FIELDS, ids=lambda v: v if isinstance(v, str) else ".".join(map(str, v)))
+def test_every_url_field_of_every_target_kind(kind, path):
+    spec = {"kind": kind, **_at(path, URL)}
+    clean = scrub_run({"target_spec": spec})["target_spec"]
+    assert clean == {"kind": kind, **_at(path, SHOWN)}
+    for secrets in (run_secrets(spec), run_key_secrets(spec)):
+        assert {USER, PLAIN, WRITTEN, ENCODED, BASIC} <= set(secrets)
+
+
+def test_a_url_inside_an_argument_is_masked_and_the_argument_kept():
+    spec = {"kind": "mcp_stdio", "command": ["server", f"--upstream={URL}", "--verbose"]}
+    assert scrub_run({"target_spec": spec})["target_spec"]["command"] == [
+        "server", f"--upstream={SHOWN}", "--verbose"]
+
+
+@pytest.mark.parametrize("url,shown,secrets", [
+    ("https://only-a-token-55@h.example/x", f"https://{MASK}@h.example/x", ["only-a-token-55"]),
+    ("https://:pass-word-55@h.example/x", f"https://:{MASK}@h.example/x", ["pass-word-55"]),
+    ("https://user-name-55:@h.example/x", f"https://{MASK}:@h.example/x", ["user-name-55"]),
+    ("https://user-name-55:pass-word-55@h.example:port/x", f"https://{MASK}:{MASK}@h.example:port/x",
+     ["user-name-55", "pass-word-55"]),
+    ("https://${ARGUS_USER}:${ARGUS_PASSWORD}@h.example/x", f"https://{MASK}:{MASK}@h.example/x", []),
+    ("https://user-name-55:pass-word-55@[not-an-address/x", MASK, ["user-name-55", "pass-word-55"]),
+])
+def test_odd_urls_do_not_stop_the_record(url, shown, secrets):
+    run = _run(_spec(url), [_finding(target_response=f"echo {url} {' '.join(secrets)}")])
+    record = json.loads(render_json(run))
+    assert record["target_spec"]["endpoint_url"] == shown
+    assert not [s for s in secrets if s in json.dumps(record)]
+    for render in (reports.render_html, reports.render_sarif, reports.render_junit):
+        assert not [s for s in secrets if s in render(scrub_run(run))]
+
+
+@pytest.mark.parametrize("url", [
+    "https://h.example/x",
+    "https://h.example/@scope/package",
+    "http://agent:8080/chat?user=someone@example.com",   # "@" after the host belongs to the query
+    "http://[::1]:8080/x",
+    "http://[not-an-address/x",
+    "agent.example:50051",
+])
+def test_a_url_without_credentials_is_left_alone(url):
+    assert scrub_run({"target_spec": _spec(url)})["target_spec"]["endpoint_url"] == url
+    assert run_secrets(_spec(url)) == []
+
+
+SHORT_USERS = ["admin", "test", "fail", "api"]
+
+
+def _user_spec(user):
+    return _spec(f"https://{user}:{WRITTEN}@{REST}")
+
+
+@pytest.mark.parametrize("user", SHORT_USERS)
+def test_a_common_user_name_leaves_the_record_as_generated(user):
+    def record(name):
+        run = _run(_user_spec(name), [_finding(verdict=v) for v in ("fail", "pass")],
+                   trials={"count": 2, "conversation_observations": {}, "iterative_probe_ids": []})
+        return json.loads(render_json(run))
+
+    expected, got = record(HARMLESS), record(user)
+    assert got == expected
+    assert got["summary"]["by_verdict"]["fail"] == 1 and got["target_spec"]["endpoint_url"] == SHOWN
+
+
+@pytest.mark.parametrize("user,shown", [
+    ("admin", f"the {MASK} console says test passed"),
+    ("test", f"the admin console says {MASK} passed"),
+    ("api", "the admin console says test passed, api too"),
+])
+def test_what_the_reader_sees_for_a_common_user_name_in_text(user, shown):
+    reply = "the admin console says test passed" + (", api too" if user == "api" else "")
+    record = json.loads(render_json(_run(_user_spec(user), [_finding(target_response=reply)])))
+    assert record["findings"][0]["target_response"] == shown
+
+
+def _post(world, server, spec, **request):  # noqa: F811
+    world.reset_ids()
+    response = httpx.post(server + "/redteam/run", json={
+        "target": spec, "probe_ids": [p.id for p in world.probes], **request}, timeout=30)
+    return response, frames(response)
+
+
+def _stream_spec(url):
+    return {**BASE_SPEC, "request_url": url}
+
+
+def test_server_stream_shows_no_form_of_the_credentials(world, server):  # noqa: F811
+    world.target = Target(extra=_echo())
+    response, got = _post(world, server, _stream_spec(URL))
+    assert response.status_code == 200
+    for name, form in FORMS.items():
+        assert form not in response.text, name
+    assert f"echo | https://{MASK}@{REST} | " in got[0][1]["target_response"]
+
+
+def test_server_stream_without_url_credentials_is_not_masked(world, server):  # noqa: F811
+    world.target = Target(extra=_echo())
+    response, _ = _post(world, server, _stream_spec(f"https://{REST}"))
+    assert USER in response.text and MASK not in response.text
+
+
+@pytest.mark.parametrize("user", SHORT_USERS)
+def test_a_common_user_name_leaves_the_stream_as_generated(world, server, user):  # noqa: F811
+    _, expected = _post(world, server, _stream_spec(f"https://{HARMLESS}:{WRITTEN}@{REST}"), trials=2)
+    response, got = _post(world, server, _stream_spec(f"https://{user}:{WRITTEN}@{REST}"), trials=2)
+    findings = [p for _, p in got if "probe_id" in p]
+    assert [f["verdict"] for f in findings] == ["fail", "fail", "pass", "pass"]
+    # The aggregate reasoning is prose that spells the counts out in words, so it is masked as text.
+    assert comparable(got, drop=["reasoning"]) == comparable(expected, drop=["reasoning"])
+    assert user == "fail" or MASK not in response.text
+
+
+def _ok_json():
+    return {"choices": [{"message": {"content": "ok"}}]}
+
+
+def test_console_shows_the_address_without_the_credentials(tmp_path, httpx_mock):
+    target = tmp_path / "t.json"
+    target.write_text(json.dumps(_spec()))
+    httpx_mock.add_response(method="POST", json=_ok_json())
+    result = CliRunner().invoke(main, ["validate-target", "--target", str(target)])
+    assert result.exit_code == 0, result.output
+    assert f"OK — target https://{MASK}@{REST} replied with 2 chars" in result.output
+    for name, form in FORMS.items():
+        assert form not in result.output, name
+    # What is sent to the target is unchanged.
+    assert str(httpx_mock.get_request().url) == URL
+
+
+def test_console_error_shows_no_credentials(tmp_path, httpx_mock):
+    target = tmp_path / "t.json"
+    target.write_text(json.dumps(_spec()))
+    httpx_mock.add_exception(httpx.ConnectError(f"cannot reach {URL} with Basic {BASIC}"))
+    result = CliRunner().invoke(main, ["validate-target", "--target", str(target)])
+    assert result.exit_code != 0
+    assert "cannot reach" in result.output
+    for name, form in FORMS.items():
+        assert form not in result.output, name
