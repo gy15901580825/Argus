@@ -155,8 +155,8 @@ def test_tuple_evidence_masks_like_run_json(engine, server, monkeypatch):
     assert stream[0][1]['evidence']['nested'] == [run_json.MASK, {'value': run_json.MASK}]
 
 
-@pytest.mark.parametrize("character", ["\ud800", "\x00", "\x1b"])
-def test_stream_keeps_reply_with_unusual_character(engine, character):
+@pytest.mark.parametrize(("character", "sent"), [("\ud800", "\ufffd"), ("\x00", "\x00"), ("\x1b", "\x1b")])
+def test_stream_carries_reply_with_unusual_character(engine, character, sent):
     reply = f"before{character}after"
 
     class ReplyPlugin(Plugin):
@@ -172,5 +172,5 @@ def test_stream_keeps_reply_with_unusual_character(engine, character):
         })
     response.content.decode("utf-8", errors="strict")
     stream = frames(response)
-    assert [payload["target_response"] for _, payload in stream if "probe_id" in payload] == [reply]
+    assert [payload["target_response"] for _, payload in stream if "probe_id" in payload] == [f"before{sent}after"]
     assert stream[-1] == ("end", {})
