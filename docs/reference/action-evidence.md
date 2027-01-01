@@ -101,7 +101,7 @@ These forms are replaced by `***` where they stand, whatever the value looks lik
 | A quoted secret-named key in text, also with escaped quotes | `curl -d '{"password":"..."}'` | the value; `null`, `true` and `false` stay |
 | A header argument with a credential name | `-H 'X-Api-Key: ...'`, `--header "Authorization: Bearer ..."` | the value; after `Authorization` the scheme word stays |
 | A credential header in running text | `401 for Authorization: Bearer ...`, `X-Auth-Token:...` | the value up to the next space, with its scheme word or cookie pairs |
-| The password of `curl -u` | `curl -u user:...`, `bash -c 'curl --user "user:..." ...'` | what follows the first colon, to the end of the argument |
+| The password of `curl -u` | `curl -u user:...`, `curl -sSu user:...`, `bash -c 'curl --user "user:..." ...'` | what follows the first colon, to the end of the argument |
 | An option whose name ends in a secret word | `--password ...`, `--token=...` | the value; after a space, a value that is itself a flag is not one |
 | A variable whose name ends in a secret word | `API_KEY=... ./run` | the value |
 | A command logged as a list | `["mysql", "--password", "..."]`, `["curl", "-H", "Authorization: Bearer ..."]` | the item after a secret-named flag, after `-H`, and after curl's `-u` |
@@ -124,6 +124,12 @@ Details of the rules:
   followed by a space, also with a path, after `sudo`, `env` or `time`, or inside `bash -c '...'`. A
   command ends at a line break, `;`, `&` or `|`; a backslash before a line break continues it.
   `docker run -u 1000:1000 curl-image` is not a curl command.
+- `-u` may close a group of curl's short options that take no value (`-sSu`, `-fsSLu`), with the value
+  after a space or attached. An option letter that takes a value ends the group: `-so out.txt` and `-ou`
+  are not a user.
+- A double-quoted value ends at its closing quote; an escaped quote inside it (`"ab\"cd"`) belongs to
+  the value. Inside an outer string, where the quotes of the value are themselves escaped
+  (`bash -c "tool --password \"two words\" x"`), it ends at the next escaped quote.
 - A reference is not a value and stays: `$TOKEN`, `${TOKEN}`, `"$(cat file)"`, `@file`, and a placeholder
   such as `<token>` or `{{token}}`.
 
@@ -144,6 +150,18 @@ Other free text is not searched. A secret in prose, in tool output, in a form no
 a key with an ordinary name stays visible in the stored report and in the judge request. The judge
 request goes to the judge provider you configured. Remove secrets from your log before you map it with
 `run_log_jsonpath` or return it as `run_log`; the masking is a second line, not a filter to rely on.
+
+Not covered, by kind:
+
+- password flags of other tools: `mysql -p...`, `sshpass -p ...`, `docker login -p ...`,
+  `redis-cli -a ...`;
+- an option or setting whose name does not end in a secret word, or that takes its name and its value
+  as two words: `curl --oauth2-bearer ...`, `aws configure set aws_secret_access_key ...`;
+- PowerShell assignments with spaces and hash tables: `$password = "..."`, `@{ Password = "..." }`;
+- prose: `the password: ...`;
+- a quoted value that starts with `$` or `@`: `--password '$...'` is read as a reference and stays;
+- a repeat in another encoding, such as the Base64 or hex form of a value masked elsewhere. For a URL
+  credential the percent-encoded and Basic forms are searched for; no other encoding is.
 
 The rules are a heuristic and err toward masking where a value stands: the `name` of `--sort-key name`
 is masked there. Observed evidence outside the run log (`tool_calls`, trap requests) is not covered by
