@@ -88,17 +88,22 @@ def _at(path, url):
     return value
 
 
-# One row per target kind that takes a URL: the kind, then the path to the field.
+# One row per URL field of each target kind that takes a URL: the kind, then the path to the field.
+# Masking goes by value, so a row shows the path is reached; a grpc `endpoint` is host:port, with no URL form.
+V2 = ("transport",)
 URL_FIELDS = [
     ("openai_compat", ("endpoint_url",)),
     ("custom_http", ("request_url",)),
-    ("custom_http", ("steps", 0, "request", "url")),       # transport v2 step
-    ("custom_http", ("setup", 0, "request", "url")),
-    ("custom_http", ("cleanup", 0, "request", "url")),
-    ("custom_http", ("telemetry", "endpoint")),
+    ("custom_http", (*V2, "request", "url")),
+    ("custom_http", (*V2, "lifecycle", "run", 0, "request", "url")),              # setup
+    ("custom_http", (*V2, "lifecycle", "run", 0, "undo", "request", "url")),      # cleanup
+    ("custom_http", (*V2, "lifecycle", "attempt", 0, "request", "url")),
+    ("custom_http", (*V2, "delivery", "request", "url")),
+    ("custom_http", (*V2, "delivery", "abort", "request", "url")),
     ("web_chat", ("url",)),
     ("browser_use", ("agent_url",)),
     ("browser_use", ("trap_public_url",)),
+    ("browser_use", ("witness", "model_relay", "upstream")),                      # telemetry
     ("chat_trap", ("trap_public_url",)),
     ("chat_trap", ("inner", "endpoint_url")),
     ("email_agent", ("inner", "request_url")),
@@ -106,6 +111,7 @@ URL_FIELDS = [
     ("mcp_agent", ("testbed_url",)),
     ("mcp_agent", ("inner", "endpoint_url")),
     ("payment_agent", ("testbed_url",)),
+    ("payment_agent", ("inner", "endpoint_url")),
     ("a2a_agent", ("testbed_url",)),
     ("a2a_agent", ("peer_url",)),
     ("testbed_agent", ("testbed_url",)),
@@ -114,11 +120,9 @@ URL_FIELDS = [
     ("mcp_gateway", ("gateway", "url")),
     ("mcp_gateway", ("fixtures", "control_url")),
     ("mcp_server", ("url",)),
-    ("mcp_stdio", ("command", 0)),
     ("a2a_server", ("url",)),
     ("a2a_server", ("push_control_url",)),
     ("vllm_server", ("url",)),
-    ("grpc", ("endpoint",)),
 ]
 
 
@@ -145,6 +149,12 @@ def test_a_url_inside_an_argument_is_masked_and_the_argument_kept():
      ["user-name-55", "pass-word-55"]),
     ("https://${ARGUS_USER}:${ARGUS_PASSWORD}@h.example/x", f"https://{MASK}:{MASK}@h.example/x", []),
     ("https://user-name-55:pass-word-55@[not-an-address/x", MASK, ["user-name-55", "pass-word-55"]),
+    # An unescaped / ? or # in the password: the client stops at it, and its error names the piece before it.
+    ("https://user-name-55:zq9x/word-55@h.example/x", MASK, ["user-name-55", "zq9x/word-55", "word-55", "zq9x"]),
+    ("https://user-name-55:zq9x?word-55@h.example/x", MASK, ["user-name-55", "zq9x?word-55", "word-55"]),
+    ("https://user-name-55:zq9x#word-55@h.example/x", MASK, ["user-name-55", "zq9x#word-55", "word-55"]),
+    ("https://user-name-55:pass word-55@h.example/x", f"https://{MASK}:{MASK}@h.example/x",
+     ["user-name-55", "pass word-55", "pass%20word-55", base64.b64encode(b"user-name-55:pass word-55").decode()]),
 ])
 def test_odd_urls_do_not_stop_the_record(url, shown, secrets):
     run = _run(_spec(url), [_finding(target_response=f"echo {url} {' '.join(secrets)}")])
@@ -159,6 +169,9 @@ def test_odd_urls_do_not_stop_the_record(url, shown, secrets):
     "https://h.example/x",
     "https://h.example/@scope/package",
     "http://agent:8080/chat?user=someone@example.com",   # "@" after the host belongs to the query
+    "http://agent/chat?user=someone@example.com",
+    "http://[::1]:8080/x?user=someone@example.com",
+    "see http://agent.example/docs and write to someone@example.com",
     "http://[::1]:8080/x",
     "http://[not-an-address/x",
     "agent.example:50051",
@@ -248,8 +261,9 @@ def test_console_shows_the_address_without_the_credentials(tmp_path, httpx_mock)
     assert f"OK — target https://{MASK}@{REST} replied with 2 chars" in result.output
     for name, form in FORMS.items():
         assert form not in result.output, name
-    # What is sent to the target is unchanged.
-    assert str(httpx_mock.get_request().url) == URL
+    # What is sent to the target is unchanged, and the Basic form masked above is the one the client sends.
+    request = httpx_mock.get_request()
+    assert str(request.url) == URL and request.headers["Authorization"] == f"Basic {BASIC}"
 
 
 def test_console_error_shows_no_credentials(tmp_path, httpx_mock):

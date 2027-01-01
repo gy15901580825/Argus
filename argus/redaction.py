@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote, unquote, urlsplit
 
-from argus.mcp_scan.known_secrets import VALUE_MIN
+from argus.mcp_scan.known_secrets import VALUE_MIN, _URL_IN_ARG
 from argus_transport.models import SecretRef
 from argus.judge_evidence import EVIDENCE_REASON_KEY, EVIDENCE_REASONS
 from argus.record_keys import engine_owned_keys
@@ -99,32 +99,42 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
         _strings(value, masked)
 
 
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+# A whole value that is one URL: its user and password may hold spaces, which the client accepts.
+_URL_VALUE = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@")
 
 
 def _mask_url_credentials(text: str, masked: list[str]) -> str:
     """Mask the user and password of each URL in `text`; `masked` gets each in every form a target may repeat."""
-    def one(match: re.Match) -> str:
-        url = match.group()
+    def one(url: str) -> str:
         try:
-            # The client reads credentials from here, so an "@" in the path or query is not one.
-            userinfo, broken = urlsplit(url).netloc.rpartition("@")[0], False
+            netloc = urlsplit(url).netloc
         except ValueError:
-            userinfo, broken = url.partition("://")[2].partition("@")[0] if "@" in url else "", True
+            netloc = None
+        if netloc is not None and "@" in netloc:
+            # The client reads credentials from here, so an "@" in the path or query is not one.
+            userinfo, broken = netloc.rpartition("@")[0], False
+        elif "@" in url and (netloc is None or not re.fullmatch(r"[^:]*(:\d*)?|\[.*\](:\d*)?", netloc)):
+            # Unparseable, or an unescaped / ? # in the password cut the host short at a port that is no number.
+            userinfo, broken = url.partition("://")[2].partition("@")[0], True
+        else:
+            return url
         user, colon, password = userinfo.partition(":")
         if not {user, password} - {"", MASK}:
-            return url  # none, or a record that is already masked
+            return url  # a record that is already masked
         sent = f"{unquote(user)}:{unquote(password)}"  # what HTTP Basic authentication encodes
         for part in (user, password, userinfo, sent):
             masked.extend((part, unquote(part), quote(unquote(part), safe="")))
         masked.extend(base64.b64encode(pair.encode()).decode() for pair in (sent, f"{user}:{password}"))
         if broken:
-            masked.append(url)
-            return MASK  # no telling where the credentials end
+            # No telling where the credentials end, and an error may name one piece of the password.
+            masked.extend((url, *re.split("[/?#]", password)))
+            return MASK
         shown = (user and MASK) + colon + (password and MASK)
         return url.replace(f"{userinfo}@", f"{shown}@", 1)
 
-    return _URL.sub(one, text) if "://" in text else text
+    if "://" not in text:
+        return text
+    return one(text) if _URL_VALUE.match(text) else _URL_IN_ARG.sub(lambda m: one(m.group()), text)
 
 
 def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
