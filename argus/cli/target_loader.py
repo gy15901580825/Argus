@@ -41,13 +41,54 @@ def load_target_spec_with_secrets(target_arg: str) -> tuple[dict[str, Any], list
         base_dir = path.resolve().parent
         is_yaml = path.suffix.lower() in {".yaml", ".yml"}
 
+    yaml_problem = None
     try:
         spec = yaml.safe_load(text) if is_yaml else json.loads(text)
     except json.JSONDecodeError as e:
         raise TargetLoadError(f"target JSON malformed: {e}") from e
-    except yaml.YAMLError as exc:
-        raise TargetLoadError(f"target YAML malformed: {exc}") from exc
+    except Exception as exc:  # PyYAML also raises ValueError and AttributeError for a value that does not fit its type
+        if not is_yaml:
+            raise
+        yaml_problem = _yaml_problem(text, exc)
+    if yaml_problem is not None:
+        # Raised outside the handler so no traceback chains to PyYAML's message, which quotes the file.
+        raise TargetLoadError(f"target YAML malformed{yaml_problem}")
     return check_target_spec(spec, base_dir=base_dir)
+
+
+_YAML_PROBLEM_KINDS = (
+    (yaml.reader.ReaderError, "a character that YAML does not allow"),
+    (yaml.scanner.ScannerError, "syntax error"),
+    (yaml.parser.ParserError, "syntax error"),
+    (yaml.composer.ComposerError, "undefined alias, duplicate anchor or more than one document"),
+    (yaml.constructor.ConstructorError, "unsupported tag or mapping key"),
+    (yaml.YAMLError, "invalid YAML"),
+)
+
+
+def _yaml_problem(text: str, exc: Exception) -> str:
+    """Position and kind of a YAML failure, from fixed words only.
+
+    PyYAML's problem and context texts can quote the file (an alias, a tag, a character), so none is used."""
+    kind = next(
+        (words for cls, words in _YAML_PROBLEM_KINDS if isinstance(exc, cls)),
+        "a value is not valid for its type",
+    )
+
+    def place(mark) -> str:
+        return f"line {mark.line + 1}, column {mark.column + 1}"
+
+    if isinstance(exc, yaml.reader.ReaderError) and isinstance(exc.position, int):
+        before = text[:exc.position]
+        return f" at line {before.count(chr(10)) + 1}, column {len(before) - before.rfind(chr(10))}: {kind}"
+    problem_mark = getattr(exc, "problem_mark", None)
+    context_mark = getattr(exc, "context_mark", None)
+    if problem_mark is None:
+        problem_mark, context_mark = context_mark, None
+    if problem_mark is None:
+        return f": {kind}"
+    started = f" (the construct starts at {place(context_mark)})" if context_mark is not None else ""
+    return f" at {place(problem_mark)}: {kind}{started}"
 
 
 def check_target_spec(

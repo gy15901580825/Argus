@@ -38,6 +38,9 @@ _PRICES_PER_M_TOKENS = {
     # Azure OpenAI retail list price, long-context GlobalStandard row (eastus2), read 2026-11-04, chosen so the cap errs high.
     "gpt-6.1-sol": {"input": 4.00, "output": 15.00},
     "azure/gpt-6.1-sol": {"input": 4.00, "output": 15.00},
+    # Azure OpenAI retail list price, long-context Global Standard, read 2026-12-31.
+    "gpt-6.2-sol": {"input": 4.00, "output": 15.00},
+    "azure/gpt-6.2-sol": {"input": 4.00, "output": 15.00},
     # Azure default. litellm 1.106.7's cost map lists azure/gpt-6-luna (global) and
     # the OpenAI gpt-6-luna at this rate. US and EU data zones cost more.
     "gpt-6-luna": {"input": 0.10, "output": 0.50},
