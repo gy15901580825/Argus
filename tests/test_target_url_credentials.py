@@ -373,3 +373,64 @@ def test_a_long_run_of_letters_is_scanned_in_linear_time():
         assert _URL_IN_ARG.findall(sample) == unbounded.findall(sample)
     long_scheme = "b" * 100 + f"://{USER}:{WRITTEN}@h.example/x?token=tok-value-55"
     assert url_secrets(_URL_IN_ARG.findall(long_scheme)[0]) == url_secrets(unbounded.findall(long_scheme)[0])
+
+
+N = 60_000
+
+
+@pytest.mark.parametrize("text", [
+    "http://" + ":" * N, "http://a" + ":" * N + "@h.example", "http://" + "a:" * N + "@h.example",
+    " " * N + "http://h.example", "http://[" + "]" * N + "/a@b", "http://[" + "[]" * N + ":/a@b",
+    "http://h.example:" + "{" * N + "/a@b", "http://h.example:${" + "$" * N + "/a@b", "http://" + "a@" * N,
+    "a." * N + "://h.example", "a" * N + " http://h.example/x",
+], ids=lambda text: text[-24:])
+def test_long_runs_of_one_character_are_scanned_in_linear_time(text):
+    import time
+
+    started = time.perf_counter()
+    run_secrets(_spec(text))
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_url_repeated_inside_a_parameter_is_masked():
+    word = "Zq8v%2FR2%40mXw7Lp"
+    url = f"https://user-name-55:{word}@h.example/x"
+    reply = f"go to /login?next={quote(url, safe='')}"
+    assert "Zq8v%252FR2%2540mXw7Lp" in reply
+    record = json.loads(render_json(_run(_spec(url), [_finding(target_response=reply)])))
+    assert record["findings"][0]["target_response"] == f"go to /login?next=https%3A%2F%2F{MASK}%40h.example%2Fx"
+
+
+def test_a_password_repeated_as_json_text_is_masked():
+    word = 'pa"ss\\wörd9'
+    url = f"https://user-name-55:{word}@h.example/x"
+    reply = f"ascii {json.dumps({'p': word})} plain {json.dumps({'p': word}, ensure_ascii=False)}"
+    assert 'pa\\"ss\\\\w\\u00f6rd9' in reply and 'pa\\"ss\\\\wörd9' in reply
+    record = json.loads(render_json(_run(_spec(url), [_finding(target_response=reply)])))
+    assert record["findings"][0]["target_response"] == f'ascii {{"p": "{MASK}"}} plain {{"p": "{MASK}"}}'
+
+
+SURROGATE = "https://us\ud800er-55:pa\ud800ss-55@127.0.0.1:9/x"
+
+
+def test_a_lone_surrogate_in_the_credentials_does_not_raise():
+    assert scrub_run({"target_spec": _spec(SURROGATE)})["target_spec"]["endpoint_url"] == (
+        f"https://{MASK}:{MASK}@127.0.0.1:9/x")
+    assert "pa\ud800ss-55" in run_secrets(_spec(SURROGATE))
+
+
+def test_a_lone_surrogate_ends_the_stream_with_an_event(world, server, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(api, "build_target", build_target)
+    body = json.dumps({"target": _spec(SURROGATE), "probe_ids": [world.probes[0].id]})
+    response = httpx.post(server + "/redteam/run", content=body, headers={"Content-Type": "application/json"},
+                          timeout=30)
+    assert response.status_code == 200
+    events = frames(response)
+    # The client refuses the URL, as it does without masking; the stream says so.
+    assert events[-1][0] == "error" and events[-1][1]["type"] == "UnicodeEncodeError"
+    assert "pa\\ud800ss-55" not in response.text and "us\\ud800er-55" not in response.text
+
+
+def test_a_shell_default_in_the_port_position_is_a_port():
+    url = "http://localhost:${PORT:-80}/a@b"
+    assert _shown(url) == url and run_secrets(_spec(url)) == []

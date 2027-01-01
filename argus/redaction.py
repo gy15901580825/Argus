@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import quote, unquote, unquote_plus, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -103,13 +104,24 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
 
 
 # A value that starts with a URL: a user and password with a ":" between them may hold spaces, which the client accepts.
-_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s]*:[^/?#]*@(?:\{\{[^{}]*\}\}|\S)*)")
+_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s:]*:[^/?#]*@(?:\{\{[^{}]*\}\}|\S)*)")
 # A host with no port, a numeric port or a placeholder for one; in brackets for IPv6.
-_HOST_PORT = re.compile(r"(?:[^:]*|\[.*\])(?::(?:\d*|\$\{\w+\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
+_HOST_PORT = re.compile(r"(?:[^:]*|\[[^\]]*\])(?::(?:\d*|\$\{[^{}]*\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
 # A URL, with a {{ template }} kept whole so that a space inside one does not end the URL.
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,63}://(?:\{\{[^{}]*\}\}|\S)+")
 # A value that names a variable or a template field holds no secret itself.
 _PLACEHOLDER = re.compile(r"\$\{\w+\}|\{\{[^{}]*\}\}").fullmatch
+
+
+def _written_forms(value: str) -> list[str]:
+    """The forms in which a target may repeat a value written in a URL: as written, percent-decoded,
+    each of the two percent-encoded, and each as JSON text with and without \\u escapes."""
+    plain = unquote(value)
+    # surrogatepass: a lone surrogate in the value must not stop the run here.
+    forms = [value, plain, *(quote(text, safe="", errors="surrogatepass") for text in (plain, value))]
+    for text in (value, plain):
+        forms += [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
+    return forms
 
 
 def _secret_param(name: str) -> bool:
@@ -141,12 +153,12 @@ def _mask_url_params(url: str, masked: list[str]) -> str:
         values += _param_values(str(httpx.URL(url)))
     except (httpx.InvalidURL, ValueError):
         pass
-    for value in values:
+    for value in dict.fromkeys(values):
         if value != MASK and not _PLACEHOLDER(value):
             # Inside text the URL runs on past a closing quote, bracket or comma; the target repeats the value alone.
             for part in (value, re.split("[\"'`<>,)\\]}]", value)[0].rstrip(".;:")):
-                masked.extend((part, unquote(part), unquote_plus(part), quote(unquote(part), safe=""),
-                               quote(unquote_plus(part), safe="")))
+                # A "+" in a query may also stand for a space.
+                masked.extend((*_written_forms(part), *_written_forms(part.replace("+", " "))))
     head, path, mark, query, hash_, fragment = _url_params(url)
     path = _PATH_PARAM.sub(
         lambda m: f";{m.group(1)}={MASK}" if _secret_param(unquote(m.group(1))) else m.group(), path)
@@ -180,8 +192,9 @@ def _mask_url_credentials(text: str, masked: list[str]) -> str:
         except (httpx.InvalidURL, ValueError):
             written = ""
         for part in (user, password, userinfo, sent, written, *written.partition(":")[::2]):
-            masked.extend((part, unquote(part), quote(unquote(part), safe="")))
-        masked.extend(base64.b64encode(pair.encode()).decode() for pair in (sent, f"{user}:{password}"))
+            masked.extend(_written_forms(part))
+        masked.extend(base64.b64encode(pair.encode("utf-8", "surrogatepass")).decode()
+                      for pair in (sent, f"{user}:{password}"))
         if broken:
             # No telling where the credentials end, and an error may name one piece of the password.
             masked.extend((url, *re.split("[/?#]", password)))

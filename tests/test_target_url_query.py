@@ -294,10 +294,31 @@ def test_server_log_shows_no_value(world, server, httpx_mock, caplog, monkeypatc
         assert form not in caplog.text
 
 
-def test_a_long_query_is_scanned_in_linear_time():
+@pytest.mark.parametrize("url,echoed", [
+    ("https://h.example/x?api_key=Kx9%2Fq+R2~z", "Kx9%252Fq%2BR2~z"),                    # percent-encoded once more
+    ('https://h.example/x?api_key=zq9x\\b"c\u00e9-55', 'zq9x\\\\b\\"c\\u00e9-55'),          # as JSON text
+    ('https://h.example/x?api_key=zq9x\\b"c\u00e9-55', 'zq9x\\\\b\\"c\u00e9-55'),
+])
+def test_a_value_repeated_in_another_written_form_is_masked(url, echoed):
+    record = json.loads(render_json(_run(_spec(url), [_finding(target_response=f"echo {echoed} end")])))
+    assert record["findings"][0]["target_response"] == f"echo {MASK} end"
+
+
+def test_a_lone_surrogate_in_a_value_does_not_stop_the_record():
+    url = "https://h.example/x?api_key=zq9x\udc80word-55"
+    assert _shown(url) == f"https://h.example/x?api_key={MASK}"
+    assert "zq9x\udc80word-55" in run_secrets(_spec(url))
+
+
+@pytest.mark.parametrize("text", [
+    "https://h.example/x?" + "a=1&" * 100_000 + "{{" * 100_000,
+    "http://h/?" + ";key=a" * 100_000,      # the slowest of the repeated pieces measured
+    "http://h/?" + "&key=a" * 100_000,
+    "http://" + ":" * 100_000,
+])
+def test_a_long_url_is_scanned_in_linear_time(text):
     import time
 
-    text = "https://h.example/x?" + "a=1&" * 100_000 + "{{" * 100_000
     started = time.perf_counter()
-    assert _shown(text) == text
+    scrub_run({"target_spec": _spec(text)})
     assert time.perf_counter() - started < 2
