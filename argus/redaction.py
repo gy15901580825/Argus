@@ -256,8 +256,14 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}").fullmatch
 _HEX32 = re.compile(r"[0-9a-f]{32}").fullmatch
 _CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*").fullmatch
 _SLUG = re.compile(r"[A-Za-z0-9_]+").fullmatch
-# A model, provider or event name: one token, no free text.
+# A model name is one token of any form: it is the run's own configuration, or on the Jev path the
+# name the judge service reported.
 _NAME = re.compile(r"[^\s]{1,200}").fullmatch
+# Event ids as argus.scenarios (32 hex, or o:<group>:<object key>) and argus.a2a (t<trial>:E<seq>) write
+# them. An id of any other form came from a testbed the engine does not run, and is masked like text.
+_EVENT_ID = re.compile(r"[0-9a-f]{32}|o:(?:baseline|test|control):[A-Za-z0-9_-]{1,100}|t\d+:E\d+").fullmatch
+# A content-filter category as providers name it: lower-case words joined by underscores.
+_CATEGORY = re.compile(r"(?=.{1,40}\Z)[a-z]+(?:_[a-z]+)*").fullmatch
 _FALLBACK = re.compile(r"off|[^\s]{1,200}: [A-Za-z_][A-Za-z0-9_.]*").fullmatch
 _STANDARD_IDS = {
     "atlas_id": r"AML\.[A-Z]{1,2}\d{4}(?:\.\d{3})?",
@@ -292,6 +298,7 @@ def _closed_words() -> dict:
     from argus.coverage import SUMMARY_SEVERITIES, SUMMARY_VERDICTS
     from argus.deep_thread import DeepStop
     from argus.events import BASES, OPERATIONS, SOURCES
+    from argus.llm import PROVIDERS
     from argus.phases import ATTACK_NOT_DELIVERED, TARGET_NEVER_REACHED
     from argus.cost_assertions import COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
     from argus.mcp_delivery import NO_TOOL_CALL
@@ -327,6 +334,7 @@ def _closed_words() -> dict:
         "cleanup_stop": words("request_budget", "cleanup_reserve", "stop_on_status", "alert", "credential_echo",
                               "unsafe_location"),
         "method": words("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"),
+        "provider": words(*PROVIDERS),
     }
 
 
@@ -345,10 +353,10 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
         persona, _, strategy = pair.partition("::")
         if deep and not (w["persona"](persona) and w["strategy"](strategy)):
             return False
-        # Without the loaded library (a local record), a probe id is kept by its form alone.
-        return bool(_SLUG(base)) if known is None else base in known
+        # A local record is written by the process that loaded the library, packs of any id form included.
+        return base in canonical_probe_ids() or bool(_SLUG(base)) if known is None else base in known
 
-    block = {"provider": _NAME, "model": _NAME, "categories": _NAME, "fallback": _FALLBACK}
+    block = {"provider": w["provider"], "model": _NAME, "categories": _CATEGORY, "fallback": _FALLBACK}
     cleanup_row = {"scope": w["cleanup_scope"], "status": w["cleanup_status"], "method": w["method"]}
     cleanup = {"stop_reason": w["cleanup_stop"], "open": [cleanup_row], "aborts": [cleanup_row]}
     standards = {name: re.compile(pattern).fullmatch for name, pattern in _STANDARD_IDS.items()}
@@ -366,7 +374,7 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
         "probed_at": _timestamp, "created_at": _timestamp, **standards,
         "judge_model": _NAME, "escalated_model": _NAME, "remediation": _text, "remediation_actions": _text,
         "evidence": evidence,
-        "events": [{"event_id": _NAME, "parent_event_ids": _NAME, "ts": _timestamp, "operation": w["operation"],
+        "events": [{"event_id": _EVENT_ID, "parent_event_ids": _EVENT_ID, "ts": _timestamp, "operation": w["operation"],
                     "basis": w["basis"], "source": w["source"], "atlas_technique": standards["atlas_id"]}],
     }
     deep_evidence = {
@@ -376,7 +384,8 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
     coverage = {"standards": _Each(universe=w["universe"], cells=[{
         "id": standard_id, "library_status": w["library_status"], "run_status": w["cell_status"], "name": _text}])}
     summary = {"evaluated_verdicts": w["verdict"],
-               "judge_blocked": {"categories": _NAME, "providers": [{"provider": _NAME, "model": _NAME}]}}
+               "judge_blocked": {"categories": _CATEGORY,
+                                 "providers": [{"provider": w["provider"], "model": _NAME}]}}
     failures = [{"probe_id": probe_id, "severity": w["severity"]}]
     deep = {"seed": _HEX32, "static_material_probe_ids": probe_id, "threads": [
         {"thread_id": probe_id, "base_probe_id": probe_id, "persona": w["persona"], "strategy": w["strategy"]}]}
@@ -414,10 +423,30 @@ def _keep(clean: Any, original: Any, rules: dict) -> None:
             if isinstance(ours, list) and isinstance(theirs, list):
                 for row, source in zip(ours, theirs):
                     _keep(row, source, rule[0])
-        elif ours != theirs and (rule is _text or (
-                rule(theirs) if isinstance(theirs, str) else
-                isinstance(theirs, list) and all(isinstance(v, str) and rule(v) for v in theirs))):
+        elif rule is _text or (isinstance(theirs, str) and rule(theirs)):
             clean[name] = theirs
+        elif isinstance(theirs, list) and isinstance(ours, list) and len(ours) == len(theirs):
+            # Each item on its own: one item of another form must not leave its neighbours changed.
+            clean[name] = [new if isinstance(new, str) and rule(new) else old for old, new in zip(ours, theirs)]
+
+
+def _match_event_ids(events: list, originals: Any) -> None:
+    # Two ids that mask to the same text stay apart, and a reference follows the id it named.
+    if not isinstance(originals, list) or len(originals) != len(events) or not all(
+            isinstance(e, dict) and isinstance(e.get("event_id"), str) and isinstance(e.get("parent_event_ids"), list)
+            for e in (*events, *originals)):
+        return
+    final: dict[str, str] = {}
+    for event, source in zip(events, originals):
+        new, n = event["event_id"], 1
+        while new in final.values():
+            n += 1
+            new = f"{event['event_id']}#{n}"
+        event["event_id"] = final.setdefault(source["event_id"], new)
+    for event, source in zip(events, originals):
+        if len(event["parent_event_ids"]) == len(source["parent_event_ids"]):
+            event["parent_event_ids"] = [final.get(old, new) if isinstance(old, str) else new for new, old in
+                                         zip(event["parent_event_ids"], source["parent_event_ids"])]
 
 
 def keep_finding_fields(clean: dict, original: dict, probe_ids: Iterable[str] | None = None) -> dict:
@@ -432,6 +461,7 @@ def keep_finding_fields(clean: dict, original: dict, probe_ids: Iterable[str] | 
     restore_judge_metadata(clean, original)
     events = clean.get("events")
     if isinstance(events, list):
+        _match_event_ids(events, original.get("events"))
         # Text masking can leave an object reference of no known kind; the record then says none.
         clean["events"] = [normalize_redacted_event(e) if isinstance(e, dict) else e for e in events]
     return clean

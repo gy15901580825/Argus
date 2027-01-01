@@ -356,7 +356,7 @@ This rule does not know which variables are secret. A non-secret value such as a
 - each `events` entry: `event_id`, `parent_event_ids`, `ts`, `operation`, `basis`, `source`, `atlas_technique` and `seq`
 - each normal request repeat: `outcome`, `target_latency_ms` and `http_status`
 
-A field with a fixed form, such as a UUID, a timestamp, a verdict, a severity or a standards id, is kept only when its value has that form. A value of any other form in one of these fields is masked like text. The server stream applies the same list to its frames.
+A field with a fixed form, such as a UUID, a timestamp, a verdict, a severity or a standards id, is kept only when its value has that form. A value of any other form in one of these fields is masked like text. The server stream applies the same list to its frames. An event id is kept in the forms Argus writes: 32 hex characters, `o:<group>:<object key>` and `t<trial>:E<n>`. An event id of another form is masked like text, and each `parent_event_ids` entry that names it gets the same masked id; when two ids mask to the same text the later one gets a `#2` suffix. In a judge block, `provider` is kept when it is one of the supported provider names and a category when it is lower-case words joined by underscores.
 
 Only these event structure fields are restored after masking. `actor`, `tool_name`, `tool_call_id`, `object_ref`, and `summary` undergo normal text masking. If masking makes an object kind unknown, `object_ref` becomes null. `summary` is clipped to 200 characters after masking.
 
