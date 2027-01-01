@@ -283,6 +283,29 @@ def test_strict_probe_sync_gates_the_build():
         assert "always()" not in jobs[name]["if"] and "failure()" not in jobs[name]["if"]
 
 
+def test_nothing_is_published_before_the_owner_approves():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    jobs = workflow["jobs"]
+    gate = jobs["approve-release"]
+    assert gate["environment"] == "release" and not gate.get("continue-on-error", False)
+    assert set(gate["needs"]) == {"build", "image-build"}
+
+    def waits_for_gate(name):
+        needs = jobs[name].get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        return "approve-release" in needs or any(waits_for_gate(need) for need in needs)
+
+    # Only a publishing job may hold a write permission. TestPyPI is the rehearsal and runs by hand.
+    writers = {name for name, job in jobs.items() if "write" in (job.get("permissions") or {}).values()}
+    assert writers == {"publish-testpypi", "publish-pypi", "publish-image", "github-release"}
+    assert all(waits_for_gate(name) for name in writers - {"publish-testpypi"})
+    assert jobs["publish-pypi"]["environment"] == "pypi"
+    # Stopping between the two approvals must leave nothing public.
+    assert "publish-pypi" in jobs["publish-image"]["needs"] and "publish-pypi" in jobs["github-release"]["needs"]
+    # YAML 1.1 reads the key `on` as True.
+    assert workflow[True]["workflow_dispatch"]["inputs"]["target"]["options"] == ["testpypi", "none"]
+
+
 def test_ci_runs_the_pull_request_form_of_the_probe_sync():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     [step] = [step for step in jobs["probe-library"]["steps"] if "scripts/sync_probes.py" in step.get("run", "")]

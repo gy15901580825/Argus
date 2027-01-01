@@ -17,7 +17,9 @@ None. Notes for released versions are in `docs/releases/`.
    | pypi.org | `argus-drivers-google` | `gy15901580825` | `Argus` | `release.yml` | `pypi` |
    | test.pypi.org | `argus-drivers-google` | `gy15901580825` | `Argus` | `release.yml` | `testpypi` |
 
-2. In the GitHub repo, open Settings, then Environments, and create `pypi` and `testpypi`. You can add required reviewers to `pypi` so a tag push waits for approval before it uploads.
+2. In the GitHub repo, open Settings, then Environments, and create `testpypi`, `release` and `pypi`. Give `release` and `pypi` the repository owner as required reviewer, allow only the tag pattern `v*` to deploy, and turn off "Allow administrators to bypass configured protection rules". Leave "Prevent self-review" off, because the owner also pushes the tag. Do this before the first tag: GitHub creates a missing environment by itself, without any protection.
+
+3. Open Settings, then Rules, and add a tag ruleset for `v*` that restricts creations, updates and deletions, with only the repository admin role on the bypass list.
 
 Before the first tag that includes `argus-drivers-google`, register its trusted
 publisher for this repository, workflow `release.yml`, and environment `pypi`;
@@ -68,10 +70,12 @@ git push origin v0.10.0
 Before anything is built, the `probe-sync` job runs `python scripts/sync_probes.py --check` and stops the release if any of those files is behind or wrong. This applies to rehearsals too.
 
 The build job fails if the tag does not match the root version or the Google
-driver version differs from the root version on a tag or `target: pypi` run.
+driver version differs from the root version on a tag.
 It builds both sdists and wheels, checks their metadata, and loads the `gmail`
 and `gdrive` entry points from the wheels in a fresh venv before any upload.
 PyPI and GHCR publishing refuse versions with a development (`.dev`) or local (`+`) segment; TestPyPI and `target: none` rehearsals still accept development versions.
+
+After the build and the image smoke tests pass, the run waits for the owner. Open the run, click "Review deployments" and approve `release`. PyPI then asks once more for `pypi`. Nothing is public before the second approval; the image and the GitHub Release follow after PyPI. Check the tag, the commit and the smoke tests before you approve.
 
 After both packages publish to PyPI, the workflow creates the GitHub Release for the tag. For curated notes, add `docs/releases/X.Y.Z.md` to the release PR, using the tag without its leading `v` as the filename stem. Otherwise, GitHub generates notes from merged PRs.
 
@@ -118,8 +122,8 @@ If a merge cannot wait, test the change locally before using this procedure. Rec
 ## CLI container image
 
 The release workflow builds and smoke-tests the CLI image for `linux/amd64` and
-`linux/arm64` from the same wheel artifact as the package publish. Image failures
-are independent of the PyPI publish. The image installs no optional extras.
+`linux/arm64` from the same wheel artifact as the package publish. A failed
+build or smoke test stops the whole release. The image installs no optional extras.
 
 For a rehearsal that publishes nothing, select `target: none` in a manual run:
 
@@ -130,11 +134,12 @@ gh workflow run release.yml --ref feat/cli-image -f target=none
 This builds the package and both images, runs `--version` and `list-probes`, and
 reports each uncompressed image size. It skips TestPyPI, PyPI, registry login,
 registry push and attestations. The existing default `testpypi` rehearsal still
-uploads to TestPyPI; manual `pypi` publishing still requires `main`.
+uploads to TestPyPI. PyPI publishing has no manual target.
 
 Only a `v*` tag with the repository variable `GHCR_PUBLISH` set to the exact string
 `true` publishes `ghcr.io/gy15901580825/argus-probe:<version>` and `:latest`, with an
-SBOM and build provenance pushed to the registry. When the variable is unset or
+SBOM and build provenance pushed to the registry, after the owner's approval and the
+PyPI upload. When the variable is unset or
 has any other value, both architectures are tested and a message says publishing
 is off. The maintainer must approve the first real image push before enabling it.
 A new package starts private on ghcr.io; the maintainer decides whether to make
