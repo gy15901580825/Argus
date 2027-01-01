@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-import httpx
 from httpx import AsyncClient
 
 peer_base_url = ""
