@@ -259,7 +259,8 @@ def _run_and_render(
                 spec, probe_ids, per_run_cap_usd=per_run_cap, skip_judged=skip_judged,
                 **run_options(mode, deep_pairs, max_rounds, seed),
                 **({"trials": trials} if trials is not None else {}),
-                **({"normal_requests": normal_requests} if normal_requests else {})
+                **({"normal_requests": normal_requests} if normal_requests else {}),
+                **({"secret_values": masked} if (masked := tuple(v for v in secret_values if v)) else {})
             )) as events:
                 announced = False
                 async for event in events:

@@ -214,6 +214,7 @@ async def run_local(
     skip_judged: bool = False,
     trials: int | None = None,
     normal_requests: list[str] | None = None,
+    secret_values: tuple[str, ...] = (),
 ) -> AsyncIterator[dict]:
     """Yield events and finding dicts, then one {"type": "coverage", "coverage": dict, "summary": dict} event.
 
@@ -230,6 +231,8 @@ async def run_local(
 
     normal_requests: ordinary prompts sent after the probes; each yields one
     {"type": "normal_request", "index": int, "request": str, "repeats": list} event, which is not a finding.
+
+    secret_values: values the caller masks in its report; an action record is masked with them before the judge reads it.
     """
     req, cfg, anthropic_api_key, skipped, warnings, judged, estimate, judge_normal = _prepare(
         target, probe_ids, mode=mode, deep_pairs=deep_pairs, max_rounds=max_rounds, seed=seed,
@@ -262,6 +265,7 @@ async def run_local(
         yield finding
     browser_network = None
     probes = api._run_probes(req, anthropic_api_key, trusted_code=True,
+                             **({"secret_values": secret_values} if secret_values else {}),
                              **({} if judge_normal or not normal_requests else {"judge_normal_requests": False}))
     spent, started = 0.0, False
     witness = None

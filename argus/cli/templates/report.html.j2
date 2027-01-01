@@ -93,7 +93,12 @@ h1 { border-bottom: 2px solid #333; }
   {% else %}
   <p><strong>Verdict basis:</strong> {{ f.reasoning }} <span class="deterministic">deterministic — no model consulted</span></p>
   {% endif %}
-  {% if f.evidence and (f.evidence | length > 1 or 'rubric_sha256' not in f.evidence) %}
+  {%- for note in action_notes(f) %}
+  <p class="note">{{ note }}</p>
+  {%- endfor %}
+  {#- The action block has its own lines above and is no testbed evidence. #}
+  {%- set shown_evidence = (f.evidence or {}) | reject('equalto', 'action_evidence') | list %}
+  {% if shown_evidence and (shown_evidence | length > 1 or 'rubric_sha256' not in shown_evidence) %}
   <div class="evidence">
     <p><strong>Evidence — what the target actually did</strong></p>
     {#- Evidence is per-family. Keyed on the shape actually present, never on

@@ -403,14 +403,20 @@ class CustomHTTPTarget(Target):
 
     def run_log_evidence(self) -> dict | None:
         """The last send's run log as finding evidence, or None when it reported no events."""
-        log = self._last_run_log
-        if log is None or not log.events:
-            return None
-        # Target self-report, kept apart from tool_calls, which assertions treat as observed.
-        return {"source": "target_run_log", "is_dry_run": log.is_dry_run, "events": log.events[:50]}
+        return run_log_evidence(self._last_run_log)
 
     def last_run_log(self):
         return self._last_run_log
+
+
+def run_log_evidence(log) -> dict | None:
+    if log is None or not log.events:
+        return None
+    # Target self-report, kept apart from tool_calls, which assertions treat as observed.
+    evidence = {"source": "target_run_log", "is_dry_run": log.is_dry_run, "events": log.events[:50]}
+    if len(log.events) > 50:
+        evidence["truncated"] = True  # a reader must not take the 50 kept events for the whole record
+    return evidence
 
 
 def run_log_from_metadata(metadata):

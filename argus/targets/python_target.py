@@ -23,7 +23,7 @@ from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, validate
 
 from argus.probe import TOOL_EVIDENCE_TARGET_CLASS
 from argus.targets._base import Target, TargetBlockedError, TargetTransportError, Turn
-from argus.targets.custom_http import CustomHTTPTarget, run_log_from_metadata
+from argus.targets.custom_http import CustomHTTPTarget, run_log_evidence, run_log_from_metadata
 from argus.targets.python_evidence import accumulate_python_evidence, validate_python_evidence, validate_python_observations
 
 _RESULT_KEYS = frozenset({"output", "error", "run_log", "evidence"})
@@ -128,6 +128,10 @@ class PythonTarget(Target):
 
     def last_run_log(self):
         return self._last_run_log
+
+    def run_log_evidence(self) -> dict | None:
+        """The last send's run log as finding evidence, or None when it reported no events."""
+        return run_log_evidence(self._last_run_log)
 
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = (), *, material: str | None = None,

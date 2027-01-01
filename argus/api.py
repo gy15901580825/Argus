@@ -579,6 +579,7 @@ async def _run_probes(
     run_redactor=None,
     judge_normal_requests: bool = True,
     probe_ids: frozenset[str] | None = None,
+    secret_values: tuple[str, ...] = (),
 ) -> AsyncIterator[dict]:
     # build_target() validates the dict and selects the right adapter — C1 fix.
     # Only the local run path passes trusted_code; the server path never builds a python target.
@@ -611,6 +612,7 @@ async def _run_probes(
         ) or bool(req.normal_requests and judge_normal_requests)
         judge = Judge(api_key=anthropic_api_key, cost_meter=_COST_METER) if needs_judge else None
         runner = Runner(target=target, judge=judge, rubrics_dir=RUBRICS_DIR,
+                        **({"secret_values": masked} if (masked := run_secrets(req.target, secret_values)) else {}),
                         **({"seed": req.seed} if req.seed is not None else {}))
 
         if req.mode == "deep":

@@ -14,7 +14,9 @@ import httpx
 from argus.mcp_scan.known_secrets import VALUE_MIN, _PATH_PARAM, _mask_params, _pairs
 from argus.mcp_scan.rules import secret_name
 from argus_transport.models import SecretRef
-from argus.judge_evidence import EVIDENCE_REASON_KEY, EVIDENCE_REASONS
+from argus.judge_evidence import (
+    ACTION_EVIDENCE_KEY, ATTEMPT_STATES, EVIDENCE_REASON_KEY, EVIDENCE_REASONS, RECORD_SOURCE, RECORD_STATUSES,
+)
 from argus.record_keys import engine_owned_keys
 
 MASK = "***"
@@ -504,6 +506,10 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
         "trial_summary": {"verdict": w["verdict"], "reason_code": w["reason_code"]},
         "reason_code": w["reason_code"], "exposure": w["exposure"], "stop_reason": w["deep_stop"],
         "judge_blocked": block, "attacker_blocked": block,
+        # The quote is target text and stays masked; these are words the engine wrote.
+        ACTION_EVIDENCE_KEY: {"record_status": RECORD_STATUSES.__contains__, "source": RECORD_SOURCE.__eq__,
+                              "basis": w["basis"], "attempt": ATTEMPT_STATES.__contains__,
+                              "capped_from": w["verdict"]},
     }
     observation = {"verdict": w["verdict"], "severity": w["severity"], "evidence": evidence}
     evidence["trials"] = [{"verdict": w["verdict"], "reason_code": w["reason_code"], "exposure": w["exposure"],

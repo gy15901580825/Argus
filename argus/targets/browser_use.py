@@ -895,6 +895,8 @@ class BrowserUseTarget(Target):
                     for key in ("session_id", "run_id")
                     if key in metadata
                 }
+                if isinstance(events, dict):
+                    log_fields["is_dry_run"] = bool(events.get("is_dry_run", False))
                 log_fields["events"] = (
                     events.get("events", events.get("tools", []))
                     if isinstance(events, dict)
