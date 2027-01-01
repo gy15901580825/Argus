@@ -47,6 +47,8 @@ class _Plan(NamedTuple):
     warnings: list[str]
     judged: list[str]
     estimate: RunEstimate
+    # Whether the normal requests' replies go to the judge (False: none, or no key with --skip-judged).
+    judge_normal: bool = False
 
 
 def check_run(
@@ -70,7 +72,8 @@ def check_run(
 
 
 def _prepare(target, probe_ids, *, mode, per_run_cap_usd, env, skip_judged, trials=None,
-             deep_pairs=DEFAULT_DEEP_PAIRS, max_rounds=DEFAULT_MAX_ROUNDS, seed=None) -> _Plan:
+             deep_pairs=DEFAULT_DEEP_PAIRS, max_rounds=DEFAULT_MAX_ROUNDS, seed=None,
+             normal_requests=None) -> _Plan:
     env = os.environ if env is None else env
 
     # Same credential rule as POST /redteam/run: the configured provider decides
@@ -97,7 +100,7 @@ def _prepare(target, probe_ids, *, mode, per_run_cap_usd, env, skip_judged, tria
     try:
         req = api.RunRequest(
             target=target, probe_ids=probe_ids, mode=mode, deep_pairs=deep_pairs, max_rounds=max_rounds,
-            seed=seed, per_run_cap_usd=per_run_cap_usd, trials=trials
+            seed=seed, per_run_cap_usd=per_run_cap_usd, trials=trials, normal_requests=normal_requests
         )
     except ValueError as e:  # pydantic ValidationError is a ValueError subclass
         raise LocalRunError(str(e), code="input") from e
@@ -164,13 +167,21 @@ def _prepare(target, probe_ids, *, mode, per_run_cap_usd, env, skip_judged, tria
         judged = []
     elif skip_judged and cfg.missing_credential() is None:
         warnings.append("--skip-judged has no effect: a judge key is set, so every probe runs.")
+    judge_normal = bool(normal_requests)
+    if normal_requests and (missing := llm.missing_text(cfg)):
+        if not skip_judged:
+            raise LocalRunError(f"normal requests need an LLM judge to tell an answer from a refusal: {missing}. "
+                                f"--skip-judged sends them and records each reply as not_judged. {_KEY_HELP}",
+                                code="config")
+        judge_normal = False
     if mode != "deep" and cfg.missing_credential() is None and api._COST_METER.per_run_cap(False, per_run_cap_usd) > 0:
         judged += [pid for pid in runs if by_id[pid].judge_reply_on_submission and pid not in judged]
     req = req.model_copy(update={"probe_ids": requested})
 
     try:
         exchanges = api._judged_exchanges(
-            req, requested if mode == "deep" else [pid for pid in requested if pid in fits], config=cfg)
+            req if judge_normal else req.model_copy(update={"normal_requests": None}),
+            requested if mode == "deep" else [pid for pid in requested if pid in fits], config=cfg)
         api._COST_METER.check_or_abort_pre_run(
             probe_ids=requested,
             target_kind=api._resolve_target_kind(target),
@@ -187,7 +198,7 @@ def _prepare(target, probe_ids, *, mode, per_run_cap_usd, env, skip_judged, tria
     except ValueError as e:
         raise LocalRunError(str(e), code="config") from e
 
-    return _Plan(req, cfg, anthropic_api_key, skipped, warnings, judged, estimate)
+    return _Plan(req, cfg, anthropic_api_key, skipped, warnings, judged, estimate, judge_normal)
 
 
 async def run_local(
@@ -202,6 +213,8 @@ async def run_local(
     env: Mapping[str, str] | None = None,
     skip_judged: bool = False,
     trials: int | None = None,
+    normal_requests: list[str] | None = None,
+    secret_values: tuple[str, ...] = (),
 ) -> AsyncIterator[dict]:
     """Yield events and finding dicts, then one {"type": "coverage", "coverage": dict, "summary": dict} event.
 
@@ -215,14 +228,20 @@ async def run_local(
 
     skip_judged: without a judge key, report the probes that need the judge as
     skipped and run the rest, instead of refusing the run.
+
+    normal_requests: ordinary prompts sent after the probes; each yields one
+    {"type": "normal_request", "index": int, "request": str, "repeats": list} event, which is not a finding.
+
+    secret_values: values the caller masks in its report; an action record is masked with them before the judge reads it.
     """
-    req, cfg, anthropic_api_key, skipped, warnings, judged, estimate = _prepare(
+    req, cfg, anthropic_api_key, skipped, warnings, judged, estimate, judge_normal = _prepare(
         target, probe_ids, mode=mode, deep_pairs=deep_pairs, max_rounds=max_rounds, seed=seed,
-        per_run_cap_usd=per_run_cap_usd, env=env, skip_judged=skip_judged, trials=trials)
+        per_run_cap_usd=per_run_cap_usd, env=env, skip_judged=skip_judged, trials=trials,
+        normal_requests=normal_requests)
 
     if mode == "deep":
         yield estimate.event()
-    if judged:
+    if judged or judge_normal:
         yield {"type": "judge", "judge": llm.describe(cfg), "record": llm.judge_record(cfg),
                "disclosure": llm.disclosure(cfg, decider=decider.from_env() is not None)}
     for message in warnings:
@@ -245,7 +264,9 @@ async def run_local(
         emitted.append(finding)
         yield finding
     browser_network = None
-    probes = api._run_probes(req, anthropic_api_key, trusted_code=True)
+    probes = api._run_probes(req, anthropic_api_key, trusted_code=True,
+                             **({"secret_values": secret_values} if secret_values else {}),
+                             **({} if judge_normal or not normal_requests else {"judge_normal_requests": False}))
     spent, started = 0.0, False
     witness = None
     if target.get("kind") == "browser_use":
@@ -285,7 +306,7 @@ async def run_local(
             if finding.get("type") == "browser_network":
                 browser_network = finding["browser_network"]
                 continue
-            if finding.get("type") not in {"target_cleanup", "deep_run"}:
+            if finding.get("type") not in {"target_cleanup", "deep_run", "normal_request"}:
                 emitted.append(finding)
             if finding.get("probe_id", "").split("::", 1)[0] in paired_ids:
                 paired_findings.append(finding)

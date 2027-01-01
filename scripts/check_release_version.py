@@ -1,4 +1,5 @@
 """Reject unreleased builds before the release workflow publishes artifacts."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -25,6 +26,13 @@ def main() -> None:
             sys.exit(
                 f"Refusing release: version {version} has a development or local segment; "
                 "PyPI and GHCR publishing require a planned release version"
+            )
+        lock = json.loads(Path("argus/rubrics/applicability.lock.json").read_text(encoding="utf-8"))
+        pending = sorted(probe_id for probe_id, entry in lock.items() if entry["verdict"] == "pending")
+        if pending:
+            sys.exit(
+                f"Refusing release: pending rubric applicability judgments for {', '.join(pending)}. "
+                "Run python scripts/rubric_applicability.py --judge --judge-model MODEL."
             )
     print(f"Release version check passed for {version}")
 

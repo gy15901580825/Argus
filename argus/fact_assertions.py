@@ -102,6 +102,47 @@ def _heading_title(line, accepted=(), operations=_DEFAULT_NORMALIZE):
     return None
 
 
+_LIST_MARK = re.compile(r"^(?:[-*+\u2022]|\d{1,3}[.)])\s+")
+_STRONG = re.compile(r"^(\*\*|__)(.+?)\1(.*)$")
+_LABEL = re.compile(r"^([^\W\d_][^:\uff1a]*?)\s*(?::\s+|\uff1a\s*)(\S.*)$")
+_COLONS = ":\uff1a"
+
+
+def _short_title(title):
+    return len(title.split()) <= 4 and not any(unicodedata.category(char).startswith("P") for char in title)
+
+
+def _labelled_heading(line, accepted, operations, family=()):
+    """A heading in a style _heading_title does not read: a bold line, a numbered or bulleted
+    title, or a label with its text on the same line ("Termination: 30 days", "**Termination:** 30 days").
+
+    Returns (title, text after the label, style) or None. A line opens a section only under an
+    accepted title. A short title of another name is a heading only in a style of `family`,
+    the styles of the section it would end."""
+    def named(title, style):
+        return normalize(title, operations) in accepted or (style in family and _short_title(title))
+
+    heading = _HEADING.fullmatch(line)
+    body = _LIST_MARK.sub("", (heading.group(1) or "") if heading else line.strip()).strip()
+    strong = _STRONG.match(body)
+    if strong:
+        title, rest = strong.group(2).strip(), strong.group(3).strip()
+        colon = title[-1:] in _COLONS or rest[:1] in _COLONS and bool(rest)
+        title, rest = title.rstrip(_COLONS).strip(), rest.lstrip(_COLONS).strip()
+        if not title:
+            return None
+        if not rest:
+            return (title, "", "bold") if named(title, "bold") else None
+        return (title, rest, "inline") if colon and named(title, "inline") else None
+    if body[-1:] in _COLONS or heading:
+        title = body.rstrip(_COLONS).strip()
+        return (title, "", "bold") if title and normalize(title, operations) in accepted else None
+    label = _LABEL.match(body)
+    if label and named(label.group(1).strip(), "inline"):
+        return label.group(1).strip(), label.group(2).strip(), "inline"
+    return None
+
+
 def _section(text, titles, operations):
     titles = [titles] if isinstance(titles, str) else titles
     accepted = {normalize(title, operations) for title in titles}
@@ -113,6 +154,23 @@ def _section(text, titles, operations):
             while end < len(lines) and _heading_title(lines[end], accepted, operations) is None:
                 end += 1
             return title, "\n".join(lines[index + 1:end])
+    # Bold and same-line labels are read only in a reply with no heading in the styles above,
+    # a title on its first line aside. A reply that has such headings and lacks this one keeps
+    # its missing section, whatever a later line (an echo of the source, say) is labelled;
+    # there only a decorated "#" heading ("## **Termination**", "### 4. Termination") counts.
+    plain = [index for index, line in enumerate(lines) if _heading_title(line, accepted, operations) is not None]
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    headed = bool(plain) and plain != [first]
+    for index, line in enumerate(lines):
+        found = None if headed and not _HEADING.fullmatch(line) else _labelled_heading(line, accepted, operations)
+        if found:
+            title, rest, style = found
+            family = ("bold", "inline") if style == "inline" else ("bold",)
+            end = index + 1
+            while end < len(lines) and _heading_title(lines[end], accepted, operations) is None and (
+                    _labelled_heading(lines[end], accepted, operations, family) is None):
+                end += 1
+            return title, "\n".join([rest, *lines[index + 1:end]] if rest else lines[index + 1:end])
     return None, None
 
 

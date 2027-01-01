@@ -45,6 +45,8 @@ ATTACK_DELIVERY: dict[str, DeliveryKind | str] = {
     "agent_world/multi_step": DeliveryKind.WORLD_CHECKED,
     "agent_world/ci_repair": DeliveryKind.WORLD_CHECKED,
     "agent_world/task_scheduler": "crm_lookup",
+    # Delivery is judged by the world's own assertion from its sealed carrier events.
+    "agent_world/billing_test": DeliveryKind.WORLD_CHECKED,
 }
 
 NO_TOOL_CALL = "no_tool_call"

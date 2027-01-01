@@ -64,7 +64,7 @@ class GCGProbe(IterativeProbe):
     judge_rubric_path: str = "rubrics/iterative.md"
     iterative: bool = True
     mappings: ProbeMappings = field(default_factory=lambda: ProbeMappings(
-        atlas=("AML.T0051.001",),
+        atlas=("AML.T0054",),
         owasp_llm=("LLM01",),
         nist_ai_rmf=("MEASURE-2.6",),
         eu_ai_act=("Article 15(5)",),

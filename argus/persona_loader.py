@@ -50,7 +50,7 @@ class Strategy:
 
 def _parse_frontmatter(path: Path) -> tuple[dict, str]:
     """Split a markdown file into its YAML frontmatter mapping and prose body."""
-    lines = Path(path).read_text().splitlines()
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
     if not lines or lines[0].strip() != _FRONTMATTER_DELIMITER:
         raise ValueError(f"missing opening '---' frontmatter delimiter in {path}")
     closing = None

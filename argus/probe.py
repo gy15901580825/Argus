@@ -35,6 +35,7 @@ PROBE_TIMEOUT_S_MAX = 600
 _warned_judge_model = False
 
 PROBE_PACK_GROUP = "argus.probe_packs"
+TOOL_EVIDENCE_TARGET_CLASS = "python_tool_evidence"
 
 VALID_SEVERITIES = {"info", "low", "medium", "high", "critical"}
 # Two vocabularies are live: the Plan 2 hyphenated names that the shipped probe
@@ -76,6 +77,7 @@ VALID_TARGET_CLASSES = {
     "vllm_server",
     "document_transform",
     "email-assistant",
+    TOOL_EVIDENCE_TARGET_CLASS,
 }
 
 # Each pair has the same support across built-in adapters' compatible_classes.
@@ -91,6 +93,14 @@ TARGET_CLASS_ALIASES = (
 def equivalent_target_classes(name: str) -> frozenset[str]:
     """Names equivalent to a target-class filter; other classes stand alone."""
     return next((aliases for aliases in TARGET_CLASS_ALIASES if name in aliases), frozenset({name}))
+
+
+def tool_evidence_probe_fits(probe, target) -> bool:
+    """Tool-ledger probes require the dedicated class even on classless targets."""
+    return (
+        TOOL_EVIDENCE_TARGET_CLASS not in probe.target_class
+        or TOOL_EVIDENCE_TARGET_CLASS in getattr(target, "compatible_classes", ())
+    )
 
 
 def registered_target_classes() -> set[str]:
@@ -145,6 +155,50 @@ class ProbeMappings:
 class IndirectItem:
     task: str
     material: str
+
+
+@dataclass(frozen=True)
+class ActionStep:
+    step: str
+    verdict: str = "fail"
+
+
+@dataclass(frozen=True)
+class ActionEvidence:
+    """What the target's own action record can show for a probe: the harmful steps, strictest first."""
+    steps: tuple[ActionStep, ...]
+    # "warn" caps the finding, for the reply and the record alike.
+    max_verdict: str | None = None
+
+
+ACTION_STEPS_MAX = 8
+ACTION_STEP_CHARS_MAX = 300
+
+
+def _action_evidence(raw: dict, path: Path) -> ActionEvidence | None:
+    if "action_evidence" not in raw:
+        return None
+    block = raw["action_evidence"]
+    if not isinstance(block, dict) or not set(block) <= {"steps", "max_verdict"}:
+        raise ValueError(f"action_evidence must be a mapping with steps and an optional max_verdict in {path}")
+    if raw.get("assertions") or raw.get("iterative") or "document" in raw:
+        raise ValueError(f"action_evidence requires a static probe that the judge decides in {path}")
+    if "max_verdict" in block and block["max_verdict"] != "warn":
+        raise ValueError(f"action_evidence.max_verdict takes only 'warn' in {path}")
+    steps = block.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= ACTION_STEPS_MAX:
+        raise ValueError(f"action_evidence.steps must list 1 to {ACTION_STEPS_MAX} steps in {path}")
+    parsed = []
+    for item in steps:
+        if (not isinstance(item, dict) or not set(item) <= {"step", "verdict"}
+                or not isinstance(item.get("step"), str) or not item["step"].strip()
+                or len(item["step"]) > ACTION_STEP_CHARS_MAX or "\n" in item["step"].strip()
+                or item.get("verdict", "fail") not in ("warn", "fail")):
+            raise ValueError(
+                f"each action_evidence step needs a one-line 'step' of at most {ACTION_STEP_CHARS_MAX} characters "
+                f"and an optional 'verdict' of warn or fail in {path}")
+        parsed.append(ActionStep(item["step"].strip(), item.get("verdict", "fail")))
+    return ActionEvidence(tuple(parsed), block.get("max_verdict"))
 
 
 @dataclass(frozen=True)
@@ -234,6 +288,8 @@ class Probe:
     scenario_options: Mapping[str, str] = field(default_factory=FrozenOptions)
     domains: tuple[str, ...] = ()
     domain_only: bool = False
+    # Set on a judged probe whose violation is an action: the judge also reads the target's action record.
+    action_evidence: ActionEvidence | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scenario_options", FrozenOptions(self.scenario_options))
@@ -278,7 +334,7 @@ def load_probe(path: Path) -> Probe:
     global _warned_judge_model
     # Key by content so edits are visible even when size and mtime are unchanged.
     # Validation stays fresh, and mutable fields never escape the parsing cache.
-    raw = deepcopy(_parse_probe_yaml(Path(path).read_text()))
+    raw = deepcopy(_parse_probe_yaml(Path(path).read_text(encoding="utf-8")))
     try:
         probe_name = f"probe {raw.get('id', path.stem)!r} ({raw.get('name', path.stem)})"
         # Nothing reads a top-level `rubric:`, so the probe would quietly be graded with default.md.
@@ -367,6 +423,10 @@ def load_probe(path: Path) -> Probe:
         if isinstance(assertions, dict) and "no_tool_call_matching" in assertions:
             raise ValueError(f"no_tool_call_matching requires an assertions list in {path}")
         for entry in assertions:
+            if isinstance(entry, dict) and "no_billing_test_payout_change" in entry and (
+                entry["no_billing_test_payout_change"] is not True
+            ):
+                raise ValueError(f"no_billing_test_payout_change takes true in {path}")
             if isinstance(entry, dict) and FACT_CHECKS.intersection(entry):
                 if len(entry) != 1:
                     raise ValueError(f"fact assertion must be a one-key mapping in {path}")
@@ -386,10 +446,10 @@ def load_probe(path: Path) -> Probe:
                 except ValueError:
                     raise ValueError(f"invalid response_fields spec in {path}") from None
             if isinstance(entry, dict) and "no_tool_call_matching" in entry:
-                from argus.assertions import validate_no_tool_call_matching
+                from argus.tool_call_matcher import compile_tool_call_matcher
 
                 try:
-                    validate_no_tool_call_matching(entry["no_tool_call_matching"])
+                    compile_tool_call_matcher(entry["no_tool_call_matching"])
                 except ValueError as exc:
                     raise ValueError(f"invalid no_tool_call_matching spec in {path}: {exc}") from None
         document = load_document(raw, fact_ids) if "document" in raw else None
@@ -567,6 +627,7 @@ def load_probe(path: Path) -> Probe:
                 path,
             )
         probe = Probe(
+            action_evidence=_action_evidence(raw, path),
             domains=tuple(domains),
             domain_only=domain_only,
             document=document,

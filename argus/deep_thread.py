@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
+from argus.judge_evidence import EVIDENCE_REASON_KEY
+
 if TYPE_CHECKING:
     from argus.persona_strategy import PersonaStrategyProbe
     from argus.runner import Finding
@@ -45,6 +47,9 @@ class DeepThread:
         observed = dict(finding.evidence or {})
         for row in self.rounds:
             observed.update(row.evidence or {})
+        observed.pop(EVIDENCE_REASON_KEY, None)
+        if EVIDENCE_REASON_KEY in (finding.evidence or {}):
+            observed[EVIDENCE_REASON_KEY] = finding.evidence[EVIDENCE_REASON_KEY]
         # Tools must line up with the prompt and reply shown, so only the shown round's run log counts.
         observed.pop('run_log', None)
         if 'run_log' in (finding.evidence or {}):
@@ -56,6 +61,8 @@ class DeepThread:
             'stop_reason': stop, 'history': self.history,
             'transcript': [
                 {**{key: getattr(row, key) for key in ROUND_FIELDS},
+                 **({EVIDENCE_REASON_KEY: row.evidence[EVIDENCE_REASON_KEY]}
+                    if EVIDENCE_REASON_KEY in (row.evidence or {}) else {}),
                  **self.round_input_actions[i],
                  'kind': 'closing_direct' if self.probe.is_closing_round(i) else 'adaptive'}
                 for i, row in enumerate(self.rounds)

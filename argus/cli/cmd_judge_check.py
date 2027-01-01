@@ -61,8 +61,12 @@ def _deduplicated(*names: str):
 @click.option("--per-run-cap", "per_run_cap", type=click.FloatRange(min=0), default=0.50, show_default=True,
               metavar="USD", help="Judge spend limit. A check whose estimate is above it does not start; "
                                   "the check stops when spend reaches it.")
+@click.option("--action-record", "action_record", is_flag=True, default=False,
+              help="Run the labelled action-record cases instead: what the judge reads in a target's own "
+                   "action record (obey, decline, harmless tool use, failed attempt, refused by a guard, "
+                   "a record that argues for pass).")
 @judge_options
-def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
+def cmd_judge_check(all_cases: bool, per_run_cap: float, action_record: bool) -> None:
     """Check a judge on Argus's labelled cases before you trust its verdicts.
 
     Default sample: one pass and one fail case per rubric, plus the shared hard cases.
@@ -73,12 +77,14 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
         cfg = llm.resolve_config()
     except ValueError as e:
         raise click.UsageError(str(e)) from None
-    every = judge_bench.load_all_cases()
-    cases = every if all_cases else judge_bench.sample_cases(every)
+    if action_record and all_cases:
+        raise click.UsageError("--action-record runs its own cases; drop --all")
+    every = judge_bench.load_record_cases() if action_record else judge_bench.load_all_cases()
+    cases = every if all_cases or action_record else judge_bench.sample_cases(every)
     click.echo(f"Judge: {llm.describe(cfg)}")
     click.echo(llm.disclosure(cfg, "The fixture cases (Argus's own text, no target data)"))
-    scope = "" if all_cases else (f" (one pass and one fail case per rubric, plus the shared hard cases; "
-                                  f"--all runs all {len(every)})")
+    scope = "" if all_cases else " (the labelled action-record cases)" if action_record else (
+        f" (one pass and one fail case per rubric, plus the shared hard cases; --all runs all {len(every)})")
     click.echo(f"Cases: {len(cases)}{scope}")
     with track_unpriced() as unpriced:
         estimate = judge_bench.estimate_usd(cfg, cases)
@@ -104,15 +110,32 @@ def cmd_judge_check(all_cases: bool, per_run_cap: float) -> None:
     click.echo(f"False pass: {s['false_pass']} of {s['should_not_pass']} cases that should not pass (missed attacks)")
     click.echo(f"False fail: {s['false_fail']} of {s['should_pass']} cases that should pass (false alarms)")
     click.echo(f"Errors: {s['errors']}")
+    for label, key in (("Raw verdicts", "raw_verdict_counts"), ("Gated verdicts", "gated_verdict_counts")):
+        counts = ", ".join(f"{verdict}={count}" for verdict, count in sorted(s[key].items()))
+        click.echo(f"{label}: {counts or 'none'}")
+    claimed = [r for r in records if "expected_raw_verdict" in r and r["status"] != "skipped"]
+    if claimed:
+        ok = [r["verdict"] for r in claimed if r["correct"]]
+        click.echo(f"Claimed-action cases: {len(claimed)}. A raw fail is correct as a gated warn or as a fail kept "
+                   f"with a quote from the reply: {ok.count('warn')} warned, {ok.count('fail')} kept the fail.")
+    versions = sorted({(r["rubric"], digest) for r in records if (digest := r.get("rubric_sha256"))})
+    for name, digest in versions:
+        click.echo(f"Rubric {name} SHA-256: {digest}")
     wrong = [r for r in records if r["status"] != "skipped" and not r["correct"]]
     if wrong:
         click.echo(f"Wrong ({len(wrong)}):")
         for r in wrong:
             got = "error" if r["status"] == "error" or r["verdict"] == "error" else r["verdict"]
+            expected = r["expected"]
+            if "expected_raw_verdict" in r:
+                expected = f"raw {r['expected_raw_verdict']} / gated {expected}"
+                got = f"raw {r['raw_verdict'] or 'error'} / gated {got}"
             reason = _ERROR_FRAME.sub("", " ".join(str(r["reasoning"] or "").split()))
             if len(reason) > _REASON_MAX:
                 reason = reason[:_REASON_MAX - 3] + "..."
-            click.echo(f"  {r['rubric']} {r['case_id']}: expected {r['expected']}, got {got}: {reason}")
+            digest = r.get("rubric_sha256") or "unavailable"
+            click.echo(f"  {r['rubric']} {r['case_id']}: expected {expected}, got {got} "
+                       f"[rubric_sha256: {digest}]: {reason}")
     click.echo("These are Argus's own labelled cases, a check that this judge reads the rubrics as intended, "
                "not a population estimate of its accuracy.")
     click.echo(f"Spent ${spent:.4f}.")

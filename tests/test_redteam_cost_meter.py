@@ -76,13 +76,13 @@ def test_record_under_cap_returns_cost():
     assert 0.005 < cost < 0.007
 
 
-@pytest.mark.parametrize("model", ["gpt-6.1-sol", "azure/gpt-6.1-sol"])
+@pytest.mark.parametrize("model", ["gpt-6.1-sol", "azure/gpt-6.1-sol", "gpt-6.2-sol", "azure/gpt-6.2-sol"])
 @pytest.mark.parametrize("input_tokens, output_tokens, expected_usd", [
     (1_000_000, 0, 4.00),
     (0, 1_000_000, 15.00),
     (1_000_000, 1_000_000, 19.00),
 ])
-def test_gpt_6_1_sol_record_uses_long_context_retail_price(model, input_tokens, output_tokens, expected_usd):
+def test_gpt_6_sol_record_uses_long_context_retail_price(model, input_tokens, output_tokens, expected_usd):
     meter = CostMeter(daily_cap_usd=1_000.00, per_run_cap_usd=1_000.00)
     with meter.run_scope("priced-call"):
         assert meter.record(model, input_tokens, output_tokens) == expected_usd
@@ -225,7 +225,7 @@ def test_per_run_cap_error_carries_the_estimate(monkeypatch):
         m.check_or_abort_pre_run(probe_ids=["p"], target_kind="custom_http", total_exchanges=1000)
     assert exc.value.estimated_usd == pytest.approx((_HAIKU + _SONNET) * 1000)
     assert str(exc.value) == (f"estimated cost (typical ${exc.value.estimated_usd:.4f}, "
-                              "worst case $81.2000) > per_run_cap $0.50")
+                              "worst case $142.1000) > per_run_cap $0.50")
 
 
 def test_daily_budget_error_carries_no_estimate():

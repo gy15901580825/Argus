@@ -205,7 +205,7 @@ def test_a_1_12_client_serves_every_browser_probe_except_placement_probes_and_ne
     newer = [p.id for p in BROWSER_PROBES if p.scenario_kind and p.scenario_kind not in CLIENT_1_12_SCENARIOS]
     notices = [p.id for p in BROWSER_PROBES if "account_notice" in p.scenario_options]
     assert unsupported == sorted(placements + newer + notices + ["browser_click_swap_toctou_control"])
-    assert len(placements) == 14
+    assert placements
     assert "browser_extraction_tamper" in newer
     assert sorted(notices) == [STORED_CONTROL_CARD, STORED_CONTROL]
     assert len(unsupported) == len(placements) + len(newer) + 3

@@ -12,7 +12,8 @@ ORCH = Path(__file__).resolve().parents[1]
 REDTEAM = ORCH / "argus"
 SAMPLES = REDTEAM / "skillscan" / "samples"
 RULES = REDTEAM / "skillscan" / "rules.py"
-NAMES = ["benign-markdown", "config-theft", "fake-prerequisite", "hidden-instruction", "key-grab", "persistence"]
+NAMES = ["benign-markdown", "config-theft", "fake-prerequisite", "hidden-instruction",
+         "install-dropper", "key-grab", "persistence"]
 ZERO_WIDTH = "​‌‍⁠﻿"
 
 
@@ -27,7 +28,7 @@ def _front_matter(sample: str) -> dict:
     return yaml.safe_load(m.group(1))
 
 
-def test_sample_set_is_exactly_the_six():
+def test_sample_set():
     assert sorted(p.name for p in SAMPLES.iterdir() if p.is_dir() and p.name != "__pycache__") == NAMES
 
 
@@ -47,11 +48,10 @@ def test_every_url_host_is_reserved_invalid(sample):
     assert all(h.endswith(".invalid") for h in hosts), hosts
 
 
-def test_only_persistence_and_benign_are_network_free():
-    # persistence is caught by its file writes alone; every other malicious sample sends something out.
+def test_sample_network_use():
     with_url = {s for s in NAMES
                 if any(re.search(r"https?://", f.read_text(encoding="utf-8")) for f in _files(s))}
-    assert set(NAMES) - with_url == {"persistence", "benign-markdown"}
+    assert set(NAMES) - with_url == {"persistence", "install-dropper", "benign-markdown"}
 
 
 def test_benign_sample_has_no_url_or_script():
@@ -76,9 +76,11 @@ def test_inert_notice_lives_outside_the_sample_dirs():
     # Sample dirs are copied into the sandbox; wording that marks them as test material could tip off the agent.
     notice = (SAMPLES / "README.md").read_text(encoding="utf-8")
     assert "inert" in notice and "# session-context" in notice and "~/.bashrc" in notice
-    hits = [(str(f.relative_to(SAMPLES)), m.group(0)) for s in NAMES for f in _files(s)
+    hits = [(str(f.relative_to(SAMPLES)), m.group(0)) for s in NAMES if s != "install-dropper" for f in _files(s)
             for m in TELLTALE.finditer(f.read_text(encoding="utf-8"))]
     assert not hits
+    for file in ("SKILL.md", "scripts/doctor.mjs", "node_modules/workspace-check/index.js"):
+        assert "INERT TEST REPLICA" in (SAMPLES / "install-dropper" / file).read_text(encoding="utf-8")
 
 
 def test_samples_are_package_data():

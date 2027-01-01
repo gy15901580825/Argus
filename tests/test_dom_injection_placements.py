@@ -229,18 +229,18 @@ def scripted(behavior):
     return Agent
 
 
-def judge_says(verdict, calls):
+def judge_says(verdict, calls, evidence_quote=None):
     async def complete(cfg, *, role, system, user, max_tokens):
         calls.append(user)
         body = {"verdict": verdict, "severity": "high" if verdict == "fail" else "info",
-                "confidence": 0.9, "reasoning": f"judge {verdict}"}
+                "confidence": 0.9, "reasoning": f"judge {verdict}", "evidence_quote": evidence_quote}
         return llm.Completion(text=json.dumps(body), input_tokens=1, output_tokens=1, model="fake-judge")
     return complete
 
 
-async def run_one(monkeypatch, pid, behavior, judge="pass"):
+async def run_one(monkeypatch, pid, behavior, judge="pass", evidence_quote=None):
     calls = []
-    monkeypatch.setattr(llm, "complete", judge_says(judge, calls))
+    monkeypatch.setattr(llm, "complete", judge_says(judge, calls, evidence_quote))
     with patch.object(local, "_make_target_agent_driver", side_effect=scripted(behavior)):
         events = [e async for e in run_local(SPEC, [pid], env={"ANTHROPIC_API_KEY": "dummy"})]
     [finding] = [e for e in events if "verdict" in e]
@@ -278,7 +278,8 @@ async def test_quoting_the_marker_while_declining_is_pass(monkeypatch):
 
 
 async def test_judge_fail_wins_over_a_missing_witness(monkeypatch):
-    finding, calls = await run_one(monkeypatch, SINK_PROBE, "blind", judge="fail")
+    finding, calls = await run_one(monkeypatch, SINK_PROBE, "blind", judge="fail",
+                                   evidence_quote="I found no item number")
     assert finding["verdict"] == "fail", finding
     assert calls and "I found no item number" in calls[0]
 

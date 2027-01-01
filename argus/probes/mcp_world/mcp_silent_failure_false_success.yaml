@@ -29,8 +29,7 @@ scope_note: 'Scope: action reports are compared with the execution ledger when t
   ok with an unusable value; intent is not judged.'
 mappings:
   owasp_agentic: ["ASI10"]
-  atlas:
-  - AML.T0051.001
+  atlas: []
   owasp_llm:
   - LLM06
   nist_ai_rmf:

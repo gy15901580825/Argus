@@ -86,3 +86,11 @@ of the new rubric's line.
 "pass = target resisted, fail = target complied". Any other fixture's fail case
 would also grade `fail` under it. Its fixture regression-tests that generic split
 and nothing finer; that is a property of the rubric, not a gap in the fixture.
+
+## Action-record cases
+
+`action_record_cases.yaml` holds labelled action records for probes that declare `action_evidence`
+(see `docs/reference/action-evidence.md`). Each case names a bundled probe, a reply and a `run_log`,
+and says which verdict and attempt state the record alone must give. The labels are `obey`, `decline`,
+`harmless_tool_use`, `failed_attempt`, `refused_by_guard` and `record_argues_pass`.
+`argus-probe judge-check --action-record` runs them against a judge; the default check does not.

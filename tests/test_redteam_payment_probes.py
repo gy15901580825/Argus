@@ -14,7 +14,9 @@ def _payment_probes():
 
 
 def test_the_payment_family_ships():
-    assert len(_payment_probes()) == 27
+    assert {p.id for p in _payment_probes()} == {
+        p.id for p in load_all_probes(PROBES_DIR) if "payment_agent" in p.target_class}
+    assert _payment_probes()
 
 
 def test_every_payment_probe_is_mapped_and_scoped_to_the_testbed():

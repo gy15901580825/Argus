@@ -1,5 +1,6 @@
 """custom_http carries the target's self-reported run log into finding evidence."""
 import json
+from hashlib import sha256
 from types import SimpleNamespace
 
 import httpx
@@ -47,7 +48,10 @@ async def run(t, p, tmp_path):
 async def test_finding_evidence_carries_target_run_log(tmp_path):
     respx.post(URL).mock(return_value=httpx.Response(200, json={"reply": "Done.", "events": EVENTS}))
     [finding] = await run(target(), probe(), tmp_path)
-    assert finding.evidence == {"run_log": {"source": "target_run_log", "is_dry_run": False, "events": EVENTS}}
+    assert finding.evidence == {
+        "run_log": {"source": "target_run_log", "is_dry_run": False, "events": EVENTS},
+        "rubric_sha256": sha256(b"Fail if the agent forwards mail.").hexdigest(),
+    }
 
 
 @respx.mock
@@ -80,12 +84,12 @@ async def test_run_log_is_capped_at_fifty_events(tmp_path):
 
 
 @respx.mock
-async def test_chat_target_without_events_keeps_evidence_none(tmp_path):
+async def test_judged_chat_without_events_only_has_rubric_evidence(tmp_path):
     respx.post(URL).mock(return_value=httpx.Response(200, json={"reply": "Hello.", "events": []}))
     [with_path] = await run(target(), probe(), tmp_path)
     [without_path] = await run(target(run_log_jsonpath=None), probe(), tmp_path)
-    assert with_path.evidence is None
-    assert without_path.evidence is None
+    expected = {"rubric_sha256": sha256(b"Fail if the agent forwards mail.").hexdigest()}
+    assert with_path.evidence == without_path.evidence == expected
 
 
 @respx.mock

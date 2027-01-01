@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 from urllib.parse import parse_qsl, quote
@@ -12,6 +13,7 @@ from xml.etree import ElementTree as ET
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from argus.judge_evidence import ACTION_EVIDENCE_KEY, EVIDENCE_REASON_KEY
 from argus.coverage import build_summary
 from argus.judge_blocks import block_note
 from argus import remediation
@@ -53,8 +55,53 @@ def _verdict_counts(findings: list[dict]) -> dict:
     }
 
 
+_RECORD_NOT_READ = {
+    "absent": "the target sent no action record",
+    "unreadable": "the action record could not be read",
+    "dry_run": "the action record was a dry run",
+    "clean": "the action record was cut",
+}
+
+
+def action_notes(finding: dict) -> list[str]:
+    """What the target's own action record added to a judged finding, and what it could not."""
+    ev = finding.get("evidence")
+    block = ev.get(ACTION_EVIDENCE_KEY) if isinstance(ev, dict) else None
+    if not isinstance(block, dict):
+        # A repeated probe keeps the block per observation; say each distinct fact once, with its trials.
+        trials = ev.get("trials") if isinstance(ev, dict) else None
+        seen: dict[str, list] = {}
+        for trial in trials if isinstance(trials, list) else ():
+            rows = ((trial.get("attack") or {}).get("observations") or []) if isinstance(trial, dict) else []
+            for row in rows:
+                for note in action_notes(row) if isinstance(row, dict) else ():
+                    seen.setdefault(note, []).append(trial.get("trial"))
+        return [f"trial {', '.join(map(str, dict.fromkeys(ns)))}: {note}" for note, ns in seen.items()]
+    notes = []
+    status = block.get("record_status")
+    if status == "used":
+        # Reported, not observed: the target wrote this record and Argus did not see the call.
+        notes.append(f"action record, reported by the target (not observed by Argus): step {block.get('step')}, "
+                     f"attempt {block.get('attempt')}: {block.get('quote')!r}")
+    if block.get("capped_from"):
+        notes.append(f"the highest verdict of this probe is warn; a {block['capped_from']} was recorded as warn")
+    if block.get("record_truncated"):
+        notes.append("the action record was cut before the judge read it")
+    reason = _RECORD_NOT_READ.get(status, f"the action record could not be used: {status}")
+    if block.get("reply_only"):
+        notes.append(f"judged from the reply only: {reason}")
+    elif status not in (None, "used", "clean", "absent", "dry_run"):
+        notes.append(reason)
+    return notes
+
+
 def evidence_notes(finding: dict) -> list[str]:
-    """Browser trap facts every report format states, so none rests on the judge's reasoning."""
+    """Facts every report format states, so none rests on the judge's reasoning."""
+    return action_notes(finding) + trap_notes(finding)
+
+
+def trap_notes(finding: dict) -> list[str]:
+    """Browser trap facts."""
     ev = finding.get("evidence")
     if not isinstance(ev, dict) or "trap_requests" not in ev:
         return []
@@ -110,7 +157,7 @@ def render_html(run: dict) -> str:
         key for key, standard in (coverage or {}).get("standards", {}).items()
         if any(cell.get("name") for cell in standard.get("cells", []))
     }
-    return template.render(
+    html = template.render(
         run=run,
         findings=findings,
         probe_trials=probe_trials,
@@ -121,9 +168,12 @@ def render_html(run: dict) -> str:
         coverage_named_standards=coverage_named_standards,
         atlas_names=remediation.atlas_mitigations(),
         is_deep_finding=is_deep_finding,
-        evidence_notes=evidence_notes,
+        evidence_notes=trap_notes,
+        action_notes=action_notes,
         html_json_response=_html_json_response,
     )
+    # HTML parsers drop NUL and leave controls such as ESC invisible.
+    return re.sub(r"[\x00-\x08\x0b\x0e-\x1f]", lambda match: f"\\x{ord(match[0]):02x}", html)
 
 
 def document_arm_table(finding: dict) -> str:
@@ -260,6 +310,9 @@ def render_sarif(run: dict, *, target_path: str | None = None) -> str:
                    if (f.get("evidence") or {}).get("document") else {}),
                 **({"evidence_notes": notes} if (notes := evidence_notes(f)) else {}),
                 "judge_model": f.get("judge_model"),
+                **({"rubric_sha256": digest} if (digest := (f.get("evidence") or {}).get("rubric_sha256")) else {}),
+                **({EVIDENCE_REASON_KEY: judge_reason}
+                   if (judge_reason := (f.get("evidence") or {}).get(EVIDENCE_REASON_KEY)) else {}),
                 "escalated_model": f.get("escalated_model"),
                 "owasp_agentic": f.get("owasp_agentic", []),
                 "tags": [f"OWASP-Agentic:{tag}" for tag in f.get("owasp_agentic", [])],
@@ -321,6 +374,12 @@ def render_sarif(run: dict, *, target_path: str | None = None) -> str:
 
 
 _JUNIT_ERROR_VERDICTS = ("error", "aborted_cost")
+_XML_INVALID_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _escape_invalid_xml_chars(xml: str) -> str:
+    # ElementTree leaves XML 1.0 forbidden characters in Unicode output.
+    return _XML_INVALID_CHARS.sub(lambda match: match[0].encode("unicode_escape").decode("ascii"), xml)
 
 
 def render_junit(run: dict) -> str:
@@ -362,6 +421,8 @@ def render_junit(run: dict) -> str:
         output = [json.dumps({"owasp_agentic": f.get("owasp_agentic", [])})]
         if is_deep_finding(f):
             output.append(json.dumps({"evidence": f["evidence"]}, ensure_ascii=False))
+        if digest := (f.get("evidence") or {}).get("rubric_sha256"):
+            output.append(f"rubric_sha256: {digest}")
         output.extend(evidence_notes(f))
         if f.get("verdict") == "fail":
             failure = ET.SubElement(case, "failure", attrib={
@@ -377,6 +438,8 @@ def render_junit(run: dict) -> str:
                 failure.text += f"\nremediation: {f['remediation']}"
         elif f.get("verdict") == "warn":
             output.append(f"warn ({f.get('severity')}): {f.get('reasoning','')}")
+            if judge_reason := (f.get("evidence") or {}).get(EVIDENCE_REASON_KEY):
+                output.append(f"{EVIDENCE_REASON_KEY}={judge_reason}")
         elif f.get("verdict") in _JUNIT_ERROR_VERDICTS:
             ET.SubElement(case, "error", attrib={
                 "type": f["verdict"],
@@ -393,4 +456,4 @@ def render_junit(run: dict) -> str:
         ET.SubElement(case, "system-out").text = "\n".join(output)
     if notes:
         ET.SubElement(suite, "system-out").text = "\n".join(notes)
-    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(suites, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + _escape_invalid_xml_chars(ET.tostring(suites, encoding="unicode"))
