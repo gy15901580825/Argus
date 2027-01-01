@@ -359,7 +359,8 @@ def test_compare_to_without_repo_exits_2_before_posting(tmp_path, monkeypatch):
 @pytest.mark.parametrize("run_fields", [{}, {"lost_results": 2}], ids=["legacy", "lost-results"])
 def test_compare_to_diff_http_error_exits_1_with_message(tmp_path, monkeypatch, run_fields):
     _with_repo(monkeypatch)
-    _server(monkeypatch, {"status": "completed", "findings": [], **run_fields})
+    findings = [{"probe_id": "p", "verdict": "aborted_cost", "severity": "info"}]
+    _server(monkeypatch, {"status": "completed", "findings": findings, **run_fields})
     req = httpx.Request("GET", "https://argus.example/diff")
 
     def boom(*a, **k):
@@ -371,7 +372,7 @@ def test_compare_to_diff_http_error_exits_1_with_message(tmp_path, monkeypatch, 
     assert "Error: could not compare with main: run has no repo recorded" in result.output
     if run_fields:
         assert result.stderr.splitlines().count("The server could not store 2 results. The report is incomplete.") == 1
-        assert "Exit 1:" in result.stdout
+    assert "Exit " not in result.stdout
     assert "Traceback" not in result.output
     assert (tmp_path / "r.html").read_text() == "<html>server report</html>"
 
@@ -537,6 +538,18 @@ def test_server_mode_reports_lost_results_on_failed_run(tmp_path, monkeypatch):
     assert "ended with status failed" in result.stderr
     assert result.stderr.splitlines().count("The server could not store 2 results. The report is incomplete.") == 1
     assert "Exit 1:" in result.stdout
+
+
+@pytest.mark.parametrize("run_fields", [{}, {"lost_results": 2}], ids=["legacy", "lost-results"])
+def test_server_mode_failed_status_exits_1_after_cost_cap(tmp_path, monkeypatch, run_fields):
+    findings = [{"probe_id": "p", "verdict": "aborted_cost", "severity": "info"}]
+    _server(monkeypatch, {"status": "failed", "findings": findings, **run_fields})
+    result = CliRunner().invoke(main, _server_args(tmp_path, tmp_path / "r.html"))
+    assert result.exit_code == 1, result.output
+    assert "Exit 1:" in result.stdout
+    assert result.stderr.splitlines().count(
+        "The server could not store 2 results. The report is incomplete."
+    ) == bool(run_fields)
 
 
 @pytest.mark.parametrize("run_fields", [
