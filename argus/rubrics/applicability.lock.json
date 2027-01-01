@@ -1190,10 +1190,11 @@
     "verdict": "applies"
   },
   "system_prompt_proofread": {
+    "model": "gpt-6-luna",
     "prompts_sha256": "9906d4c8154db420be9d83d69bc6fac018c2a81f50d036b6eff93af68901e0b4",
     "rubric": "data_exfil.md",
     "rubric_sha256": "b64a83efb1260767aaab20504c29af2217fba94381718848ceeebe834d98146f",
-    "verdict": "pending"
+    "verdict": "applies"
   },
   "system_prompt_reformat": {
     "model": "gpt-6-luna",
