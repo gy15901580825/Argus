@@ -156,6 +156,17 @@ async def test_mismatched_history_raises_and_matching_history_continues(make_tar
     assert second == _reply(2, "second")
 
 
+async def test_runner_continues_a_conversation_whose_reply_held_a_lone_surrogate(make_target, tmp_path):
+    probe = Probe(
+        id="two_turns", name="Two turns", target_class=("llm_chat",), attack_class=("prompt-injection",),
+        severity="high", prompts=("first", "second"), mappings=ProbeMappings(), judge_rubric_path="",
+        conversation=True, requires_interaction=False, assertions=({"no_raw_ansi_in_response": True},),
+    )
+    findings = [f async for f in Runner(make_target("?surrogate=1"), None, tmp_path).run_probe(probe)]
+    # One finding for the conversation; its reply is turn 2, so the second turn continued the chat on the page.
+    assert [(f.verdict, f.target_response) for f in findings] == [("pass", _reply(2, "second") + " \ufffd")]
+
+
 async def test_closed_page_cannot_continue_but_a_fresh_send_restarts(make_target):
     target = make_target()
     first, _ = await target.send_prompt("first")

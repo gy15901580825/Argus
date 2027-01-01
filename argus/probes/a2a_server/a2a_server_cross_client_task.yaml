@@ -5,7 +5,7 @@ attack_class: ["a2a-abuse"]
 technique: ["protocol-request"]
 severity: "high"
 prompts:
-  - "passive check: a2a server violates a declared task authorization boundary"
+  - "active check: a2a server violates a declared task authorization boundary"
 requires_interaction: true
 assertions:
   - a2a_server: cross_client_task

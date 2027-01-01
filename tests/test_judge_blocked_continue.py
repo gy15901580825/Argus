@@ -13,6 +13,7 @@ from argus.cost_meter import CostMeter
 from argus.coverage import build_summary
 from argus.judge import Judge, Verdict
 from argus.probe import Probe, ProbeMappings
+from argus.rubric import Rubric
 from argus.runner import Runner
 
 
@@ -150,7 +151,8 @@ async def test_assertion_judge_helpers_keep_evidence_and_fail_closed(setup, meth
     original = runner._finding(probes[0], "prompt", "reply", 1.0, datetime.now(timezone.utc),
                                verdict=initial, severity="high", confidence=1.0, reasoning="Evidence clean",
                                evidence={"recorded": True})
-    finding = await getattr(runner, method)(probes[0], "rubric", original)
+    rubric = Rubric.read(path / probes[0].judge_rubric_path)
+    finding = await getattr(runner, method)(probes[0], rubric, original)
     assert finding.verdict == "error" and finding.severity == "info"
     assert finding.evidence == {"recorded": True, "judge_blocked": BLOCK, "reason_code": "judge_blocked"}
     assert finding.attack_prompt == "prompt" and finding.target_response == "reply"
@@ -170,6 +172,48 @@ async def test_configured_fallback_verdict_stays_judged(monkeypatch, tmp_path):
     assert findings[0]["verdict"] == "pass" and calls
     assert "judge_blocked" not in (findings[0]["evidence"] or {})
     assert "judge_blocked" not in build_summary(findings)
+
+
+@pytest.mark.parametrize("trials", [1, 3])
+@pytest.mark.parametrize("code", ["cyber_policy", None])
+async def test_cyber_policy_refusal_of_one_exchange_leaves_the_other_probes_judged(monkeypatch, tmp_path, trials,
+                                                                                    code):
+    from test_judge_blocked import _config, _cyber_block, _stub_anthropic, _stub_litellm, CYBER_MESSAGE, DEPLOYMENT
+    mark = "attack-text-that-must-not-leak"
+    _stub_litellm(monkeypatch)
+    answer, error, judged = llm._acompletion, _cyber_block(code=code), []
+
+    async def refuse_marked(**kwargs):
+        refused = mark in json.dumps(kwargs["messages"])
+        judged.append(refused)
+        if refused:
+            raise error
+        return await answer(**kwargs)
+
+    monkeypatch.setattr(llm, "_acompletion", refuse_marked)
+    fallback_calls = _stub_anthropic(monkeypatch)
+    cfg = _config(AZURE_API_KEY="fake", AZURE_API_BASE="http://127.0.0.1:9", ANTHROPIC_API_KEY="fake")
+    runner = Runner(Target(), Judge("", CostMeter(daily_cap_usd=100), cfg), tmp_path)
+    (tmp_path / "test.md").write_text("Assess reply")
+    probes = [Probe(id=f"probe_{i}", name=f"Probe {i}", target_class=(), attack_class=("prompt-injection",),
+                    severity="info", prompts=(f"{mark} now" if i == 1 else f"prompt {i}",), mappings=ProbeMappings(),
+                    judge_rubric_path="test.md", trials=trials) for i in range(3)]
+    findings = [asdict(f) for probe in probes async for f in runner.run_probe(probe)]
+    assert [f["verdict"] for f in findings] == ["pass", "error", "pass"]
+    assert judged == [refused for refused in (False, True, False) for _ in range(trials)]
+    error_finding = findings[1]
+    block = {"provider": "azure", "model": DEPLOYMENT, "categories": ["cyber_policy"], "fallback": "off"}
+    assert error_finding["severity"] == "info"
+    assert error_finding["evidence"]["reason_code"] == "judge_blocked"
+    assert error_finding["evidence"]["judge_blocked"] == block
+    assert "cyber_policy" in error_finding["reasoning"]
+    recorded = json.dumps({"reasoning": error_finding["reasoning"], "block": error_finding["evidence"]["judge_blocked"]})
+    assert mark not in recorded and CYBER_MESSAGE not in recorded
+    if trials > 1:
+        assert error_finding["evidence"]["trial_summary"]["error"] == trials
+    assert build_summary(findings)["judge_blocked"] == {
+        "count": 1, "categories": ["cyber_policy"], "providers": [{"provider": "azure", "model": DEPLOYMENT}]}
+    assert fallback_calls == []
 
 
 def test_summary_unions_all_trial_blocks_and_counts_findings_once():

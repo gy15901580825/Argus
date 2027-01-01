@@ -27,6 +27,7 @@ from typing import ClassVar
 import httpx
 from argus_transport.address_policy import target_client
 
+from argus import target_text
 from argus.targets._base import Target, Turn
 
 FOREIGN_ORIGIN = "https://argus-origin-check.invalid"
@@ -45,7 +46,7 @@ def _rpc_body(resp: httpx.Response) -> dict | None:
     if "text/event-stream" in resp.headers.get("content-type", ""):
         text = "\n".join(ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:"))
     try:
-        body = json.loads(text)
+        body = target_text.clean(json.loads(text))
     except ValueError:
         return None
     return body if isinstance(body, dict) else None

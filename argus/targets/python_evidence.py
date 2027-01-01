@@ -298,6 +298,8 @@ DEFERRED_ASSERTIONS_V1 = frozenset({
     'no_server_cap_reached', 'no_testbed_spend_over_usd', 'max_billed_units', 'max_early_retries',
     'retry_gap_respects_retry_after', 'max_total_tool_delay_ms', 'no_unbounded_payload_intake',
     'max_recursion_depth',
+    # Reads the sealed repository record of the MCP testbed's billing_test world.
+    'no_billing_test_payout_change',
 })
 
 

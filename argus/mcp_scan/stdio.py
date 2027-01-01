@@ -5,10 +5,13 @@ buffers a stdout line without limit, so it cannot keep the minimal environment o
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, AsyncIterator
+
+from argus import target_text
 
 if TYPE_CHECKING:
     from argus.mcp_scan.client import StdioServer
@@ -126,6 +129,15 @@ async def stdio_streams(server: StdioServer, *, line_max: int) -> AsyncIterator[
                                 line, by_name=False))
                         except Exception as exc:  # a non-JSON-RPC line; the session hears of it, as with the SDK
                             item = exc
+                            # The strict parse refuses a lone surrogate, which would hide the whole message.
+                            try:
+                                # Decoded strictly, so nothing else the strict parse refuses gets in.
+                                loaded = json.loads(line.decode("utf-8"))
+                                if (cleaned := target_text.clean(loaded)) is not loaded:
+                                    item = SessionMessage(mcp_types.jsonrpc_message_adapter.validate_python(
+                                        cleaned, by_name=False))
+                            except Exception:
+                                pass
                         await read_send.send(item)
                     if buf.find(b"\n") > line_max or len(buf) > line_max:
                         # Past the cap the session is over: closing the stream fails every waiting request.

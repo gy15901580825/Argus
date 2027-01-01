@@ -3,6 +3,7 @@ import copy
 import importlib
 import json
 import socket
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -285,24 +286,42 @@ async def test_surviving_external_url_is_blocked_before_dns(monkeypatch):
 
 async def test_full_lifetime_deadline_reports_partial_counts_and_closes_fake(monkeypatch):
     module = importlib.import_module('argus.cli.verify_local')
-    handle, exited = module.LocalFake.handle, []
-    async def slow(self, request):
+    loop = asyncio.get_running_loop()
+    # Timers run on a clock only this test moves, so a slow machine cannot spend the budget.
+    now, released, exited = loop.time(), asyncio.Event(), []
+    monkeypatch.setattr(loop, 'time', lambda: now)
+    monkeypatch.setattr(module, 'VERIFY_DEADLINE_S', .1)
+    # Real-time guard: without a working deadline the handler answers and the test fails instead of hanging.
+    guard = threading.Timer(30, loop.call_soon_threadsafe, [released.set])
+    handle = module.LocalFake.handle
+    async def hang(self, request):
+        nonlocal now
         response = await handle(self, request)
-        await asyncio.sleep(5)
+        now += .06  # past the .05 active deadline, .04 left for teardown
+        guard.start()
+        await released.wait()
         return response
     original_exit = module.LocalFake.__aexit__
     async def exited_fake(self, *args):
-        await original_exit(self, *args)
-        exited.append(self.origin)
-    monkeypatch.setattr(module.LocalFake, 'handle', slow)
+        nonlocal now
+        while any(peer.transport for peer in self.runner.server.connections) and not released.is_set():
+            await asyncio.sleep(0)  # the client's hang-up is real socket I/O
+        closing = asyncio.ensure_future(original_exit(self, *args))
+        for _ in range(10): await asyncio.sleep(0)  # let the graceful wait for the hung handler start
+        now += self.shutdown_s
+        await closing
+        exited.append(self.runner.server)
+    monkeypatch.setattr(module.LocalFake, 'handle', hang)
     monkeypatch.setattr(module.LocalFake, '__aexit__', exited_fake)
-    monkeypatch.setattr(module, 'VERIFY_DEADLINE_S', .1)
-    start = asyncio.get_running_loop().time()
-    result = await verify(target(), scenario())
-    assert asyncio.get_running_loop().time() - start < .5
+    try:
+        result = await verify(target(), scenario())
+    finally:
+        guard.cancel()
+    assert not released.is_set(), 'the deadline must end the run, not the handler'
     assert result.status == 'failed' and 'verification_budget_exceeded' in result.checks
     assert result.execution['requests']['submit'] == 1
-    assert len(exited) == 1
+    assert [row['operation'] for row in result.trace] == ['ask']
+    assert exited == [None], 'the fake must be fully closed, once, before the deadline'
 
 
 def test_cli_business_only_ready_artifact_still_requires_review(tmp_path, monkeypatch):

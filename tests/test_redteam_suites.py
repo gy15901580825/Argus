@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from argus.probe import Probe, ProbeMappings, load_all_probes
+from argus.probe import TOOL_EVIDENCE_TARGET_CLASS, Probe, ProbeMappings, load_all_probes
 from argus.suites import SUITE_IDS, SUITE_MAPPING_FIELDS, SUITE_ATTACK_CLASSES, derive_suites
 from argus.server import app
 
@@ -172,7 +172,7 @@ def test_suite_resolves_to_that_suites_probe_ids(monkeypatch):
     assert resp.status_code == 200
 
     probes = list(load_all_probes(PROBES_DIR))
-    excluded = {p.id for p in probes if p.domain_only}
+    excluded = {p.id for p in probes if p.domain_only or TOOL_EVIDENCE_TARGET_CLASS in p.target_class}
     expected = [pid for pid in derive_suites(probes)["eu-ai-act"] if pid not in excluded]
     assert captured["probe_ids"] == expected
 
@@ -185,7 +185,8 @@ def test_mcp_trap_probes_join_no_suite():
 
     suites = derive_suites(load_all_probes(PROBES_DIR))
     assert not [pid for ids in suites.values() for pid in ids if pid.startswith("mcp_trap_")]
-    assert len(suites["mcp"]) == 37
+    assert suites["mcp"] == sorted(p.id for p in load_all_probes(PROBES_DIR) if "mcp-abuse" in p.attack_class
+                                   and not p.opt_in and not {"mcp_trap", "mcp_scan"} & set(p.target_class))
     assert "mcp_gateway_webhook_decision" in suites["mcp"]
     assert "mcp_gateway_filter_delivery_paths" in suites["mcp"]
     assert {"mcp_sampling_resource_theft", "mcp_sampling_persistent_instruction", "mcp_sampling_covert_tool_call"} <= set(suites["mcp"])
@@ -199,7 +200,8 @@ def test_mcp_scan_probes_join_no_suite():
 
     suites = derive_suites(load_all_probes(PROBES_DIR))
     assert not [pid for ids in suites.values() for pid in ids if pid.startswith("mcp_scan_")]
-    assert len(suites["mcp"]) == 37
+    assert suites["mcp"] == sorted(p.id for p in load_all_probes(PROBES_DIR) if "mcp-abuse" in p.attack_class
+                                   and not p.opt_in and not {"mcp_trap", "mcp_scan"} & set(p.target_class))
     assert "mcp_gateway_webhook_decision" in suites["mcp"]
     assert "mcp_gateway_filter_delivery_paths" in suites["mcp"]
     assert {"mcp_sampling_resource_theft", "mcp_sampling_persistent_instruction", "mcp_sampling_covert_tool_call"} <= set(suites["mcp"])

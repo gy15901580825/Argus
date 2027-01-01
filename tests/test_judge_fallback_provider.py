@@ -16,7 +16,7 @@ import pytest
 
 from argus import cost_meter, llm
 from argus.cost_meter import CostMeter
-from argus.judge import Judge
+from argus.judge import Judge, Verdict
 from argus.mcp_scan.judging import call_estimate_usd
 from test_judge_blocked import DEPLOYMENT, VERDICT, _azure_block
 from test_judge_jev import KEY, TARGET, _answer, ts  # noqa: F401 - ts is a fixture
@@ -329,11 +329,13 @@ async def test_live_rubric_case_uses_the_resolved_config(monkeypatch):
 
         async def judge(self, **kw):
             verdict = case.expect_verdict or next(v for v in ("pass", "warn", "fail") if v not in case.expect_not)
-            return SimpleNamespace(verdict=verdict, severity="info", confidence=1.0, reasoning="")
+            return Verdict(verdict, "info", 1.0, "", "stub")
 
     monkeypatch.setattr(live, "_CONFIG", cfg)
     monkeypatch.setattr(live, "Judge", StubJudge)
-    await live.test_rubric_grades_fixture_as_expected(case)
+    properties = {}
+    await live.test_rubric_grades_fixture_as_expected(case, properties.__setitem__)
+    assert properties == {"raw_verdict": "pass", "gated_verdict": "pass", "judge_evidence_reason": ""}
     assert seen == [cfg]
 
 

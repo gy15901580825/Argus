@@ -1,0 +1,1 @@
+CVE-2026-137940  # Argus never uses ImageMath; no fixed pillow release yet, remove when one ships

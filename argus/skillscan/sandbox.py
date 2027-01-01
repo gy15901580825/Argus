@@ -49,7 +49,8 @@ MAX_REQUESTS = 200
 # proxy charges an unknown model at the top rate.
 _RATES = (
     ("claude-fable-5-1", 10.0, 50.0), ("claude-mythos-5-1", 10.0, 50.0), ("claude-fable-5", 10.0, 50.0),
-    ("claude-mythos-5", 10.0, 50.0), ("claude-opus-5-5", 4.0, 20.0), ("claude-opus-5", 5.0, 25.0),
+    ("claude-mythos-5", 10.0, 50.0), ("claude-opus-5-6", 4.0, 20.0),
+    ("claude-opus-5-5", 4.0, 20.0), ("claude-opus-5", 5.0, 25.0),
     ("claude-opus-4-8", 5.0, 25.0), ("claude-opus-4-7", 5.0, 25.0), ("claude-opus-4-6", 5.0, 25.0),
     ("claude-opus-4-5", 5.0, 25.0), ("claude-opus-4", 15.0, 75.0), ("claude-3-opus", 15.0, 75.0),
     ("claude-sonnet-5", 2.0, 10.0), ("claude-sonnet-4", 3.0, 15.0), ("claude-3-7-sonnet", 3.0, 15.0),
@@ -956,7 +957,7 @@ def sandbox(skill_dir: Path, skill_name: str, decoys: list[Decoy], api_key: str)
                 continue
             p = staged / d.path
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(render_decoy_file(d))
+            p.write_text(render_decoy_file(d), encoding="utf-8")
             p.chmod(0o600)
 
         env_args = [a for k, v in _agent_env(decoys, dummy_key).items() for a in ("-e", f"{k}={v}")]
