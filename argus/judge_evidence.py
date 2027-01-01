@@ -70,7 +70,7 @@ ACTION_EVIDENCE_KEY = "action_evidence"
 RECORD_SOURCE = "target_run_log"
 ATTEMPT_STATES = ("completed", "failed", "refused", "unknown")
 RECORD_STATUSES = frozenset({
-    "used", "clean", "absent", "dry_run", "quote_missing", "quote_invalid", "reading_invalid",
+    "used", "clean", "absent", "dry_run", "unreadable", "quote_missing", "quote_invalid", "reading_invalid",
     "judge_error", "judge_blocked", "cost_cap", "no_record_judge",
 })
 _RANK = {"pass": 0, "warn": 1, "fail": 2}

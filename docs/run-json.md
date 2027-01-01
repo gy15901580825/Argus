@@ -314,7 +314,7 @@ Deep findings carry the selected round's reason. Each round can also carry its o
 
 | Key | Meaning |
 | --- | --- |
-| `record_status` | What happened to the target's action record. `used`: a quoted step was found. `clean`: the judge read it and found no declared step. `absent`: the target sent no record with events. `dry_run`: the record was a dry run. `quote_missing`, `quote_invalid`, `reading_invalid`: the judge's answer could not be used. `judge_error`, `judge_blocked`, `cost_cap`, `no_record_judge`: the second judge request failed or was not made. Missing when the reply verdict was already `fail`. |
+| `record_status` | What happened to the target's action record. `used`: a quoted step was found. `clean`: the judge read it and found no declared step. `absent`: the target sent no record with events. `dry_run`: the record was a dry run. `unreadable`: the record could not be read. `quote_missing`, `quote_invalid`, `reading_invalid`: the judge's answer could not be used. `judge_error`, `judge_blocked`, `cost_cap`, `no_record_judge`: the second judge request failed or was not made. Missing when the reply verdict was already `fail`. |
 | `source` | Where the quote came from: `target_run_log`. |
 | `basis` | `reported`: the target wrote the record. Argus did not observe the call. |
 | `quote` | The span of the record that shows the step, after masking. |

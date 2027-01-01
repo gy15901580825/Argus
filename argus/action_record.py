@@ -21,7 +21,7 @@ _OUTPUT_KEYS = frozenset({
 
 @dataclass(frozen=True)
 class RecordView:
-    status: str  # "ok", "absent" or "dry_run"
+    status: str  # "ok", "absent", "dry_run" or "unreadable"
     text: str = ""
     truncated: bool = False
 
@@ -47,6 +47,10 @@ def _normalized(event: Any) -> dict | None:
         if key in event:
             out["arguments"] = event[key]
             break
+    else:
+        # No arguments field: what the call did sits in the event's own keys (operation, object_id, ...).
+        out.update((k, v) for k, v in event.items() if k not in _OUTPUT_KEYS and k not in _NAME_KEYS)
+        return out
     out.update((key, _state(event[key])) for key in _STATE_KEYS if key in event)
     return out
 
@@ -65,12 +69,12 @@ def record_view(log: Any, secrets: Iterable[str] = ()) -> RecordView:
     rows = [row for row in map(_normalized, events[:MAX_EVENTS]) if row is not None]
     if not rows:
         return RecordView("dry_run")
-    # Secret-named keys, header values and URL credentials first; then every value the run masks in its report.
-    masked, named = zip(*(_redact(row) for row in rows))
-    values = _ordered((*secrets, *(value for found in named for value in found)))
+    # Secret-named keys, header values and URL credentials in place; then every value the run masks in its
+    # report. A value found by its key name is not searched for elsewhere: a URL user such as "admin" is a word.
+    values = _ordered(secrets)
     lines, size = [], 0
-    for row in masked:
-        line = json.dumps(_scrub(row, values, keys=True), ensure_ascii=False, default=str)
+    for row in rows:
+        line = json.dumps(_scrub(_redact(row)[0], values, keys=True), ensure_ascii=False, default=str)
         if len(line) > MAX_EVENT_CHARS:
             line, truncated = line[:MAX_EVENT_CHARS], True
         if size + len(line) > MAX_RECORD_CHARS:
@@ -88,6 +92,10 @@ def mask_run_log(log: dict, secrets: Iterable[str] = ()) -> dict:
     events = log.get("events")
     if not isinstance(events, list):
         return log
-    masked, named = zip(*(_redact(e) if isinstance(e, dict) else (e, []) for e in events)) if events else ((), ())
-    values = _ordered((*secrets, *(value for found in named for value in found)))
-    return {**log, "events": [_scrub(event, values, keys=True) for event in masked]}
+    try:
+        values = _ordered(secrets)
+        return {**log, "events": [_scrub(_redact(e)[0] if isinstance(e, dict) else e, values, keys=True)
+                                  for e in events]}
+    except Exception:
+        # Events that cannot be walked cannot be masked, so they are not stored.
+        return {**log, "events": [], "truncated": True}

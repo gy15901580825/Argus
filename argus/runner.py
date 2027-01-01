@@ -21,7 +21,7 @@ import httpx
 from argus_transport.address_policy import TargetAddressPolicyError
 
 from argus import llm, target_text
-from argus.action_record import mask_run_log, record_view
+from argus.action_record import RecordView, mask_run_log, record_view
 from argus.judge_evidence import (
     ACTION_EVIDENCE_KEY, EVIDENCE_REASON_KEY, RECORD_SOURCE, policy_for_probe, record_outcome, stricter,
 )
@@ -868,13 +868,15 @@ class Runner:
                         if thread_only or getattr(probe, "assertions", ()):
                             # Their rounds took the run log at send time; this one is the last send's.
                             observed = {k: v for k, v in (observed or {}).items() if k != "run_log"}
-                        if (ACTION_EVIDENCE_KEY in judge_metadata and isinstance(observed, dict)
-                                and "run_log" not in observed):
-                            # An adapter whose evidence contract has no run log: keep the record the judge read.
-                            observed = {**observed, **(self._round_run_log() or {})}
-                        if isinstance(observed, dict) and isinstance(observed.get("run_log"), dict):
-                            # The record is stored with the masking the judge saw it with.
-                            observed = {**observed, "run_log": mask_run_log(observed["run_log"], self._secret_values)}
+                        if isinstance(getattr(probe, "action_evidence", None), ActionEvidence) and isinstance(
+                                observed, dict):
+                            if "run_log" not in observed:
+                                # An adapter whose evidence contract has no run log: keep the record the judge read.
+                                observed = {**observed, **(self._round_run_log() or {})}
+                            if isinstance(observed.get("run_log"), dict):
+                                # The record is stored with the masking the judge saw it with.
+                                observed = {**observed,
+                                            "run_log": mask_run_log(observed["run_log"], self._secret_values)}
                         if isinstance(observed, dict) and observed:
                             evidence = (
                                 {**observed, **(f.evidence or {})}
@@ -1941,7 +1943,12 @@ class Runner:
         whole_record_read = False
         if name != VERDICT_FAIL:
             capture = getattr(self._target, "run_log_evidence", None)
-            view = record_view(target_text.clean(capture()) if callable(capture) else None, self._secret_values)
+            try:
+                view = record_view(target_text.clean(capture()) if callable(capture) else None, self._secret_values)
+            except Exception as exc:
+                # The target wrote the record; one that cannot be read must not cost the reply verdict.
+                logger.info("action record could not be read (%s); keeping the reply verdict", type(exc).__name__)
+                view = RecordView("unreadable")
             status = view.status
             if view.truncated:
                 action["record_truncated"] = True

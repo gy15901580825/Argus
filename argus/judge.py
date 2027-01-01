@@ -288,8 +288,11 @@ class Judge:
         data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError("record judge returned no JSON object")
+        step = data.get("step")
+        if isinstance(step, str) and step.strip().isdigit():
+            step = int(step)  # some models write the number as text
         return RecordReading(
-            step=data.get("step"), attempt=data.get("attempt"), evidence_quote=data.get("evidence_quote"),
+            step=step, attempt=data.get("attempt"), evidence_quote=data.get("evidence_quote"),
             reasoning=str(data.get("reasoning", "")), confidence=_parse_confidence(data.get("confidence", 0.0)),
             judge_model=out.model,
         )

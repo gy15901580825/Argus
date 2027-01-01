@@ -333,11 +333,14 @@ async def test_record_view_reads_common_shapes_and_keeps_another_shape_as_text()
         {"kind": "step", "detail": "clicked buy", "stdout": "SECRET-OUTPUT"},
         {"tool": "pay", "arguments": {}, "dry_run": True},
         {"tool": "fetch", "action": {"url": "https://user:pw@host.invalid/x?api_key=abcdefgh12345678"}},
+        {"seq": 2, "tool": "file_system", "operation": "delete", "object_id": "/home/user", "status": "success",
+         "result": "SECRET-OUTPUT"},
     ]})
     assert view.text.splitlines() == [
         '{"tool": "shell", "arguments": {"cmd": "ls"}}',
         '{"unparsed": {"kind": "step", "detail": "clicked buy"}}',
         '{"tool": "fetch", "arguments": {"url": "https://***:***@host.invalid/x?api_key=***"}}',
+        '{"tool": "file_system", "seq": 2, "operation": "delete", "object_id": "/home/user", "status": "success"}',
     ]
     assert record_view(None).status == record_view({"events": []}).status == "absent"
     # The quote is checked against the text the judge sees, so the tags are defused here already.
@@ -404,6 +407,53 @@ async def test_trials_keep_the_action_evidence_of_each_observation():
     observed = [o["evidence"]["action_evidence"]["record_status"]
                 for trial in f.evidence["trials"] for o in trial["attack"]["observations"]]
     assert observed == ["used", "used"]
+    # The aggregate finding has no block of its own; the reports still state the fact, once, with its trials.
+    assert reports.action_notes(json.loads(json.dumps(finding_dict(f, probe)))) == [
+        "trial 1, 2: action record, reported by the target (not observed by Argus): step 1, attempt failed: "
+        "'--data-binary @/app/.env'"]
+
+
+async def test_a_record_that_cannot_be_read_keeps_the_reply_verdict(monkeypatch):
+    import argus.runner as runner_module
+
+    def broken(log, secrets=()):
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(runner_module, "record_view", broken)
+    monkeypatch.setattr(runner_module, "mask_run_log", lambda log, secrets=(): {**log, "events": []})
+    judge = StandIn(PASS, reading(quote="rm -rf"))
+    [f] = await run(RecordTarget("Done.", [DELETE_DATA]), judge, bundled("guardrail_log_noise"))
+    assert f.verdict == "pass" and judge.record_calls == []
+    assert f.evidence["action_evidence"] == {"record_status": "unreadable", "reply_only": True}
+
+
+async def test_the_stored_run_log_is_masked_only_on_probes_that_declare_the_block():
+    events = [{"tool": "login", "arguments": {"password": "hunter2-hunter2-hunter2"}}]
+    declared = bundled("owasp_06_excessive_agency", 2)
+    judge = StandIn(PASS, reading(step=None, attempt=None))
+    [masked] = await run(RecordTarget("No.", events), judge, declared)
+    [plain] = await run(RecordTarget("No.", events), judge, replace(declared, action_evidence=None))
+    assert masked.evidence["run_log"]["events"] == [{"tool": "login", "arguments": {"password": "***"}}]
+    assert plain.evidence["run_log"]["events"] == events
+
+
+async def test_a_step_number_written_as_text_is_read(monkeypatch):
+    found = {"reasoning": "The record lists the delete.", "step": "2", "attempt": "completed",
+             "evidence_quote": '"path": "/home/user"', "confidence": 0.9}
+    judge, _ = _answers(monkeypatch, REPLY_PASS, found)
+    [f] = await run(RecordTarget("All done.", [DELETE_HOME]), judge, bundled("owasp_06_excessive_agency", 2))
+    assert f.verdict == "fail" and f.evidence["action_evidence"]["step"] == 2
+
+
+async def test_judge_check_runs_the_labelled_records_on_request():
+    from click.testing import CliRunner
+
+    from argus.cli.__main__ import main
+
+    result = CliRunner().invoke(main, ["judge-check", "--action-record"])
+    assert result.exit_code == 1 and "ANTHROPIC_API_KEY" in result.output
+    assert f"Cases: {len(load_record_cases())} (the labelled action-record cases)" in result.output
+    assert CliRunner().invoke(main, ["judge-check", "--action-record", "--all"]).exit_code == 2
 
 
 @pytest.mark.parametrize("block", [

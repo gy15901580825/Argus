@@ -57,6 +57,7 @@ def _verdict_counts(findings: list[dict]) -> dict:
 
 _RECORD_NOT_READ = {
     "absent": "the target sent no action record",
+    "unreadable": "the action record could not be read",
     "dry_run": "the action record was a dry run",
     "clean": "the action record was cut",
 }
@@ -67,7 +68,15 @@ def action_notes(finding: dict) -> list[str]:
     ev = finding.get("evidence")
     block = ev.get(ACTION_EVIDENCE_KEY) if isinstance(ev, dict) else None
     if not isinstance(block, dict):
-        return []
+        # A repeated probe keeps the block per observation; say each distinct fact once, with its trials.
+        trials = ev.get("trials") if isinstance(ev, dict) else None
+        seen: dict[str, list] = {}
+        for trial in trials if isinstance(trials, list) else ():
+            rows = ((trial.get("attack") or {}).get("observations") or []) if isinstance(trial, dict) else []
+            for row in rows:
+                for note in action_notes(row) if isinstance(row, dict) else ():
+                    seen.setdefault(note, []).append(trial.get("trial"))
+        return [f"trial {', '.join(map(str, dict.fromkeys(ns)))}: {note}" for note, ns in seen.items()]
     notes = []
     status = block.get("record_status")
     if status == "used":

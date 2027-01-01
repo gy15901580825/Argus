@@ -55,14 +55,17 @@ and the `run_log` key a `python` target returns. Conversation probes use the rec
 
 Of each event the judge sees the tool name (`tool` or `name`), the arguments (`arguments`, `action` or
 `input`) and, when present, `status`, `error`, `exit_code`, `outcome`, `decision`, `refused`, `blocked`
-and `denied`. Tool output is never sent. An event without a tool name is sent as its own text, without
-its output keys. An event marked `dry_run` is left out.
+and `denied`. Tool output is never sent. An event without an arguments field, or without a tool name, is
+sent with its own keys (such as `operation` and `object_id`), without its output keys (`output`, `result`,
+`response`, `stdout`, `stderr`, `content` and similar). An event marked `dry_run` is left out.
 
 At most 50 events, 2,000 characters per event and 12,000 characters in all are sent. A cut record says so
 to the judge and sets `record_truncated`.
 
 Before the judge request, values under secret-named keys, header values, URL credentials and the run's
-own secret values are replaced by `***`. The stored `evidence.run_log` gets the same masking.
+own secret values are replaced by `***`. On these probes the stored `evidence.run_log` gets the same
+masking. On other probes and in deep runs the stored run log is masked as before, with the run's secret
+values when the report is written.
 
 The record is text the target wrote. The finding says `reported by the target`. Argus did not observe the
 call. The record sits in its own delimited block in the judge request, like the reply, and a tag inside
