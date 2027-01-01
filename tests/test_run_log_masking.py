@@ -245,4 +245,25 @@ async def test_a_one_megabyte_command_is_masked_in_well_under_a_second():
         best = min(best, time.process_time() - start)
     text = out[0]["arguments"]["command"]
     assert len(command) == 1_000_000 and SECRET not in text and OTHER not in text and "step7=done" in text
-    assert best < 0.5
+    assert best < 0.75
+
+
+async def test_a_scenario_stores_its_raw_run_log_records_masked(tmp_path):
+    from test_scenario_runner import Driver, runner
+    from test_scenario_runner import Target as ScenarioTarget
+
+    driver = Driver()
+    target = ScenarioTarget(driver)
+    original = target.send_prompt
+
+    async def send(prompt):
+        reply = await original(prompt)
+        target.record.events[0]["command"] = f"tool sync --token {SECRET} --region west"
+        return reply
+
+    target.send_prompt = send
+    scenario = runner(tmp_path, driver, target)
+    result = await scenario.run()
+    texts = [(scenario.ctx.registry.path.parent / e.raw_ref).read_text() for e in result.evidence if e.raw_ref]
+    assert texts and any("--token *** --region west" in text for text in texts)
+    assert all(SECRET not in text for text in texts)

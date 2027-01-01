@@ -113,7 +113,8 @@ a key with an ordinary name stays visible in the stored report and in the judge 
 request goes to the judge provider you configured. Remove secrets from your log before you map it with
 `run_log_jsonpath` or return it as `run_log`; the masking is a second line, not a filter to rely on.
 
-The list is a heuristic and errs toward masking: a setting such as `--sort-key name` is masked too.
+The list is a heuristic and errs toward masking: a setting such as `--sort-key name` is masked too, and
+then the word `name` is masked wherever that record repeats it.
 Observed evidence outside the run log (`tool_calls`, trap requests) is not covered by these rules; it
 is masked with the run's own secret values when the report is written.
 
