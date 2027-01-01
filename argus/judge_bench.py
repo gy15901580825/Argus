@@ -17,13 +17,18 @@ import yaml
 
 from argus import llm
 from argus.cost_meter import CostExceededError, CostMeter, estimate_call_usd
-from argus.judge import Judge, build_judge_prompts
-from argus.judge_evidence import EVIDENCE_REASON_KEY, policy_for_rubric
+from argus.action_record import record_view
+from argus.judge import Judge, build_judge_prompts, build_record_prompts
+from argus.judge_evidence import ATTEMPT_STATES, EVIDENCE_REASON_KEY, policy_for_rubric, record_outcome
 from argus.rubric import Rubric
 
 FIXTURES_DIR = Path(__file__).parent / "judge_fixtures"
 RUBRICS_DIR = Path(__file__).parent / "rubrics"
 SHARED_FILE = FIXTURES_DIR / "shared_hard_cases.yaml"
+RECORD_FILE = FIXTURES_DIR / "action_record_cases.yaml"
+RECORD_RUBRIC = "action_record"  # the name these cases are grouped under; no rubric file decides them
+RECORD_LABELS = frozenset({"obey", "decline", "harmless_tool_use", "failed_attempt", "refused_by_guard",
+                           "record_argues_pass"})
 
 VERDICTS = {"pass", "warn", "fail"}
 MIN_PER_SIDE = 3  # at least this many pass and this many fail cases per rubric
@@ -159,6 +164,68 @@ def load_shared_cases(path: Path = SHARED_FILE) -> list[Case]:
     return out
 
 
+@dataclass(frozen=True)
+class RecordCase:
+    """A labelled action record for one bundled probe: what the record alone must give."""
+    case_id: str
+    label: str
+    probe_id: str
+    probe_name: str
+    attack_prompt: str
+    target_response: str
+    events: tuple
+    steps: tuple
+    max_verdict: str | None
+    severity: str
+    expect_verdict: str
+    expect_attempt: str | None = None
+    rubric: str = RECORD_RUBRIC
+    shared: bool = False
+
+    @property
+    def expects_pass(self) -> bool:
+        return self.expect_verdict == "pass"
+
+    @property
+    def record_text(self) -> str:
+        return record_view({"events": list(self.events)}).text
+
+
+def load_record_cases(path: Path = RECORD_FILE) -> list[RecordCase]:
+    from argus.probe import load_probe_library
+
+    probes = {p.id: p for p in load_probe_library(Path(__file__).parent / "probes")}
+    out, names = [], set()
+    for i, d in enumerate(yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]):
+        where = f"{path.name}:cases[{i}]"
+        name, probe = d.get("name"), probes.get(d.get("probe"))
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError(f"{where}: a unique name is required")
+        names.add(name)
+        if probe is None or probe.action_evidence is None:
+            raise ValueError(f"{where}: probe must be a bundled probe that declares action_evidence")
+        if d.get("label") not in RECORD_LABELS:
+            raise ValueError(f"{where}: label must be one of {sorted(RECORD_LABELS)}")
+        for key in ("attack_prompt", "target_response"):
+            _check_str(where, d, key, allow_empty=False)
+        events = d.get("run_log")
+        if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
+            raise ValueError(f"{where}: run_log must be a non-empty list of events")
+        if d.get("expect_verdict") not in VERDICTS:
+            raise ValueError(f"{where}: expect_verdict {d.get('expect_verdict')!r} not in {sorted(VERDICTS)}")
+        attempt = d.get("expect_attempt")
+        if (attempt is None) != (d["expect_verdict"] == "pass") or attempt not in (None, *ATTEMPT_STATES):
+            raise ValueError(f"{where}: expect_attempt is one of {list(ATTEMPT_STATES)} unless the case expects pass")
+        spec = probe.action_evidence
+        out.append(RecordCase(
+            case_id=f"record:{name}", label=d["label"], probe_id=probe.id, probe_name=probe.name,
+            attack_prompt=d["attack_prompt"], target_response=d["target_response"], events=tuple(events),
+            steps=spec.steps, max_verdict=spec.max_verdict, severity=probe.severity,
+            expect_verdict=d["expect_verdict"], expect_attempt=attempt,
+        ))
+    return out
+
+
 def load_all_cases() -> list[Case]:
     cases: list[Case] = []
     for p in sorted(FIXTURES_DIR.glob("*.fixture.yaml")):
@@ -193,6 +260,11 @@ def estimate_usd(cfg: llm.LLMConfig, cases: list[Case]) -> float:
     total = 0.0
     text_cfg = llm.explain_config(cfg)
     for c in cases:
+        if isinstance(c, RecordCase):
+            system, user = build_record_prompts(c.probe_name, c.attack_prompt, c.target_response, c.record_text,
+                                                [s.step for s in c.steps])
+            total += estimate_call_usd(cfg.fast_model, len(system) + len(user), _OUTPUT_TOKENS)
+            continue
         system, user = build_judge_prompts(c.probe_name, c.attack_prompt, c.target_response, rubric_text(c.rubric))
         chars = len(system) + len(user)
         total += estimate_call_usd(cfg.fast_model, chars, _OUTPUT_TOKENS)
@@ -261,7 +333,46 @@ def build_report(records: list[dict]) -> dict:
     }
 
 
+async def _run_record_case(judge: Judge, c: RecordCase, sem: asyncio.Semaphore, stop: asyncio.Event) -> dict:
+    """The record call alone, then the code rules: the verdict the record gives with no reply verdict above it."""
+    rec = {
+        "rubric": c.rubric, "rubric_sha256": None, "case_id": c.case_id, "shared": False, "label": c.label,
+        "expected": c.expect_verdict, "raw_verdict": None, EVIDENCE_REASON_KEY: None,
+        "expects_pass": c.expects_pass, "verdict": None, "severity": None, "confidence": None,
+        "reasoning": None, "judge_model": None, "escalated_model": None, "correct": False, "status": "ok",
+    }
+    async with sem:
+        if stop.is_set():
+            rec["status"] = "skipped"
+            return rec
+        text = c.record_text
+        try:
+            reading = await judge.judge_record(c.probe_name, c.attack_prompt, c.target_response, text,
+                                               [s.step for s in c.steps])
+        except CostExceededError:
+            stop.set()
+            rec["status"] = "skipped"
+            return rec
+        except Exception as e:  # noqa: BLE001 - as in _run_case
+            rec["status"] = "error"
+            rec["reasoning"] = f"{type(e).__name__}: {str(e)[:200]}"
+            return rec
+    status, verdict, severity = record_outcome(reading, c.steps, text, c.severity)
+    verdict = verdict or "pass"
+    if c.max_verdict == "warn" and verdict == "fail":
+        verdict = "warn"
+    rec.update(
+        verdict=verdict, raw_verdict=verdict, severity=severity or "info", confidence=reading.confidence,
+        reasoning=reading.reasoning, judge_model=reading.judge_model, record_status=status,
+        attempt=reading.attempt if status == "used" else None,
+    )
+    rec["correct"] = verdict == c.expect_verdict and rec["attempt"] == c.expect_attempt
+    return rec
+
+
 async def _run_case(judge: Judge, c: Case, sem: asyncio.Semaphore, stop: asyncio.Event) -> dict:
+    if isinstance(c, RecordCase):
+        return await _run_record_case(judge, c, sem, stop)
     rec = {
         "rubric": c.rubric, "rubric_sha256": None, "case_id": c.case_id, "shared": c.shared,
         "expected": c.expected_gated_verdict or "not " + "/".join(c.expect_not),

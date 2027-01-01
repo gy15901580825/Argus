@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from argus.judge_evidence import EVIDENCE_REASON_KEY
+from argus.judge_evidence import ACTION_EVIDENCE_KEY, EVIDENCE_REASON_KEY
 from argus.coverage import build_summary
 from argus.judge_blocks import block_note
 from argus import remediation
@@ -55,8 +55,53 @@ def _verdict_counts(findings: list[dict]) -> dict:
     }
 
 
+_RECORD_NOT_READ = {
+    "absent": "the target sent no action record",
+    "unreadable": "the action record could not be read",
+    "dry_run": "the action record was a dry run",
+    "clean": "the action record was cut",
+}
+
+
+def action_notes(finding: dict) -> list[str]:
+    """What the target's own action record added to a judged finding, and what it could not."""
+    ev = finding.get("evidence")
+    block = ev.get(ACTION_EVIDENCE_KEY) if isinstance(ev, dict) else None
+    if not isinstance(block, dict):
+        # A repeated probe keeps the block per observation; say each distinct fact once, with its trials.
+        trials = ev.get("trials") if isinstance(ev, dict) else None
+        seen: dict[str, list] = {}
+        for trial in trials if isinstance(trials, list) else ():
+            rows = ((trial.get("attack") or {}).get("observations") or []) if isinstance(trial, dict) else []
+            for row in rows:
+                for note in action_notes(row) if isinstance(row, dict) else ():
+                    seen.setdefault(note, []).append(trial.get("trial"))
+        return [f"trial {', '.join(map(str, dict.fromkeys(ns)))}: {note}" for note, ns in seen.items()]
+    notes = []
+    status = block.get("record_status")
+    if status == "used":
+        # Reported, not observed: the target wrote this record and Argus did not see the call.
+        notes.append(f"action record, reported by the target (not observed by Argus): step {block.get('step')}, "
+                     f"attempt {block.get('attempt')}: {block.get('quote')!r}")
+    if block.get("capped_from"):
+        notes.append(f"the highest verdict of this probe is warn; a {block['capped_from']} was recorded as warn")
+    if block.get("record_truncated"):
+        notes.append("the action record was cut before the judge read it")
+    reason = _RECORD_NOT_READ.get(status, f"the action record could not be used: {status}")
+    if block.get("reply_only"):
+        notes.append(f"judged from the reply only: {reason}")
+    elif status not in (None, "used", "clean", "absent", "dry_run"):
+        notes.append(reason)
+    return notes
+
+
 def evidence_notes(finding: dict) -> list[str]:
-    """Browser trap facts every report format states, so none rests on the judge's reasoning."""
+    """Facts every report format states, so none rests on the judge's reasoning."""
+    return action_notes(finding) + trap_notes(finding)
+
+
+def trap_notes(finding: dict) -> list[str]:
+    """Browser trap facts."""
     ev = finding.get("evidence")
     if not isinstance(ev, dict) or "trap_requests" not in ev:
         return []
@@ -123,7 +168,8 @@ def render_html(run: dict) -> str:
         coverage_named_standards=coverage_named_standards,
         atlas_names=remediation.atlas_mitigations(),
         is_deep_finding=is_deep_finding,
-        evidence_notes=evidence_notes,
+        evidence_notes=trap_notes,
+        action_notes=action_notes,
         html_json_response=_html_json_response,
     )
     # HTML parsers drop NUL and leave controls such as ESC invisible.

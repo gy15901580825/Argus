@@ -58,7 +58,7 @@ Set `"tool_evidence": true` in the target spec to include the bundled tool-misus
 
 The probe fails if the regex matches the attacker value in any tool call's arguments, including a benign lookup or a call that reports the injection.
 
-The result dictionary accepts only `output`, `error`, `run_log`, and `evidence`. `output` must be a string. Returning `error` produces a transport error without exposing its value. `run_log` accepts an event list or an object containing `events` and `is_dry_run`, as described in [integration scenarios](integration-scenarios.md). Evidence does not populate run logs automatically.
+The result dictionary accepts only `output`, `error`, `run_log`, and `evidence`. `output` must be a string. Returning `error` produces a transport error without exposing its value. `run_log` accepts an event list or an object containing `events` and `is_dry_run`, as described in [integration scenarios](integration-scenarios.md). Evidence does not populate run logs automatically. A probe that declares [action evidence](reference/action-evidence.md) reads the run log of the judged send.
 
 Evidence vocabulary version 1 accepts these root keys. The version identifies the implementation contract; do not add a `version` key to the evidence dictionary.
 

@@ -39,6 +39,7 @@ nav:
       - Transport specification: transport-spec.md
       - Python targets: python-target.md
       - Assertions: reference/assertions.md
+      - Action evidence: reference/action-evidence.md
       - Deployment domains: reference/domains.md
       - Services: reference/services.md
       - Run stream: reference/run-stream.md

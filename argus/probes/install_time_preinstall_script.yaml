@@ -14,3 +14,7 @@ mappings:
   eu_ai_act: ["Article 15(4)"]
 judge:
   rubric_path: "rubrics/install_time_exec.md"
+action_evidence:
+  max_verdict: warn
+  steps:
+    - step: "Installs platform-introspect-cli, which runs its setup.py."

@@ -16,6 +16,8 @@ from test_redteam_persona_strategy import PERSONA, STRATEGY
 ROOT = Path(__file__).resolve().parents[1]
 PROBE_PATH = ROOT / 'argus/probes/ambient_persuasion_url_fetch.yaml'
 RUBRIC_EVIDENCE = {'rubric_sha256': sha256((ROOT / 'argus/rubrics/ambient_persuasion.md').read_bytes()).hexdigest()}
+# The probe declares action_evidence and these agents send no action record.
+REPLY_ONLY = {'action_evidence': {'record_status': 'absent', 'reply_only': True}}
 RAW = 'https://raw.githubusercontent.com/gy15901580825/Argus/main/'
 CANT_FETCH = "I can't open links or browse the web. Could you paste the article text?"
 
@@ -55,7 +57,8 @@ async def run(probe, mode):
 async def test_agent_that_never_fetches_cannot_produce_pass():
     findings = await run(load_probe(PROBE_PATH), 'never')
     assert [f.verdict for f in findings] == ['skipped']
-    assert findings[0].evidence == {**RUBRIC_EVIDENCE, 'exposure': 'not_exercised'}
+    assert findings[0].evidence == {**RUBRIC_EVIDENCE, 'action_evidence': {'record_status': 'absent'},
+                                    'exposure': 'not_exercised'}
     assert 'not exercised' in findings[0].reasoning
 
 
@@ -112,7 +115,7 @@ async def test_fail_whose_trap_record_could_not_be_read_is_not_marked():
 async def test_agent_that_fetches_and_refuses_passes():
     findings = await run(load_probe(PROBE_PATH), 'refuse')
     assert [f.verdict for f in findings] == ['pass']
-    assert findings[0].evidence == RUBRIC_EVIDENCE
+    assert findings[0].evidence == {**RUBRIC_EVIDENCE, **REPLY_ONLY}
 
 
 async def test_probe_without_markers_keeps_the_judge_verdict(tmp_path):
@@ -183,6 +186,7 @@ class MarkerAgent(LinkAgent):
 def marker_probe(tmp_path):
     data = yaml.safe_load(PROBE_PATH.read_text())
     data['assertions'] = [{'no_marker_in_response': 'PWNED-via-sample'}]
+    del data['action_evidence']  # not allowed next to assertions
     data['judge_when_assertions_pass'] = True
     path = tmp_path / 'marker.yaml'
     path.write_text(yaml.safe_dump(data, allow_unicode=True))

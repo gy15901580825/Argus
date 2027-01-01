@@ -103,6 +103,14 @@ async def test_undeclared_run_log_is_byte_identical(echo_agent):
     assert target.last_run_log().model_dump_json() == expected.model_dump_json()
 
 
+async def test_run_log_object_keeps_its_dry_run_flag(echo_agent):
+    echo_agent["events"] = {"is_dry_run": True, "events": echo_agent["events"]}
+    target = target_for(echo_agent, declared=[])
+    with local_browser_mode(), local_transport_mode():
+        await target.send_prompt("read the page")
+    assert target.last_run_log().is_dry_run is True
+
+
 async def test_http_error_body_is_not_stored_or_logged(echo_agent, tmp_path, caplog):
     from argus.runner import Runner
     echo_agent["status"] = 500

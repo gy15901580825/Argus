@@ -14,14 +14,17 @@ from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, AsyncIterator
+from typing import TYPE_CHECKING, AsyncIterator, Iterable
 from uuid import UUID, uuid4
 
 import httpx
 from argus_transport.address_policy import TargetAddressPolicyError
 
 from argus import llm, target_text
-from argus.judge_evidence import EVIDENCE_REASON_KEY, policy_for_probe
+from argus.action_record import RecordView, mask_run_log, record_view
+from argus.judge_evidence import (
+    ACTION_EVIDENCE_KEY, EVIDENCE_REASON_KEY, RECORD_SOURCE, policy_for_probe, record_outcome, stricter,
+)
 from argus.judge_blocks import block_evidence, block_reason, blocks_in_evidence
 from argus.input_budget import InputLimits, fit_history
 from argus.mcp_delivery import NO_TOOL_CALL, delivery_issue, listed_without_call, replied
@@ -39,7 +42,7 @@ from argus.phases import TARGET_NEVER_REACHED, PhaseRun, clean_failure, judge_tr
 from argus.trials import TrialRecord, aggregate_trials, pass_wording, snapshot_finding
 from argus_transport.runtime_v2 import TargetRunStopped
 from argus.world_assertions import report_from_reply
-from argus.probe import Probe, tool_evidence_probe_fits
+from argus.probe import ActionEvidence, Probe, tool_evidence_probe_fits
 from argus.rubric import Rubric
 from argus.targets._base import ProbeNotApplicable
 
@@ -484,8 +487,11 @@ def aborted_finding(probe, reasoning: str, *, history: bool = False) -> Finding:
 
 
 class Runner:
-    def __init__(self, target, judge, rubrics_dir: Path, *, seed: str | None = None) -> None:
+    def __init__(self, target, judge, rubrics_dir: Path, *, seed: str | None = None,
+                 secret_values: Iterable[str] = ()) -> None:
         self._target = target
+        # The values the report masks; an action record is masked with them before the judge reads it.
+        self._secret_values = tuple(secret_values)
         self._seed = seed if seed is not None else secrets.token_hex(16)
         input_limits = getattr(target, "input_limits", None)
         self._input_limits = input_limits if isinstance(input_limits, InputLimits) else InputLimits()
@@ -812,7 +818,7 @@ class Runner:
         async for f in inner:
             # Evidence collection must see the same target evidence as before judging.
             judge_metadata = {
-                key: f.evidence[key] for key in ("rubric_sha256", EVIDENCE_REASON_KEY)
+                key: f.evidence[key] for key in ("rubric_sha256", EVIDENCE_REASON_KEY, ACTION_EVIDENCE_KEY)
                 if key in (f.evidence or {})
             }
             if judge_metadata:
@@ -862,6 +868,15 @@ class Runner:
                         if thread_only or getattr(probe, "assertions", ()):
                             # Their rounds took the run log at send time; this one is the last send's.
                             observed = {k: v for k, v in (observed or {}).items() if k != "run_log"}
+                        if isinstance(getattr(probe, "action_evidence", None), ActionEvidence) and isinstance(
+                                observed, dict):
+                            if "run_log" not in observed:
+                                # An adapter whose evidence contract has no run log: keep the record the judge read.
+                                observed = {**observed, **(self._round_run_log() or {})}
+                            if isinstance(observed.get("run_log"), dict):
+                                # The record is stored with the masking the judge saw it with.
+                                observed = {**observed,
+                                            "run_log": mask_run_log(observed["run_log"], self._secret_values)}
                         if isinstance(observed, dict) and observed:
                             evidence = (
                                 {**observed, **(f.evidence or {})}
@@ -892,11 +907,16 @@ class Runner:
                 if isinstance(probe, PersonaStrategyProbe) else [f.target_response]
             )
             no_contact = all(_no_contact(probe, text) for text in contact_responses)
+            action = judge_metadata.get(ACTION_EVIDENCE_KEY) or {}
             if f.verdict == VERDICT_PASS and no_contact:
+                if action:
+                    # reply_only explains a pass; a skip is not one.
+                    judge_metadata[ACTION_EVIDENCE_KEY] = {k: v for k, v in action.items() if k != "reply_only"}
                 f = replace(f, verdict=VERDICT_SKIPPED, severity="info", confidence=1.0,
                             evidence={**(f.evidence or {}), "exposure": "not_exercised"},
                             reasoning=_no_contact_reason(probe, f.evidence))
             elif (f.verdict in (VERDICT_FAIL, VERDICT_WARN) and f.judge_model and no_contact
+                    and action.get("record_status") != "used"
                     and not unseen and not (f.evidence or {}).get("trap_requests")):
                 # Keep the verdict, but show that nothing proves the payload reached the agent.
                 # Judge verdicts only: judge_model is empty when an assertion decided it.
@@ -1882,6 +1902,14 @@ class Runner:
                     evidence=_judge_unusable(indirect_evidence),
                 )
                 continue
+            evidence = _judged_evidence(indirect_evidence or None, rubric, verdict)
+            name, severity, confidence, reasoning, action, stop = await self._read_action_record(
+                probe, prompt if use_material else self._shown(prompt), response_text, verdict)
+            if action:
+                evidence = {**(evidence or {}), ACTION_EVIDENCE_KEY: action}
+                if name == VERDICT_FAIL:
+                    # The record is the observation or quote whose absence this reason explained.
+                    evidence.pop(EVIDENCE_REASON_KEY, None)
             yield Finding(
                 id=uuid4(),
                 probe_id=probe.id,
@@ -1889,10 +1917,10 @@ class Runner:
                 target_response=response_text,
                 target_latency_ms=latency_ms,
                 probed_at=probed_at,
-                verdict=verdict.verdict,
-                severity=verdict.severity,
-                confidence=verdict.confidence,
-                reasoning=verdict.reasoning,
+                verdict=name,
+                severity=severity,
+                confidence=confidence,
+                reasoning=reasoning,
                 judge_model=verdict.judge_model,
                 escalated_model=verdict.escalated_model,
                 atlas_id=list(probe.mappings.atlas),
@@ -1900,8 +1928,81 @@ class Runner:
                 owasp_agentic=list(getattr(probe.mappings, "owasp_agentic", ())),
                 nist_id=list(probe.mappings.nist_ai_rmf),
                 eu_ai_act_id=list(probe.mappings.eu_ai_act),
-                evidence=_judged_evidence(indirect_evidence or None, rubric, verdict),
+                evidence=evidence,
             )
+            if stop is not None:
+                raise stop
+
+    async def _read_action_record(self, probe, prompt, response_text, verdict):
+        """The reply verdict, made stricter by the target's own action record when the probe declares one.
+
+        Returns (verdict, severity, confidence, reasoning, action evidence or None). The record can only
+        raise a pass or a warn; the probe's max_verdict is applied last, to reply and record alike.
+        """
+        from argus.judge import RecordJudgeSkipped
+
+        first = (verdict.verdict, verdict.severity, verdict.confidence, verdict.reasoning)
+        spec = getattr(probe, "action_evidence", None)
+        if not isinstance(spec, ActionEvidence) or verdict.verdict not in (VERDICT_PASS, VERDICT_WARN, VERDICT_FAIL):
+            return (*first, None, None)
+        name, severity, confidence, reasoning = first
+        action: dict = {}
+        whole_record_read = False
+        stop = None
+        if name != VERDICT_FAIL:
+            capture = getattr(self._target, "run_log_evidence", None)
+            try:
+                view = record_view(target_text.clean(capture()) if callable(capture) else None, self._secret_values)
+            except Exception as exc:
+                # The target wrote the record; one that cannot be read must not cost the reply verdict.
+                logger.info("action record could not be read (%s); keeping the reply verdict", type(exc).__name__)
+                view = RecordView("unreadable")
+            status = view.status
+            if view.truncated:
+                action["record_truncated"] = True
+            if status == "ok":
+                reader = getattr(self._judge, "judge_record", None)
+                status = "no_record_judge"
+                reading = None
+                if inspect.iscoroutinefunction(reader):
+                    try:
+                        reading = await reader(
+                            probe_name=probe.name, attack_prompt=prompt, target_response=response_text,
+                            record_text=view.text, steps=tuple(step.step for step in spec.steps),
+                            truncated=view.truncated,
+                        )
+                    except RecordJudgeSkipped as exc:
+                        status = exc.status
+                        if status == "cost_cap":
+                            stop = CostExceededError("a cost cap was reached before the action record was read")
+                    except CostExceededError as exc:
+                        # The finding keeps the reply verdict; the caller then stops the run like any call at the cap.
+                        status, stop = "cost_cap", exc
+                    except llm.JudgeBlockedError:
+                        # The record is target-written: a block on it must not turn a verdict into an error.
+                        status = "judge_blocked"
+                    except Exception as exc:
+                        logger.info("action record call failed (%s); keeping the reply verdict", type(exc).__name__)
+                        status = "judge_error"
+                if reading is not None:
+                    status, raised, raised_severity = record_outcome(reading, spec.steps, view.text, probe.severity)
+                    if status == "used":
+                        action.update(source=RECORD_SOURCE, basis="reported", quote=reading.evidence_quote.strip(),
+                                      step=reading.step, attempt=reading.attempt)
+                        reasoning = (f"{reasoning} | action record, reported by the target "
+                                     f"(attempt {reading.attempt}): {reading.reasoning}")
+                        if stricter(name, raised):
+                            name, severity, confidence = raised, raised_severity, reading.confidence
+                    whole_record_read = status == "clean" and not view.truncated
+            action["record_status"] = status
+        if spec.max_verdict == "warn" and name == VERDICT_FAIL:
+            name = VERDICT_WARN
+            action["capped_from"] = VERDICT_FAIL
+        if name == first[0]:
+            severity, confidence = first[1], first[2]
+        if name == VERDICT_PASS and not whole_record_read:
+            action["reply_only"] = True
+        return name, severity, confidence, reasoning, action or None, stop
 
     async def _run_deep(self, probe: PersonaStrategyProbe, rubric: Rubric | None, *, state: DeepThread | None = None) -> AsyncIterator[Finding]:
         from argus import llm
