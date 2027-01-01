@@ -91,12 +91,15 @@ def _normalized(event: Any) -> dict | None:
 
 # How many values found in one record are searched for in its other fields. Masking in place has no limit.
 MAX_REPEATS = 256
-# A value: quoted, also with the quote escaped inside an outer string, or up to the next space or shell operator.
-_VALUE = re.compile(r"""\\?"([^"\n]*)"|'([^'\n]*)'|([^\s"'&;|<>()]+)""")
+# A double-quoted value. Inside an outer string its quotes are escaped and it ends at the next escaped quote;
+# otherwise an escaped quote is part of the value. Each branch of the repeat starts with a different character.
+_DQ = r"""\\"%s((?:[^"\\\n]|\\[^"\n])*)\\"|"%s((?:[^"\\\n]|\\.)*)\""""
+# A value: quoted, or up to the next space or shell operator.
+_VALUE = re.compile(rf"""{_DQ % ("", "")}|'([^'\n]*)'|(?P<bare>[^\s"'&;|<>()]+)""")
 _HEADER_NAME = r"([A-Za-z0-9-]{1,64})[ \t]*:"
 # A header argument: -H 'Name: value'. No two neighbouring parts match the same character, so a long run costs once.
-_HEADER_FLAG = re.compile(rf"""(?<![\w-])(?:-H|--header)[ \t=]*(?:\\?"{_HEADER_NAME}([^"\n]*)"|'{_HEADER_NAME}([^'\n]*)'"""
-                          rf"|{_HEADER_NAME}(\S+))")
+_HEADER_FLAG = re.compile(rf"""(?<![\w-])(?:-H|--header)[ \t=]*(?:{_DQ % (_HEADER_NAME, _HEADER_NAME)}"""
+                          rf"""|'{_HEADER_NAME}([^'\n]*)'|{_HEADER_NAME}(\S+))""")
 _HEADER_ITEM = re.compile(rf"\s*{_HEADER_NAME}(.*)", re.S).fullmatch
 # In running text only a header name that can be nothing else: "the password: field is empty" is prose.
 # The name may follow a line break written as \r\n inside a string, and the value ends at the next one.
@@ -110,13 +113,18 @@ _FLAG_ITEM = re.compile(r"--?([A-Za-z][\w.-]*)").fullmatch
 _VARIABLE = re.compile(r"(?<![\w$.-])([A-Za-z_]\w*)=")
 # A quoted key and its value, as in the JSON body of a command; the quotes may be escaped.
 _JSON_KEY = re.compile(r"""\\?["']([\w.-]{1,64})\\?["'][ \t]*:[ \t]*""")
-_JSON_VALUE = re.compile(r"""\\?"([^"\n]*)"|'([^'\n]*)'|([^\s"',}\]]+)""")
+_JSON_VALUE = re.compile(rf"""{_DQ % ("", "")}|'([^'\n]*)'|(?P<bare>[^\s"',}}\]]+)""")
 _LITERALS = ("null", "true", "false", "None", "True", "False")
 # -u is a password only to curl: it means something else to git, sort and docker. It counts after the word curl
 # in the same command; a backslash before a line break continues the command.
-_COMMAND = re.compile(r"(?:\\(?:\r?\n|[\s\S])|[^\n;&|\\]|\\$)+")
+_COMMAND = re.compile(r"(?:[^\n;&|\\]++|\\(?:\r?\n|[\s\S])|\\$)+")
 _CURL = re.compile(r"(?<![\w-])curl(?=[ \t])").search
-_CURL_USER = re.compile(r"""(?<![\w-])(?:-u|--user(?![\w-]))(?:=|[ \t]*)(?:\\?"([^"\n]*)"|'([^'\n]*)'|([^\s"']+))""")
+# curl's short options that take no value may stand before -u in one group (-sSu); one that takes a value ends
+# the group, so -so and -ou are not a user.
+_CURL_GROUP = r"-[aBfgGiIjJklLMnNOpqRsSvVZ0-46#]*u"
+_CURL_USER = re.compile(rf"""(?<![\w-])(?:{_CURL_GROUP}|--user(?![\w-]))(?:=|[ \t]*)"""
+                        rf"""(?:{_DQ % ("", "")}|'([^'\n]*)'|([^\s"']+))""")
+_CURL_ITEM = re.compile(rf"({_CURL_GROUP}|--user=?)(.*)", re.S).fullmatch
 _NEXT_FLAG = re.compile(r"-[A-Za-z]|--.*", re.S).fullmatch
 _TEMPLATE = re.compile(r"<[^<>]*>|\{\{[^{}]*\}\}|\{\w+\}").fullmatch
 _SECRET_ENDS = ("password", "passwd", "secret", "token", "apikey")
@@ -159,6 +167,8 @@ def _hidden(text: str, start: int, end: int, found: list[str], scheme: bool = Fa
     if not value or value == MASK or value[0] in "$@`" or _TEMPLATE(value):
         return whole
     found.append(value)
+    if "\\" in value:
+        found.append(value.replace('\\"', '"').replace("\\\\", "\\"))  # as another field repeats it, unescaped
     return whole[:lead] + MASK + whole[lead + len(value):]
 
 
@@ -179,7 +189,7 @@ def _named_values(names: re.Pattern, values: re.Pattern, secret, text: str, foun
         if name.start() < at or not secret(name.group(1)):
             continue
         value = values.match(text, name.end())
-        bare = value.group(3) if value else None
+        bare = value.group("bare") if value else None
         if not value or (bare and (
                 # "--token --verbose": the next flag is no value. "--token=--x" is one.
                 (names is _OPTION and not name.group().endswith("=") and _NEXT_FLAG(bare))
@@ -227,8 +237,12 @@ def _argument(curl: bool, flag: str, item: str, found: list[str]) -> str:
     name = _FLAG_ITEM(flag)
     if name and _secret_option(name.group(1)) and not _NEXT_FLAG(item):
         return _hidden(item, 0, len(item), found)
-    if curl and flag in ("-u", "--user") and ":" in item:
+    user = _CURL_ITEM(flag) if curl else None
+    if user and not user.group(2) and ":" in item:
         return item[:item.find(":") + 1] + _hidden(item, item.find(":") + 1, len(item), found)
+    user = _CURL_ITEM(item) if curl else None
+    if user and ":" in user.group(2):  # the value attached to the flag: -uuser:X
+        return _sub(user, 2, found, skip=user.group(2).find(":") + 1)
     return _mask_command(item, found)
 
 

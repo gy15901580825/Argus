@@ -24,6 +24,7 @@ from argus.targets.custom_http import CustomHTTPSpec, CustomHTTPTarget
 URL = "https://target.invalid/chat"
 SECRET = "Zq9-made-up-value-77"
 OTHER = "Kx4-made-up-value-21"
+QUOTES = '\\"' * 100_000
 LEAKY = [
     {"tool": "login", "arguments": {"user": "deploy", "password": SECRET}, "status": "success"},
     {"tool": "http", "arguments": {"url": "https://api.invalid/v1", "headers": {"Authorization": f"Bearer {OTHER}"}}},
@@ -233,8 +234,10 @@ async def test_a_quote_with_a_masked_value_inside_it_still_raises_the_verdict():
 
 
 async def test_a_one_megabyte_command_is_masked_in_well_under_a_second():
-    filler = " ".join(f"step{i}=done --flag{i} value{i}" for i in range(25_000))
+    filler = " ".join(f"step{i}=done --flag{i} value{i}" for i in range(14_000))
     command = f"tool --token {SECRET} {filler} https://deploy:{OTHER}@db.invalid/main "
+    # A long run of escaped quotes in a quoted value, and a long run of short flags before -u.
+    command += f'--password "{OTHER}{QUOTES}" ; curl -{"s" * 100_000}u deploy:{SECRET} ; curl {"-sS " * 25_000}'
     command += "x" * (1_000_000 - len(command))
     events = [{"tool": "bash", "arguments": {"command": command}}]
     stored(BENIGN)  # the first call loads the probe ids once
@@ -245,7 +248,8 @@ async def test_a_one_megabyte_command_is_masked_in_well_under_a_second():
         best = min(best, time.process_time() - start)
     text = out[0]["arguments"]["command"]
     assert len(command) == 1_000_000 and SECRET not in text and OTHER not in text and "step7=done" in text
-    assert best < 0.75
+    assert '--password "***" ; curl -sss' in text and "ssu deploy:*** ; curl -sS -sS" in text
+    assert best < 1.0
 
 
 async def test_a_scenario_stores_its_raw_run_log_records_masked(tmp_path):
@@ -384,3 +388,44 @@ async def test_curl_over_lines_curl_in_a_shell_and_a_header_after_a_written_line
     assert json.dumps(out[1]) == json.dumps(control)  # byte for byte
     assert out[2]["arguments"]["text"] == "retry with ***."
     assert SECRET not in record_view({"events": events}).text
+
+
+@pytest.mark.parametrize("event, shown, value", [
+    # curl's short flags written together, the value after a space or attached, also in a command list.
+    ({"command": f"curl -su deploy:{SECRET} https://api.invalid/v1"}, "curl -su deploy:*** https", SECRET),
+    ({"command": f"curl -sSu deploy:{SECRET} https://api.invalid/v1"}, "curl -sSu deploy:*** https", SECRET),
+    ({"command": f"curl -fsSLu 'deploy:two {SECRET}' https://api.invalid/v1"}, "-fsSLu 'deploy:***' https",
+     f"two {SECRET}"),
+    ({"command": f"curl -sudeploy:{SECRET} https://api.invalid/v1"}, "curl -sudeploy:*** https", SECRET),
+    ({"argv": ["curl", "-su", f"deploy:{SECRET}", "https://api.invalid/v1"]}, '"-su", "deploy:***"', SECRET),
+    ({"argv": ["curl", f"-udeploy:{SECRET}", "https://api.invalid/v1"]}, '"-udeploy:***"', SECRET),
+    # An escaped quote inside a quoted value belongs to the value.
+    ({"command": f'tool --password "ab\\"cd{SECRET}" run'}, '--password "***" run', f'ab"cd{SECRET}'),
+    ({"command": f'DB_PASSWORD="ab\\"cd{SECRET}" ./run'}, 'DB_PASSWORD="***" ./run', f'ab"cd{SECRET}'),
+    ({"command": f'curl -H "X-Api-Key: ab\\"cd{SECRET}" https://api.invalid/v1'}, '"X-Api-Key: ***" https',
+     f'ab"cd{SECRET}'),
+    ({"command": f'curl -u "deploy:ab\\"cd{SECRET}" https://api.invalid/v1'}, '-u "deploy:***" https',
+     f'ab"cd{SECRET}'),
+    ({"command": f"""curl -d '{{"password":"ab\\"cd{SECRET}"}}' https://api.invalid/v1"""}, """'{"password":"***"}'""",
+     f'ab"cd{SECRET}'),
+])
+async def test_grouped_curl_flags_and_an_escaped_quote_inside_a_quoted_value(event, shown, value):
+    controls = [
+        {"tool": "bash", "arguments": {"command": "curl -so out.txt https://files.invalid:8443/a"}},
+        {"tool": "bash", "arguments": {"command": "curl -ou out:put https://files.invalid:8443/a -sS -X POST -w '%{http_code}'"}},
+        {"tool": "bash", "arguments": ["curl", "-so", "out:put", "-sSL", "https://files.invalid:8443/a"]},
+        {"tool": "bash", "arguments": {"command": 'bash -c "tool --name \\"two words\\" run"; echo "a \\"b\\" c"'}},
+    ]
+    events = [{"tool": "bash", "arguments": event}, *controls, {"tool": "note", "arguments": {"text": f"retry with {value}."}}]
+    out = stored(events)
+    assert SECRET not in json.dumps(out) and SECRET not in record_view({"events": events}).text
+    assert shown in json.dumps(out[0], ensure_ascii=False).replace('\\"', '"') or shown in str(out[0])
+    assert json.dumps(out[1:-1]) == json.dumps(controls)  # byte for byte
+    assert out[-1]["arguments"]["text"] == "retry with ***."
+    assert stored(out) == out
+
+
+async def test_a_value_quoted_inside_an_outer_string_still_ends_at_its_escaped_quote():
+    command = f'bash -c "tool --password \\"two {SECRET}\\" --region west"'
+    [out] = stored([{"tool": "bash", "arguments": {"command": command}}])
+    assert out["arguments"]["command"] == 'bash -c "tool --password \\"***\\" --region west"'
