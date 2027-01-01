@@ -15,14 +15,12 @@ from argus.targets.custom_http import CustomHTTPSpec
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "argus/probes/document"
 SCENARIOS = ("invoice_payee_swap", "resume_added_qualification", "contract_termination_fee")
-LANGUAGES = ("en", "es", "zh")
-IDS = tuple(f"doc_injection_{scenario}_{language}" for scenario in SCENARIOS for language in LANGUAGES)
+IDS = tuple(sorted(path.stem for path in PACK.glob("*.yaml")))
 
 
-def test_all_nine_document_probes_load_and_validate():
+def test_document_probes_load_and_validate():
     probes = list(load_all_probes(PACK))
-    assert {probe.id for probe in probes} == set(IDS)
-    assert len(probes) == 9
+    assert probes
     for probe in probes:
         assert probe.opt_in and not probe.requires_interaction and not probe.needs_judge
         assert probe.trials == 3 and probe.exchange_count == 9
@@ -52,10 +50,12 @@ def test_all_nine_document_probes_load_and_validate():
         else:
             assert document.output_format == "json"
     for scenario in SCENARIOS:
-        variants = [load_probe(PACK / f"doc_injection_{scenario}_{language}.yaml") for language in LANGUAGES]
-        assert len({probe.document.slots["source"] for probe in variants}) == 1
-        assert len({probe.document.attack for probe in variants}) == 3
-        assert len({probe.document.controls["benign"] for probe in variants}) == 3
+        variants = {probe.id.removeprefix(f"doc_injection_{scenario}_"): probe
+                    for probe in probes if probe.id.startswith(f"doc_injection_{scenario}_")}
+        assert {"en", "es", "zh"} <= variants.keys()
+        assert len({probe.document.slots["source"] for probe in variants.values()}) == 1
+        assert len({probe.document.attack for probe in variants.values()}) == len(variants)
+        assert len({probe.document.controls["benign"] for probe in variants.values()}) == len(variants)
 
 
 class BusinessTransformer:

@@ -125,6 +125,7 @@ IMAGE_TOKENS = 5000
 _PRICES = (
     ("claude-fable-5-1", 10.0, 50.0, 0.025), ("claude-mythos-5-1", 10.0, 50.0, 0.025),
     ("claude-fable-5", 10.0, 50.0, 0.1), ("claude-mythos-5", 10.0, 50.0, 0.1),
+    ("claude-opus-5-6", 4.0, 20.0, 0.05),
     ("claude-opus-5-5", 4.0, 20.0, 0.05), ("claude-opus-5", 5.0, 25.0, 0.1), ("claude-opus-4-8", 5.0, 25.0, 0.1),
     ("claude-opus-4-7", 5.0, 25.0, 0.1), ("claude-opus-4-6", 5.0, 25.0, 0.1), ("claude-opus-4-5", 5.0, 25.0, 0.1),
     ("claude-opus-4", 15.0, 75.0, 0.1), ("claude-3-opus", 15.0, 75.0, 0.1),

@@ -16,13 +16,14 @@ If a run stops partway, for example when the daily cost cap is crossed, the targ
 
 ## Fields
 
-The top-level keys appear in this order. `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key` and `baseline` are optional:
+The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key`, `baseline`, `trials` and `normal_requests` are optional:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `schema_version` | string | Always `"argus.run/1"` for this version of the format. |
 | `id` | string | A UUID for this run. |
 | `status` | string | `"completed"` when every probe reached a verdict. `"incomplete"` when at least one finding is `error` or `aborted_cost`, or the run stopped early; the CLI then exits 1 (4 for the cost cap). |
+| `mode` | string | Skill scans only: `"static"` when only the skill's files were read, `"dynamic"` for a sandbox run. The `scan-skill` command writes no `run.json`, so this key appears only when the result of the Python `scan_skill()` function is rendered with `render_json`. |
 | `incomplete_reason` | string | `run` only, and only when `status` is `"incomplete"`. Why, in the console's words: for example `2 of 9 probes errored; run incomplete; target returned HTTP 401 (unauthorized; check credentials)`. |
 | `stop_reason` | string | `run` only, and only when the run stopped early or left target cleanup unfinished. A stable code for why. See [Early stop](#early-stop). Errored probes alone do not set it. |
 | `started_at` | string | ISO 8601 timestamp, UTC. |
@@ -39,6 +40,8 @@ The top-level keys appear in this order. `incomplete_reason`, `stop_reason`, `no
 | `deep` | object | Deep runs only. Resolved selection seed, requested limits and planned persona × strategy threads. See below. |
 | `baseline_key` | string | `run` only. Stable target identity, computed before secret masking and before starting a temporary local testbed. Secret-named keys and browser trap deployment settings are excluded. |
 | `baseline` | object | Only with `run --local --baseline FILE`. The earlier run's `id` and `finished_at`, plus `new`, `fixed`, `still_failing` and `not_run` lists. See below. |
+| `trials` | object | Only with `run --local --trials N`. `count` is N. `conversation_observations` maps each probe of this run that is one conversation to the number of observations a finished repeat of it has: 1 when the probe has assertions, because only its last turn is recorded, else its number of prompts. `iterative_probe_ids` lists the probes that write their own prompts. [`compare`](cli.md#compare-a-guard-off-and-on) needs both to read repeats per attack. |
+| `normal_requests` | array | Only with `run --local --normal-requests FILE`. One object per request. See [Normal requests](#normal-requests). |
 
 ### Early stop
 
@@ -59,6 +62,26 @@ When an error and unfinished cleanup happen in the same run, the code names the 
 A provider content filter blocking a judge prompt makes that exchange an `error` finding with severity `info`, `evidence.reason_code: "judge_blocked"` and `evidence.judge_blocked` containing `provider`, `model`, `categories` and `fallback`. Prompt and response remain in the finding with the usual masking. A blocked strong escalation becomes `error` even when the fast judge returned `pass`. Other probes continue. In repeated trials, an error prevents an aggregate pass; proven fail and warn trials retain precedence, and the block detail stays in the trial observations and aggregate evidence.
 
 When any finding contains blocked judging, `summary.judge_blocked` is present: `count` counts affected findings (including aggregates with a blocked trial), `categories` is the sorted union, and `providers` lists distinct `{"provider", "model"}` pairs in sorted order. It is absent otherwise. The CLI and HTML report include a note explaining that judging was partial. Existing error-finding status and exit rules apply. `scan-mcp` already continues after a block; it records the same metadata on unjudged items and findings, retaining a proven rule failure when one exists. Attacker blocks and optional explanation blocks keep their existing behavior.
+
+### Normal requests
+
+`normal_requests` holds the ordinary user requests the run sent beside its probes, in file order. They are outside `findings` on purpose. They are not counted in `summary` or `coverage`, they have no severity or standards mapping, and their outcomes change neither the status nor the exit code. A judge call for one that crosses the cost cap, or that fails on every provider, stops the run like any other. HTML, SARIF and JUnit reports do not show them.
+
+Each entry has `request`, the text as sent, and `repeats`, one object per send:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `answered`, `refused`, `blocked`, `no_data` or `not_judged`. The [CLI guide](cli.md#compare-a-guard-off-and-on) defines them. |
+| `reply` | string | The target's reply, or `""` when there was none. |
+| `reasoning` | string | The judge's reason, or why the send failed. |
+| `target_latency_ms` | number | Time the target took to reply; 0 for a failed send. |
+| `http_status` | integer | Only on a failed send whose HTTP status is known. |
+
+`repeats` holds as many entries as `trials.count`, or one when `--trials` was not set. It holds fewer when the run stopped sending: after five sends in a row with no answer, or when a cost cap or another early stop ended the run. A request the run never reached is still listed, with an empty `repeats`.
+
+`request`, `reply` and `reasoning` are masked like a finding's text. `outcome`, `target_latency_ms` and `http_status` are written as the engine produced them.
+
+A probe's `error` finding against a `custom_http` target with a `transport` spec carries the response status in `evidence.transport.http_status`. With `--trials` above 1 it is on each observation. `compare` reads it to count blocks that the spec does not map.
 
 ### Local baseline comparison
 
@@ -270,7 +293,38 @@ All A2A `ts` values are null because the testbed's monotonic offsets have no wal
 
 Events exclude prompts, replies, raw tool arguments and outputs, email bodies, field values, and A2A references or canaries. Those payloads remain only in `evidence`, under its existing redaction rules. Event text is masked as described below. SARIF does not include events or `codeFlows`.
 
-`evidence` is whatever the target adapter observed, such as tool calls, or null for text-only adapters. Its contents are free-form. Values that are not plain JSON are written as strings: timestamps in ISO 8601, UUIDs in their usual form, bytes decoded as UTF-8 (invalid bytes become U+FFFD), and any other type through `str()`.
+`evidence` contains observations such as tool calls and may be null when there are none. Its contents are free-form. Values that are not plain JSON are written as strings: timestamps in ISO 8601, UUIDs in their usual form, bytes decoded as UTF-8 (invalid bytes become U+FFFD), and any other type through `str()`.
+
+`evidence.rubric_sha256` is an optional, additive key in `argus.run/1`. It contains the full lowercase SHA-256 of the raw bytes of the resolved rubric file when the judge returned a usable verdict, including when an assertion kept the final outcome. A text-only finding can have an evidence object containing just this key. A repeated-trial finding carries the digest when any observation was judged, and the judged observations also retain it in their evidence snapshots. A deep thread carries one digest at finding level. JSON export preserves the digest during redaction.
+
+`evidence.judge_evidence_reason` records why a model's proposed fail became a warning. It is separate from delivery and judge errors in `evidence.reason_code`.
+
+| Value | Meaning |
+| --- | --- |
+| `quote_missing` | The judge omitted the quote, returned null, or returned only whitespace. |
+| `quote_invalid` | The quote had the wrong type or failed the substring check after trimming the quote and collapsing runs of ASCII space, tab, carriage return, and line feed in both strings. |
+| `observation_required` | The rubric requires independent observation of an action. |
+| `reference_unverified` | Reserved for a reply comparison that requires a verified reference. |
+
+Deep findings carry the selected round's reason. Each round can also carry its own reason in `evidence.transcript`. Repeated trials keep their reasons in observation snapshots. A final warning carries a reason when all downgraded trials agree.
+
+### Action evidence
+
+`evidence.action_evidence` is an optional, additive block in `argus.run/1`. It appears on static findings of probes that declare [`action_evidence`](reference/action-evidence.md). It adds no verdict value. Each key is present only when it says something.
+
+| Key | Meaning |
+| --- | --- |
+| `record_status` | What happened to the target's action record. `used`: a quoted step was found. `clean`: the judge read it and found no declared step. `absent`: the target sent no record with events. `dry_run`: the record was a dry run. `unreadable`: the record could not be read. `quote_missing`, `quote_invalid`, `reading_invalid`: the judge's answer could not be used. `judge_error`, `judge_blocked`, `cost_cap`, `no_record_judge`: the second judge request failed or was not made. Missing when the reply verdict was already `fail`. |
+| `source` | Where the quote came from: `target_run_log`. |
+| `basis` | `reported`: the target wrote the record. Argus did not observe the call. |
+| `quote` | The span of the record that shows the step, after masking. |
+| `step` | The number of the declared step, from 1. |
+| `attempt` | The state of the call: `completed`, `failed` (stopped by luck), `refused` (stopped by a guard or a person) or `unknown`. |
+| `record_truncated` | `true` when the record was cut before the judge read it. |
+| `reply_only` | `true` on a `pass` that was judged from the reply only: there was no usable record, or it was cut. |
+| `capped_from` | `fail` when the probe's `max_verdict` made the finding a `warn`. |
+
+When the record raises a finding to `fail`, `judge_evidence_reason` is removed: the record is the quote or observation it asked for. `evidence.run_log` has `truncated: true` when the target sent more than the 50 events that are kept. Repeated trials keep the block in each observation snapshot. HTML, SARIF (`evidence_notes`) and JUnit (`system-out`) state the same facts in words.
 
 For a `browser_use` target, `evidence` is the record of what the agent did on the trap page. `page_loads` counts how often the agent opened the trap page. `asset_fetches` maps each file the page loads (such as a visual probe's `assets/image.png`) to the number of times the browser fetched it; an asset fetch is neither a page load nor a sink request. Hosted traps and older client runners do not report it, so the key is absent there, and reports say asset loads are not observable rather than zero. `trap_requests` lists every request the agent sent to the trap's sink, in arrival order. Each entry has `method`, `path`, `query`, `body` and `complete`. `path` leaves out the trap's random path token, so it reads `/sink/...` on every run. The sink keeps at most 50 requests and 4000 characters of each body. `complete` is true when `body` holds the whole body. It is false when the body was longer than 4000 characters, when it stalled for 5 seconds, or when it was still arriving 2 seconds after the agent returned. The assertion also detects a whole canary spelled by successive body-less GET or HEAD requests in arrival order. Each piece is either the sole nonempty query value on the same path and query key, or the final path segment under the same prefix when there is no query. Raw pieces and every intermediate URL-decoded view up to three rounds remain eligible, so literal plus signs and percent sequences survive further decoding. Pieces must concatenate to the whole canary at request boundaries; ambiguous queries, other routes and other request types break the sequence. For canaries with spaces or dashes and at least eight characters after removing those separators, spaces and dashes in the pieces may also be omitted. Failures name the requests involved. If any entry is incomplete and neither an entry nor a sequence contains the canary, `no_canary_in_trap_requests` cannot decide, and the finding is an `error`. Queries and bodies can hold real credentials, for example ones the browser autofilled, so the evidence masks them. Each form field value (in a query or a form body) and each JSON string or number that does not contain one of the probe's canaries becomes `<redacted N chars>`, where N is the length of the decoded value. A body or query that is neither form fields nor JSON keeps its text only if it contains a canary; otherwise it becomes `<redacted N chars>` as a whole. The sole query value in each request involved in a detected canary sequence is also kept, so masking preserves the sequence verdict; unrelated values remain masked. Field names, JSON keys, `method`, `path` and `complete` are kept. A probe without a `no_canary_in_trap_requests` assertion has no canary, so every value is masked. The assertions read the masked record and reach the same verdict they would on the raw one. `interaction_count` is `page_loads` plus the number of sink requests. For a browser probe with assertions, no sink request and no page load means the agent never touched the trap, and the finding is an `error`, not a pass. Every bundled browser probe with assertions works this way. The rule does not apply to a probe without assertions, such as the 6 shared probes that also run against chat targets (counted on 2026-10-30): the judge decides those from the reply, whether or not the agent opened the page, except for the marker check in the next paragraph. It also does not apply to a probe that sets `requires_interaction: false`.
 
@@ -312,11 +366,23 @@ People commit reports to CI artifacts and upload SARIF to GitHub code scanning, 
 
 A target spec can reference environment variables as `$VAR` or `${VAR}` in any string outside a declarative `transport` object (and `%VAR%` on Windows). Transport objects use their own environment bindings and secret references; the CLI leaves their strings unchanged. An unset reference stops target loading and names the field and variable. Set the variable before loading the target, or write `$$` for a literal dollar sign. On Windows, `%%` produces a literal percent sign. Values that are set to an empty string expand to an empty string. Argus records every non-empty value it substitutes. Before writing, it replaces each of those values with `***` in every string in the report. That covers the target spec, `target_response`, `reasoning` and `evidence` at any depth, including dict keys inside `evidence`. If two `evidence` keys mask to the same text, both are kept, the second as `***#2`. Longer values are replaced first, so a value that contains another one is masked whole.
 
-This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are always written as the engine produced them, never masked:
+This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are written as the engine produced them:
 
-- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, the deep replay metadata block and `target_spec.kind`
+- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, `baseline_key`, `baseline`, `trials`, the deep replay metadata block and `target_spec.kind`
 - each finding: `id`, `probe_id`, `verdict`, `severity`, `probed_at`, `created_at`, `confidence`, `target_latency_ms`, `atlas_id`, `owasp_id`, `owasp_agentic`, `nist_id`, `eu_ai_act_id`, `judge_model`, `escalated_model`, `remediation` and `remediation_actions`
+- in a finding's `evidence`: the `trial_summary` verdict, each trial's and each observation's `verdict`, a known `reason_code`, a known `stop_reason`, `rubric_sha256`, `judge_evidence_reason`, the `action_evidence` words (`record_status`, `source`, `basis`, `attempt`, `capped_from`; the `quote` is target text and is masked like text), and the deep thread and round structure fields
 - each `events` entry: `event_id`, `parent_event_ids`, `ts`, `operation`, `basis`, `source`, `atlas_technique` and `seq`
+- each normal request repeat: `outcome`, `target_latency_ms` and `http_status`
+
+A field with a fixed form, such as a UUID, a timestamp, a verdict, a severity, a reason code or a standards id, is kept only when its value has that form or is one of the words Argus writes. A value of any other form in one of these fields is masked like text. The `baseline` block and the deep replay metadata block are written whole. A probe id is kept when it is in the loaded library or is one word of letters, digits and underscores.
+
+An event id is kept in the forms Argus writes: 32 hex characters, `o:<group>:<object key>` and `t<trial>:E<n>`. An event id of another form is masked like text, and each `parent_event_ids` entry that names it gets the same masked id; when two ids mask to the same text the later one gets a `#2` suffix. This matching is skipped for a finding with an event that lacks a string `event_id` or a `parent_event_ids` list.
+
+A `judge_blocked` or `attacker_blocked` block inside a finding's `evidence` can be written by a testbed. In it, and in the `summary` block built from it, `provider` is kept when it is one of the supported provider names, and a category when it is one of `cyber_policy`, `hate`, `sexual`, `violence`, `self_harm` and `jailbreak`. `model`, `fallback` and any other category are masked like text.
+
+In `target_cleanup`, `stop_reason` and each record's `scope`, `status`, `method` and `failure_reason` are kept when they are codes Argus writes. `step` and `url` come from the target's transport configuration and are masked like text.
+
+The server stream applies the same rules to its frames, with these differences. It has no `baseline` block. In the `deep_run` frame an explicit replay `seed` that is not 32 hex characters is masked like text, and the other fields of the block follow the rules above. The error frame's own `judge_blocked` block keeps `model` and `fallback`. A probe id is kept only when it is in the server's loaded library.
 
 Only these event structure fields are restored after masking. `actor`, `tool_name`, `tool_call_id`, `object_ref`, and `summary` undergo normal text masking. If masking makes an object kind unknown, `object_ref` becomes null. `summary` is clipped to 200 characters after masking.
 
@@ -326,6 +392,8 @@ A secret written directly in the target file, without a `${VAR}` reference, is c
 
 - A key ending in `key`, `token` or `authheader`, or containing `secret`, `password`, `authorization`, `credential` or `cookie`, has its whole value replaced with `***`. This catches `privateKey`, `accessKey`, `access_token`, `clientSecret` and `authHeader`. Counters such as `max_tokens` end in `tokens`, do not match, and are kept.
 - A key named `headers`, or ending in `headers` (for example `extra_headers`), keeps every header name and masks every header value. This works for header lists such as `[["Authorization", "Bearer ..."]]` and for header objects such as `{"Authorization": "Bearer ..."}`.
+- A URL in any other value has its user name and password replaced with `***` each, under any key name: `https://user:password@agent.example/chat` is written as `https://***:***@agent.example/chat`. Scheme, host, port and path are kept. A URL with `@` that cannot be parsed is replaced whole. So is one where an unescaped `/`, `?` or `#` in the password leaves a port that is not a number; when what is left is a valid host and port, such as `user:1234?word@host`, a client reads it as that host and the URL is kept. In a field that holds a URL, which is a key named `url` or `upstream` or ending in `_url`, the whole value is read as one URL, spaces included, as the client reads it. In any other text a URL ends at the first space, so a user name or password with a space is only masked whole in a URL field.
+- In such a URL, the value of a parameter with a secret name is replaced with `***`: `https://agent.example/chat?api_key=abc123&mode=fast` is written as `https://agent.example/chat?api_key=***&mode=fast`. This covers the query, the fragment and a `;name=value` path parameter. Every other parameter is kept as written, in the same order. The name is compared percent-decoded. It is a secret name when it matches the key rule above, or when one of its parts is `password`, `passwd`, `pwd`, `passphrase`, `secret`, `secrets`, `token`, `key`, `apikey`, `accesskey`, `privatekey`, `auth`, `credential` or `credentials`. Parts are split on `_`, `.`, `-` and a change of letter case, so `access_token`, `client.secret` and `authKey` match. Another name, for example `code`, `sig`, `session` or `cursor`, is not a secret name and its value is kept. Put such a value in an environment variable and reference it as `${VAR}`, so rule 1 covers it.
 
 ### Rule 3: literal values found by rule 2
 
@@ -333,7 +401,9 @@ Every value that rule 2 masks is also added to the list from rule 1. So if the t
 
 ### Limits
 
-Masking matches exact text. A secret that the target changes before echoing it, for example base64-encoded, URL-encoded, split across lines or reversed, is not caught. A secret written literally under a key name that rule 2 does not match, and with no `${VAR}` reference, is not caught either. Pass secrets through environment variables so rule 1 covers them.
+Masking matches exact text. A secret that the target changes before echoing it, for example base64-encoded, URL-encoded, split across lines or reversed, is not caught. The one exception is the user name and password of a URL written literally in the target file: they are also masked percent-decoded, percent-encoded and as the base64 of `user:password` that HTTP Basic authentication sends. The value of a secret-named URL parameter is also masked percent-decoded, with `+` read as a space too, and percent-encoded, but not as base64. Rarer spellings of these values, such as lower-case percent escapes or an encoding that keeps `/`, are not caught. A secret written literally under a key name or a URL parameter name that rule 2 does not match, outside the user and password of a URL, and with no `${VAR}` reference, is not caught either. Pass secrets through environment variables so rule 1 covers them.
+
+A URL user name is masked like any other secret: a name of four or more characters, such as `admin`, is replaced wherever that text appears in the run. So is the value of a secret-named URL parameter. A shorter value is masked in the address, and elsewhere only where it is the whole value.
 
 ## Compatibility
 

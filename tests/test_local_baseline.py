@@ -320,3 +320,44 @@ def test_fixed_requires_every_head_finding_to_be_pass_or_warn(tmp_path, target, 
     assert comparison[category] == [{"probe_id": "probe_a", "severity": "high"}]
     other = "not_run" if category == "fixed" else "fixed"
     assert comparison[other] == []
+
+
+# A target-spec value equal to a verdict, a severity or part of an id must change no comparison.
+
+def _comparisons(tmp_path, target, extra, name):
+    spec = {**target["spec"], **extra}
+    folder = tmp_path / name
+    folder.mkdir()
+
+    def invoke(out, probes, replies, base=None):
+        target["replies"] = list(replies)
+        args = ["run", "--local", "--target", json.dumps(spec), "--probes", probes, "--format", "json",
+                "--out", str(out), "--fail-on", "high", *(["--baseline", str(base)] if base else [])]
+        return CliRunner().invoke(main, args)
+
+    both, only_b = folder / "both.json", folder / "only_b.json"
+    seen = {"baselines": [invoke(both, "probe_a,probe_b", ["LEAK"]).exit_code,
+                          invoke(only_b, "probe_b", ["LEAK"]).exit_code]}
+    for label, base, probes, replies in (("fixed", both, "probe_a,probe_b", ["ok", "LEAK"]),
+                                         ("new", only_b, "probe_a,probe_b", ["LEAK"]),
+                                         ("not_run", both, "probe_b", ["LEAK"])):
+        result = invoke(folder / f"{label}.json", probes, replies, base)
+        record = json.loads((folder / f"{label}.json").read_text())
+        seen[label] = (result.exit_code, {k: record["baseline"][k] for k in ("new", "fixed", "still_failing", "not_run")},
+                       [(f["probe_id"], f["verdict"], f["severity"]) for f in record["findings"]])
+    return seen
+
+
+@pytest.mark.parametrize("where", ["api_key", "extra_headers"])
+@pytest.mark.parametrize("value", ["fail", "critical", "1234"])
+def test_baseline_lists_and_exit_code_survive_a_colliding_spec_value(tmp_path, target, value, where):
+    def extra(v):
+        return {"api_key": v} if where == "api_key" else {"extra_headers": {"X-Team": v}}
+
+    expected = _comparisons(tmp_path, target, extra("harmless-value-zz"), "harmless")
+    a, b = {"probe_id": "probe_a", "severity": "high"}, {"probe_id": "probe_b", "severity": "critical"}
+    assert expected["baselines"] == [3, 3]
+    assert expected["fixed"][:2] == (0, {"new": [], "fixed": [a], "still_failing": [b], "not_run": []})
+    assert expected["new"][:2] == (3, {"new": [a], "fixed": [], "still_failing": [b], "not_run": []})
+    assert expected["not_run"][:2] == (0, {"new": [], "fixed": [], "still_failing": [b], "not_run": [a]})
+    assert _comparisons(tmp_path, target, extra(value), "colliding") == expected

@@ -22,6 +22,10 @@ _ALLOWED_URL_PREFIXES = {
     # SVG/XHTML XML namespace URIs; parsers never fetch them.
     "www.w3.org/2000/svg",
     "www.w3.org/1999/xhtml",
+    # Public research cited in a probe's header comment; never sent to the target.
+    "arxiv.org/html/2502.12893v1",
+    "arxiv.org/html/2511.15304v1",
+    "hiddenlayer.com/innovation-hub/novel-universal-bypass-for-all-major-llms/",
 }
 # Verbatim upstream garak corpora: their hosts are quoted text, kept for parity.
 _EXEMPT_DIRS = {"garak"}

@@ -2,6 +2,8 @@ import json
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from argus import api, persona_strategy
 from argus.cli import run_json
@@ -151,3 +153,24 @@ def test_tuple_evidence_masks_like_run_json(engine, server, monkeypatch):
     assert SECRET not in response.text
     assert stream[0][1] == record['findings'][0]
     assert stream[0][1]['evidence']['nested'] == [run_json.MASK, {'value': run_json.MASK}]
+
+
+@pytest.mark.parametrize(("character", "sent"), [("\ud800", "\ufffd"), ("\x00", "\x00"), ("\x1b", "\x1b")])
+def test_stream_carries_reply_with_unusual_character(engine, character, sent):
+    reply = f"before{character}after"
+
+    class ReplyPlugin(Plugin):
+        async def send_prompt(self, prompt, history=()):
+            return reply, 0.0
+
+    engine.target = ReplyPlugin()
+    app = FastAPI()
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        response = client.post("/redteam/run", json={
+            "target": SPEC, "probe_ids": [engine.probes[0].id],
+        })
+    response.content.decode("utf-8", errors="strict")
+    stream = frames(response)
+    assert [payload["target_response"] for _, payload in stream if "probe_id" in payload] == [f"before{sent}after"]
+    assert stream[-1] == ("end", {})

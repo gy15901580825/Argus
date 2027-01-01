@@ -32,11 +32,15 @@ _PRICES_PER_M_TOKENS = {
     # the rate of the older claude-opus-4 and claude-3-opus, so every dollar figure
     # quoted for it was 3x the real one.
     "claude-opus-4-7": {"input": 5.0, "output": 25.0},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0},
     # Former Azure default, kept so configs that still name it price the same.
     "gpt-5.4-mini": {"input": 1.0, "output": 5.0},
     # Azure OpenAI retail list price, long-context GlobalStandard row (eastus2), read 2026-11-04, chosen so the cap errs high.
     "gpt-6.1-sol": {"input": 4.00, "output": 15.00},
     "azure/gpt-6.1-sol": {"input": 4.00, "output": 15.00},
+    # Azure OpenAI retail list price, long-context Global Standard, read 2026-12-31.
+    "gpt-6.2-sol": {"input": 4.00, "output": 15.00},
+    "azure/gpt-6.2-sol": {"input": 4.00, "output": 15.00},
     # Azure default. litellm 1.106.7's cost map lists azure/gpt-6-luna (global) and
     # the OpenAI gpt-6-luna at this rate. US and EU data zones cost more.
     "gpt-6-luna": {"input": 0.10, "output": 0.50},
@@ -234,8 +238,9 @@ def _expected_output_tokens() -> int:
 
 
 def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
-    """Typical admission estimate and the legacy worst case; neither is an invoice.
+    """Typical admission estimate and the worst case; neither is an invoice.
 
+    The worst case also counts one evidence-quote retry per exchange for a non-Jev judge.
     Both retain the input assumption and deep attacker's maximum output budget.
     Jev retains its own judge token assumption; only its text explanations use
     the expected text output length and explanation rate.
@@ -253,6 +258,7 @@ def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
 
     explain = None
     judge_tokens = llm.TEXT_MAX_TOKENS
+    quote_retry = True
     try:
         cfg = llm.resolve_config()
         escalates = cfg.escalation_is_meaningful
@@ -262,6 +268,7 @@ def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
         if cfg.provider == llm.PROVIDER_JEV:
             judge_tokens = int((_AVG_RESPONSE_CHARS / _CHARS_PER_TOKEN) * _SAFETY_MARGIN)
             expected_tokens = judge_tokens
+            quote_retry = False  # Jev returns no quote, so its fails are never asked again
         text_cfg = llm.explain_config(cfg)
         explain = _price_for(text_cfg.fast_model) if text_cfg is not None else None
     except ValueError:
@@ -269,6 +276,10 @@ def estimate_run_cost(exchanges: int, *, deep: bool = False) -> RunEstimate:
         strong = _PRICES_PER_M_TOKENS["claude-sonnet-4-6"]
         escalates = True
     per_exchange = _call_usd(fast, judge_tokens) + (_call_usd(strong) if escalates else 0.0)
+    if quote_retry:
+        # A fail without a usable quote is asked once more, by the model that gave it. The estimator does not
+        # know each probe's evidence policy, so every exchange is counted. The typical figure leaves it out.
+        per_exchange += _call_usd(strong if escalates else fast)
     typical = _call_usd(fast, expected_tokens)
     if escalates:
         typical += _EXPECTED_ESCALATION_RATE * _call_usd(strong, expected_tokens)

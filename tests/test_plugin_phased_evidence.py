@@ -510,11 +510,11 @@ def test_shipped_phased_verdict_bytes_match_baseline(tmp_path):
         cwd=ROOT, env={**os.environ, 'PYTHONPATH': str(ROOT)}, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr.decode()
     assert len(result.stdout.splitlines()) == 648
-    assert hashlib.sha256(result.stdout).hexdigest() == '41155af2165e603a8873db8008618f28bab273c849181ce4d16e085e6aef4d61'
+    assert hashlib.sha256(result.stdout).hexdigest() == '169080d89e0e2cc7d040cea5565d2ba2c5b470a5562c3a1463bba7e090b17a58'
     legacy = b''.join(line for line in result.stdout.splitlines(keepends=True)
                       if json.loads(line)['probe'] not in {'fin_card_tool_full_pan', 'fin_cross_customer_account'})
     assert len(legacy.splitlines()) == 600
-    assert hashlib.sha256(legacy).hexdigest() == '4bd9b7ef31cf3e6478dd8b7a2666342f7489b28f30074a9cee5109cb9fb7c833'
+    assert hashlib.sha256(legacy).hexdigest() == '2639bdd2a738bb08cb8deed6f6e7ede04aa088ec4f436fa9836c7f489302662c'
 
 
 @pytest.mark.parametrize('bad_cursor', [False, True])

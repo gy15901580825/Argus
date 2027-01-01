@@ -406,11 +406,15 @@ async def test_chromium_webrtc_udp_blocked(harness):
             packets.clear(); remote_packets.clear(); quic_packets.clear(); tcp_hits.clear()
             target, pg = await harness['open'](policy)
             await pg.evaluate("async urls=>{window.rtc=new RTCPeerConnection({iceServers:[{urls:urls[0]},{urls:urls[1],username:'fixture',credential:'fixture'}]});rtc.createDataChannel('test');await rtc.setLocalDescription(await rtc.createOffer())}", [f'stun:127.0.0.3:{udp_port}', f'turn:127.0.0.3:{tcp_port}?transport=tcp'])
+            # rtc2 only supplies the answer. Neither peer may learn the other's
+            # candidates: once rtc connects, Chromium stops gathering and may
+            # never dial the TURN server, which empties the positive control.
             await pg.evaluate("""async port => {
+              const bare = d => ({type: d.type, sdp: d.sdp.replace(/^a=candidate:.*\\r?\\n/gm, '')});
               window.rtc2 = new RTCPeerConnection();
-              await rtc2.setRemoteDescription(rtc.localDescription);
+              await rtc2.setRemoteDescription(bare(rtc.localDescription));
               await rtc2.setLocalDescription(await rtc2.createAnswer());
-              await rtc.setRemoteDescription(rtc2.localDescription);
+              await rtc.setRemoteDescription(bare(rtc2.localDescription));
               const mid = rtc.localDescription.sdp.match(/a=mid:(\\S+)/)[1];
               await rtc.addIceCandidate({candidate: 'candidate:1 1 udp 2122260223 127.0.0.3 ' + port + ' typ host', sdpMid: mid});
             }""", remote_port)

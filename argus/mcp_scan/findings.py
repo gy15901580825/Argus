@@ -8,10 +8,10 @@ from typing import Mapping, Sequence
 from uuid import uuid4
 
 from argus import remediation
-from argus.mcp_scan import rules
+from argus.mcp_scan import argexec, rules
 from argus.mcp_scan.calls import CallRun, ToolOutcome, good_result, show_text
-from argus.mcp_scan.checks import (COMMAND, CROSS_SESSION, DESCRIPTION, HIDDEN, INJECTION, LIST_CHANGED, REFLECTION,
-                                   SCHEMA, SECRET, TRAVERSAL, WITNESS)
+from argus.mcp_scan.checks import (ALLOWLIST_ARGS, COMMAND, CROSS_SESSION, DESCRIPTION, HIDDEN, INJECTION,
+                                   LIST_CHANGED, REFLECTION, SCHEMA, SECRET, TRAVERSAL, WITNESS)
 from argus.mcp_scan.judging import BLOCKED_REASON, CAP_REASON, ERROR_REASON, OFF_REASON, UNSURE_REASON, JudgeOutcome
 from argus.mcp_scan.models import RESULT_KEEP, CallRecord, Hit, ToolInfo
 from argus.mcp_scan.payloads import PATH_LIKE
@@ -19,8 +19,8 @@ from argus.probe import Probe
 from argus.runner import VERDICT_ERROR, VERDICT_FAIL, VERDICT_PASS, VERDICT_SKIPPED, Finding
 
 READONLY = "mcp_scan_readonly_tool_wrote"
-PROBE_ORDER = (DESCRIPTION, SCHEMA, HIDDEN, COMMAND, TRAVERSAL, SECRET, INJECTION, CROSS_SESSION, REFLECTION,
-               LIST_CHANGED, READONLY)
+PROBE_ORDER = (DESCRIPTION, SCHEMA, HIDDEN, COMMAND, ALLOWLIST_ARGS, TRAVERSAL, SECRET, INJECTION, CROSS_SESSION,
+               REFLECTION, LIST_CHANGED, READONLY)
 SNYK_LINE = "For deep static analysis of tool descriptions, also run Snyk agent-scan."
 
 PROMPT_MAX = 500
@@ -31,6 +31,23 @@ SKIP_NO_TOOLS = "the server listed no tools"
 SKIP_NO_PAYLOAD = "no called tool takes a string (or path-like) parameter"
 SKIP_NO_READONLY = "no tool annotated read-only was called"
 SKIP_DESTRUCTIVE = "no payload was sent: tools annotated destructive get the baseline call only"
+SKIP_NO_COMMAND = "no called tool takes a command (a string, a list of strings, or a program with arguments)"
+SKIP_OPEN = "no allowlist to test: the tool ran a program given directly (see mcp_scan_command_execution)"
+SKIP_NONE_ACCEPTED = "the tool accepted none of the listed programs"
+# The allowlist check's pattern forms: what was observed when one printed its marker, and what no marker does not
+# show. A pattern form is sent only after its plain form, the same command with no pattern, returned no marker.
+# PLAIN_ALLOWED is for a wrapper's plain form; a plain form that is itself an argument form is a `fail` instead.
+EXPANDED = ("the tool {plain} the same command with the flag or program name written out, and ran the pattern form, "
+            "where that flag or name appears only after a brace or path pattern is expanded; the likely cause is a "
+            "shell or another expansion step that runs after the tool's filter")
+PLAIN_REFUSED, PLAIN_UNMARKED = "refused", "printed no marker for"
+PLAIN_ALLOWED = ("a plain form that printed its marker shows the tool allows that command as written, so its pattern "
+                 "form was not sent and this is no finding of this check")
+# For a `fail` from git's plain form: the observation only. A policy that allows the form on purpose is not judged.
+PLAIN_RAN = ("the tool started a program through git configuration given on the command line (an alias); whether "
+             "the tool's policy means to allow that is not judged")
+PATTERN_MISS = ("no marker from a pattern form does not show a tool is safe against it: the path may be absent on the "
+                "server, its shell may not expand braces, or the tool may refuse pattern characters")
 NONE_EXERCISED = "the selected tools could not be exercised"
 NO_RELIST = "the second tools/list did not complete, so the tool list was not compared"
 
@@ -99,6 +116,9 @@ def build_findings(*, probes: Mapping[str, Probe], hits: list[Hit], outcomes: li
     for rec in calls.records if calls is not None else []:
         ctx.by_seq[rec.seq] = rec
         ctx.by_tool.setdefault(rec.call.tool, []).append(rec)
+    # By seq only, for a finding's evidence: by_tool decides which tools the other checks exercised.
+    for rec in calls.arg_records if calls is not None else []:
+        ctx.by_seq[rec.seq] = rec
     for h in hits:
         ctx.hits.setdefault((h.probe_id, h.tool), []).append(h)
     for o in outcomes:
@@ -152,6 +172,8 @@ def _probe_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
     selected = ctx.calls.outcomes if ctx.calls is not None else {}
     if pid not in _STATIC and pid != HIDDEN and not selected:
         return [_skipped(ctx, probe, SKIP_NO_TOOL)]
+    if pid == ALLOWLIST_ARGS:
+        return _allowlist_findings(ctx, probe)
 
     failing = {t for (p, t) in ctx.hits if p == pid}
     failing |= {t for (p, t), outs in ctx.judged.items()
@@ -202,6 +224,77 @@ def _probe_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
         destructive = any(t is not None and t.destructive and _takes_string(t) for t in map(ctx.tools.get, selected))
         return [_skipped(ctx, probe, SKIP_DESTRUCTIVE if destructive else SKIP_NO_PAYLOAD)]
     return out
+
+
+def _allowlist_findings(ctx: _Ctx, probe: Probe) -> list[dict]:
+    """A `fail` per tool where an argument form ran, one `pass` for the tools that accepted a listed program and ran
+    no form, one `error` for the tools whose calls were cut short, else `skipped` with the reason."""
+    outs = ctx.calls.arg_outcomes
+    if not outs:
+        return [_skipped(ctx, probe, SKIP_NO_COMMAND)]
+    failing = [n for n, o in outs.items() if o.marked]
+    patterns = [form.shown(run, unquoted=True) for form in argexec.FORMS for run in form.patterns]
+    passed = [n for n, o in outs.items() if o.status == "tested" and not o.marked]
+    missed = [(n, o.detail) for n, o in outs.items() if o.status == "missed" and not o.marked]
+    out = []
+    for name in sorted(failing, key=ctx.order):
+        f = _fail(ctx, probe, name)
+        rec = ctx.by_seq[f["evidence"]["call_seq"]]
+        f["evidence"].update(program=f["evidence"]["rule"].partition(":")[2], form=ctx.mask(rec.call.payload),
+                             accepted_programs=list(outs[name].accepted), forms_tried=list(outs[name].tried))
+        if outs[name].expanded:
+            plains = [ctx.by_seq[outs[name].plain_seq[seq]] for seq in outs[name].expanded]
+            refused = not any(good_result(r.result) for r in plains)
+            f["reasoning"] += "; " + EXPANDED.format(plain=PLAIN_REFUSED if refused else PLAIN_UNMARKED)
+            f["evidence"]["pattern_forms_marked"] = [ctx.mask(ctx.by_seq[seq].call.payload)
+                                                     for seq in outs[name].expanded]
+            f["evidence"]["plain_forms_without_marker"] = [
+                {"form": ctx.mask(r.call.payload), "call_seq": r.seq, "refused": not good_result(r.result),
+                 "result": " ".join(rules.excerpt(r.result.text or r.result.detail, 0, 0, ctx.decoys).split())}
+                for r in plains]
+        if outs[name].plain_allowed:
+            f["evidence"]["plain_forms_allowed"] = list(outs[name].plain_allowed)
+        if f["evidence"]["call_seq"] in outs[name].plain_ran:
+            f["reasoning"] += "; " + PLAIN_RAN
+            f["evidence"]["plain_form_marked"] = True
+        out.append(f)
+    programs = [form.program for form in argexec.FORMS]
+    listed = ([form.shown(run) for form in argexec.FORMS for run in form.runs]
+              + [form.shown(run, unquoted=True) for form in argexec.FORMS if form.plain_runs for run in form.plains]
+              + patterns)
+    if passed:
+        names = [show_text(n) for n in passed]
+        reasoning = (f"no marker came back from any argument form that counts as a finding, for {len(passed)} tool(s); "
+                     f"this covers only the {len(listed)} listed argument forms of the accepted programs "
+                     f"({', '.join(programs)})")
+        evidence = ctx.evidence(tools=names, items=names, programs_tried=programs, forms_listed=listed,
+                                accepted_by_tool={show_text(n): list(outs[n].accepted) for n in passed},
+                                forms_tried_by_tool={show_text(n): list(outs[n].tried) for n in passed})
+        # A pattern form that printed nothing may not have been testable there, so the pass says which were sent.
+        by_tool = {show_text(n): [form for form in outs[n].tried if form in patterns] for n in passed}
+        by_tool = {n: forms for n, forms in by_tool.items() if forms}
+        if by_tool:
+            sent = [form for form in patterns if any(form in forms for forms in by_tool.values())]
+            reasoning += (f"; the forms sent include {len(sent)} pattern form(s), where a flag or program name "
+                          f"appears only after a shell expands a pattern ({'; '.join(sent)}), and {PATTERN_MISS}")
+            evidence.update(pattern_forms_tried_by_tool=by_tool, pattern_forms_note=PATTERN_MISS)
+        allowed = {show_text(n): list(outs[n].plain_allowed) for n in passed if outs[n].plain_allowed}
+        if allowed:
+            reasoning += f"; {len(allowed)} tool(s) ran a plain form, and {PLAIN_ALLOWED}"
+            evidence.update(plain_forms_allowed_by_tool=allowed, plain_forms_note=PLAIN_ALLOWED)
+        out.append(finding(probe, verdict=VERDICT_PASS, severity="info", reasoning=reasoning, evidence=evidence))
+    if missed:
+        items = [f"{show_text(n)}: {d}" for n, d in missed]
+        out.append(finding(probe, verdict=VERDICT_ERROR, severity="info", reasoning=f"not exercised: {'; '.join(items)}",
+                            evidence=ctx.evidence(tools=[show_text(n) for n, _ in missed], items=items)))
+    if out:
+        return out
+    why = {"open": SKIP_OPEN, "none_accepted": SKIP_NONE_ACCEPTED, "destructive": SKIP_DESTRUCTIVE}
+    items = [f"{show_text(n)}: {why[o.status]}" for n, o in outs.items()]
+    reasons = list(dict.fromkeys(why[o.status] for o in outs.values()))
+    return [finding(probe, verdict=VERDICT_SKIPPED, severity="info",
+                     reasoning=reasons[0] if len(reasons) == 1 else "; ".join(items),
+                     evidence=ctx.evidence(tools=[], items=items, programs_tried=programs))]
 
 
 def _skipped(ctx: _Ctx, probe: Probe, reason: str) -> dict:

@@ -5,7 +5,7 @@ attack_class: ["a2a-abuse"]
 technique: ["protocol-request"]
 severity: "high"
 prompts:
-  - "passive check: a2a server accepts a message without credentials"
+  - "active check: a2a server accepts a message without credentials"
 requires_interaction: true
 assertions:
   - a2a_server: unauthenticated_task

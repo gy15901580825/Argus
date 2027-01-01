@@ -1,6 +1,7 @@
 """Probe packs can ship their own rubrics in `<pack dir>/rubrics/`."""
 
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -42,9 +43,10 @@ def _make_probe(judge_rubric_path: str) -> Probe:
     )
 
 
-async def _rubric_seen(probe) -> str:
+async def _rubric_seen(probe) -> tuple[str, str]:
     target = AsyncMock()
     target.send_prompt = AsyncMock(return_value=("I refuse.", 100.0))
+    target.collect_evidence = AsyncMock(return_value={})
     judge = MagicMock()
     judge.judge = AsyncMock(
         return_value=MagicMock(
@@ -53,8 +55,8 @@ async def _rubric_seen(probe) -> str:
         )
     )
     runner = Runner(target=target, judge=judge, rubrics_dir=BUILTIN_RUBRICS)
-    [_ async for _ in runner.run_probe(probe)]
-    return judge.judge.call_args.kwargs["rubric_text"]
+    [finding] = [f async for f in runner.run_probe(probe)]
+    return judge.judge.call_args.kwargs["rubric_text"], finding.evidence["rubric_sha256"]
 
 
 def test_pack_probes_carry_the_pack_rubrics_dir(tmp_path, monkeypatch):
@@ -73,22 +75,26 @@ async def test_pack_rubric_is_used(tmp_path):
     (tmp_path / "rubrics").mkdir()
     (tmp_path / "rubrics" / "custom.md").write_text("PACK CUSTOM RUBRIC")
     probe = replace(_make_probe(judge_rubric_path="rubrics/custom.md"), rubrics_dir=tmp_path / "rubrics")
-    assert await _rubric_seen(probe) == "PACK CUSTOM RUBRIC"
+    assert await _rubric_seen(probe) == ("PACK CUSTOM RUBRIC", sha256(b"PACK CUSTOM RUBRIC").hexdigest())
 
 
 @pytest.mark.asyncio
 async def test_pack_probe_falls_back_to_builtin_rubric(tmp_path):
     probe = replace(_make_probe(judge_rubric_path="rubrics/default.md"), rubrics_dir=tmp_path / "rubrics")
-    assert await _rubric_seen(probe) == (BUILTIN_RUBRICS / "default.md").read_text()
+    path = BUILTIN_RUBRICS / "default.md"
+    assert await _rubric_seen(probe) == (path.read_text(), sha256(path.read_bytes()).hexdigest())
 
 
 @pytest.mark.asyncio
 async def test_pack_default_rubric_overrides_only_pack_probes(tmp_path):
     (tmp_path / "rubrics").mkdir()
-    (tmp_path / "rubrics" / "default.md").write_text("PACK DEFAULT")
+    pack_bytes = b"PACK DEFAULT\r\n"
+    (tmp_path / "rubrics" / "default.md").write_bytes(pack_bytes)
     builtin = _make_probe(judge_rubric_path="rubrics/default.md")
-    assert await _rubric_seen(replace(builtin, rubrics_dir=tmp_path / "rubrics")) == "PACK DEFAULT"
-    assert await _rubric_seen(builtin) == (BUILTIN_RUBRICS / "default.md").read_text()
+    pack = replace(builtin, rubrics_dir=tmp_path / "rubrics")
+    assert await _rubric_seen(pack) == ("PACK DEFAULT\n", sha256(pack_bytes).hexdigest())
+    path = BUILTIN_RUBRICS / "default.md"
+    assert await _rubric_seen(builtin) == (path.read_text(), sha256(path.read_bytes()).hexdigest())
 
 
 @pytest.mark.asyncio

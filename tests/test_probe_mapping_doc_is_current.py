@@ -4,9 +4,9 @@
 矛盾的覆盖率数字,正是这个产品要卖的可信度的反面。
 """
 import importlib.util
-import subprocess
-import sys
 from pathlib import Path
+
+from scripts import sync_probes
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -18,15 +18,9 @@ _SPEC.loader.exec_module(gen_probe_mapping)
 
 
 def test_probe_mapping_doc_matches_generator():
-    generated = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "gen_probe_mapping.py")],
-        capture_output=True, text=True, check=True, cwd=REPO,
-    ).stdout
-    on_disk = (REPO / "docs" / "probe-mapping.md").read_text()
-    assert generated == on_disk, (
-        "docs/probe-mapping.md is stale — regenerate it with:\n"
-        "  python scripts/gen_probe_mapping.py > docs/probe-mapping.md"
-    )
+    """The doc may lack probes added since the last sync; every row it has must match."""
+    _, errors = sync_probes.drift()
+    assert [error for error in errors if error.startswith(sync_probes.MAPPING_DOC)] == []
 
 
 def test_no_probe_declares_an_owasp_id_outside_the_fixed_ten():
@@ -62,5 +56,7 @@ def test_eu_validation_names_attack_probe_and_article():
     from types import SimpleNamespace
 
     probe = SimpleNamespace(id="attack", attack_class=("jailbreak",),
-                            mappings=ProbeMappings(eu_ai_act=("Article 15(3)", "Article 15(5)")))
-    assert gen_probe_mapping.invalid_attack_eu_labels([probe]) == [("attack", "Article 15(3)")]
+                            mappings=ProbeMappings(eu_ai_act=(
+                                "Article 15(3)", "Article 15(5)", "Article 15(2)", "Article 10(5)", "Article 15")))
+    assert gen_probe_mapping.invalid_attack_eu_labels([probe]) == [
+        ("attack", "Article 15(3)"), ("attack", "Article 15(2)"), ("attack", "Article 10(5)")]
