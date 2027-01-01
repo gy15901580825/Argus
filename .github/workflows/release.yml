@@ -234,7 +234,8 @@ jobs:
 
   publish-image:
     name: publish CLI image to GHCR
-    needs: [build, image-build, approve-release]
+    # After PyPI, so that stopping between the two approvals leaves nothing public.
+    needs: [build, image-build, publish-pypi]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && vars.GHCR_PUBLISH == 'true'
     runs-on: ubuntu-latest
     permissions:

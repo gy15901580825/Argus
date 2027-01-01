@@ -300,6 +300,8 @@ def test_nothing_is_published_before_the_owner_approves():
     assert writers == {"publish-testpypi", "publish-pypi", "publish-image", "github-release"}
     assert all(waits_for_gate(name) for name in writers - {"publish-testpypi"})
     assert jobs["publish-pypi"]["environment"] == "pypi"
+    # Stopping between the two approvals must leave nothing public.
+    assert "publish-pypi" in jobs["publish-image"]["needs"] and "publish-pypi" in jobs["github-release"]["needs"]
     # YAML 1.1 reads the key `on` as True.
     assert workflow[True]["workflow_dispatch"]["inputs"]["target"]["options"] == ["testpypi", "none"]
 
