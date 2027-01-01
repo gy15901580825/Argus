@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
@@ -306,3 +307,69 @@ def test_server_log_shows_no_credentials_for_two_runs_at_once(world, server, htt
 def test_the_form_a_client_library_logs_is_a_secret():
     # A client encodes the space and leaves "!" and "$" as they are.
     assert "zq9x%20b!c$d" in run_secrets(_spec("https://user-name-55:zq9x b!c$d@h.example/x"))
+
+
+def _shown(url):
+    return scrub_run({"target_spec": _spec(url)})["target_spec"]["endpoint_url"]
+
+
+def test_the_form_the_client_sends_and_logs_comes_from_the_client(tmp_path, httpx_mock):
+    # The client keeps an existing %XX and encodes the rest, so this form is neither the decoded nor the encoded one.
+    url = "http://testuser:w%6frd space!@agent.example/chat"
+    sent = "w%6frd%20space!"
+    assert sent in run_secrets(_spec(url)) and _shown(url) == f"http://{MASK}:{MASK}@agent.example/chat"
+    target = tmp_path / "t.json"
+    target.write_text(json.dumps(_spec(url)))
+    httpx_mock.add_exception(httpx.ConnectError(f"cannot reach http://testuser:{sent}@agent.example/chat"))
+    result = CliRunner().invoke(main, ["validate-target", "--target", str(target)])
+    assert "cannot reach" in result.output and sent not in result.output and "testuser" not in result.output
+    # The request to the target is the one the client always made.
+    request = httpx_mock.get_request()
+    assert str(request.url) == f"http://testuser:{sent}@agent.example/chat"
+    assert request.headers["Authorization"] == "Basic " + base64.b64encode(b"testuser:word space!").decode()
+
+
+def test_every_url_in_a_value_that_starts_with_a_url_is_masked():
+    value = "http://firstuser:firstpass@127.0.0.1/p http://nextuser:nextpass@127.0.0.1/p"
+    assert _shown(value) == f"http://{MASK}:{MASK}@127.0.0.1/p http://{MASK}:{MASK}@127.0.0.1/p"
+    assert {"firstuser", "firstpass", "nextuser", "nextpass"} <= set(run_secrets(_spec(value)))
+
+
+@pytest.mark.parametrize("value", [
+    "http://127.0.0.1 and reader@example.invalid",
+    "http://127.0.0.1:${PORT}/run?contact=reader@example.invalid",
+    "http://127.0.0.1:{{port}}/run/@scope",
+    "http://127.0.0.1:{port}/run/@scope",
+    "http://userlong:1234?moreword@127.0.0.1",       # a client reads host userlong, port 1234
+    "http://127.0.0.1/path/@scope/package",
+    "http://127.0.0.1/run?contact=reader@example.invalid",
+    "http://[::1]:8080/run?contact=reader@example.invalid",
+    "git@host.example:team/repo.git",
+])
+def test_text_without_credentials_is_not_changed(value):
+    assert _shown(value) == value
+    assert run_secrets(_spec(value)) == []
+
+
+def test_a_password_with_a_space_is_still_masked():
+    url = "https://user-name-55:zq9x word-55@h.example/x"
+    assert _shown(url) == f"https://{MASK}:{MASK}@h.example/x"
+    assert _shown(f"  {url} and more") == f"  https://{MASK}:{MASK}@h.example/x and more"
+
+
+def test_a_long_run_of_letters_is_scanned_in_linear_time():
+    import time
+
+    from argus.mcp_scan.known_secrets import _URL_IN_ARG, url_secrets
+
+    text = "a" * 400_000 + " http://h.example/x"
+    started = time.perf_counter()
+    assert scrub_run({"target_spec": _spec(text)})["target_spec"]["endpoint_url"] == text
+    assert time.perf_counter() - started < 2
+    # scan-mcp shares the pattern: what it finds in an argument is the same as with the unbounded scheme.
+    unbounded = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+    for sample in (f"--upstream={URL} x://y", f"1http://{USER}:{WRITTEN}@h.example/x,git+ssh://git@h.example/r",
+                   "no url here", f"a.b-c+d://{USER}@h.example ://x a:// b://c", "z" * 63 + "x://h.example/y"):
+        assert _URL_IN_ARG.findall(sample) == unbounded.findall(sample)
+    long_scheme = "b" * 100 + f"://{USER}:{WRITTEN}@h.example/x?token=tok-value-55"
+    assert url_secrets(_URL_IN_ARG.findall(long_scheme)[0]) == url_secrets(unbounded.findall(long_scheme)[0])

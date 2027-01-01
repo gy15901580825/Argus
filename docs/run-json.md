@@ -374,7 +374,7 @@ A secret written directly in the target file, without a `${VAR}` reference, is c
 
 - A key ending in `key`, `token` or `authheader`, or containing `secret`, `password`, `authorization`, `credential` or `cookie`, has its whole value replaced with `***`. This catches `privateKey`, `accessKey`, `access_token`, `clientSecret` and `authHeader`. Counters such as `max_tokens` end in `tokens`, do not match, and are kept.
 - A key named `headers`, or ending in `headers` (for example `extra_headers`), keeps every header name and masks every header value. This works for header lists such as `[["Authorization", "Bearer ..."]]` and for header objects such as `{"Authorization": "Bearer ..."}`.
-- A URL in any other value has its user name and password replaced with `***` each, under any key name: `https://user:password@agent.example/chat` is written as `https://***:***@agent.example/chat`. Scheme, host, port, path and query are kept. A URL with `@` that cannot be parsed, or whose password holds an unescaped `/`, `?` or `#`, is replaced whole.
+- A URL in any other value has its user name and password replaced with `***` each, under any key name: `https://user:password@agent.example/chat` is written as `https://***:***@agent.example/chat`. Scheme, host, port, path and query are kept. A URL with `@` that cannot be parsed is replaced whole. So is one where an unescaped `/`, `?` or `#` in the password leaves a port that is not a number; when what is left is a valid host and port, such as `user:1234?word@host`, a client reads it as that host and the URL is kept.
 
 ### Rule 3: literal values found by rule 2
 
