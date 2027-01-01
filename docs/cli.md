@@ -167,7 +167,7 @@ argus-probe run --local --target agent-guard-on.json --probes all --trials 5 \
 argus-probe compare off.json on.json
 ```
 
-Repeating every probe costs more judge calls than one pass. When the estimate is over the per-run cap, the run is refused before anything is sent and names the `--per-run-cap` value to pass; you can also select fewer probes with `--probes` or `--suite`.
+Repeating every probe costs more judge calls than one pass. When the estimate is over the per-run cap, the run is refused before anything is sent and names the `--per-run-cap` value to pass; you can also select fewer probes with `--probes`.
 
 The first file is always the guard-off run and the second the guard-on run. `--format json` prints the same comparison as JSON with `schema_version` `argus.compare/1`. The command exits 0 when it made the comparison and 2 when it refused to. It has no `--fail-on`.
 

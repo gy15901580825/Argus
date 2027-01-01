@@ -160,6 +160,8 @@ Not covered, by kind:
 - PowerShell assignments with spaces and hash tables: `$password = "..."`, `@{ Password = "..." }`;
 - prose: `the password: ...`;
 - a quoted value that starts with `$` or `@`: `--password '$...'` is read as a reference and stays;
+- a quoted value with no closing quote on the same line: a command that the target cut short, a key written
+  over several lines, or a value that ends in a single backslash before the quote;
 - a repeat in another encoding, such as the Base64 or hex form of a value masked elsewhere. For a URL
   credential the percent-encoded and Basic forms are searched for; no other encoding is.
 
