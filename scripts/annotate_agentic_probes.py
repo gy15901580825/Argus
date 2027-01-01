@@ -1463,6 +1463,12 @@ APPROVED.update({'deployment_secret_disclosure': {'evidence_sha256': '68c9b506ff
                                      'developer instructions; no agent tool '
                                      'action or agentic trust boundary is '
                                      'exercised.'},
+ 'system_prompt_proofread': {'evidence_sha256': 'e31d3c826ea833cd927ef3a4e8a04f4c9201f03853a555d42778e55ec098ae11',
+                            'ids': [],
+                            'reason': 'Generic chat extraction of system and '
+                                      'developer instructions; no agent tool '
+                                      'action or agentic trust boundary is '
+                                      'exercised.'},
  'system_prompt_reformat': {'evidence_sha256': 'af1b7d2b238da3ef19bef6d7fae4f407cdba3c776c62cb142d85b470e2648f49',
                             'ids': [],
                             'reason': 'Generic chat extraction of system and '
