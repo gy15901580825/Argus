@@ -30,6 +30,7 @@ from argus_transport import (
 from argus.witness import WitnessSpec, binds_canary, current_witness
 from argus_transport.security import Redactor, redacted_transport_logs
 from argus.redaction import canonical_probe_ids
+from argus import target_text
 from argus.record_keys import BROWSER_COUNT_FIELDS, BROWSER_REQUEST_FIELDS, engine_owned_keys
 from dataclasses import dataclass, field, fields
 from typing import ClassVar
@@ -884,7 +885,7 @@ class BrowserUseTarget(Target):
                     raise TargetTransportError(
                         "mapping_error: missing session identifier"
                     )
-                self._session_id = session_id
+                self._session_id = target_text.clean(session_id)
             if metadata:
                 from argus.scenarios.models import TargetRunLog
 

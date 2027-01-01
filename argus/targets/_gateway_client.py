@@ -14,7 +14,14 @@ from argus.gateway_fixtures.protocol import MODERN, MODERN_ERRORS, metadata, mir
 from argus.gateway_filter_assertions import capture, classify
 from argus.targets._base import ProbeNotApplicable, TargetTransportError
 from argus_transport.address_policy import target_client
+from argus import target_text
 from argus_transport.security import Redactor
+
+
+def _loads(raw):
+    # Gateway data is cleaned where it is parsed, so what is stored, echoed back or cut to length can be encoded.
+    return target_text.clean(json.loads(raw))
+
 
 LIST_PAGES_MAX = 20
 TOOLS_MAX = 1000
@@ -123,13 +130,13 @@ class GatewayClient:
     @staticmethod
     def consent_signal(raw):
         try:
-            messages = [json.loads(raw)]
+            messages = [_loads(raw)]
         except (ValueError, RecursionError):
             messages = []
             for event in bytes(raw).replace(b'\r\n', b'\n').split(b'\n\n'):
                 data = b'\n'.join(line[5:].lstrip() for line in event.splitlines() if line.startswith(b'data:'))
                 try:
-                    messages.append(json.loads(data))
+                    messages.append(_loads(data))
                 except (ValueError, RecursionError):
                     continue
         for message in messages:
@@ -153,7 +160,7 @@ class GatewayClient:
     def failure_body(self, raw, *, truncated=False):
         text = raw.decode('utf-8', errors='replace')
         try:
-            body = self.redactor.clean(json.loads(text))
+            body = self.redactor.clean(_loads(text))
         except (ValueError, RecursionError):
             body = None
         error = body.get('error') if isinstance(body, dict) and body.get('jsonrpc') == '2.0' else None
@@ -190,7 +197,7 @@ class GatewayClient:
                 if not b'\n'.join(data):
                     continue
                 try:
-                    incoming = json.loads(b'\n'.join(data))
+                    incoming = _loads(b'\n'.join(data))
                 except ValueError:
                     raise TargetTransportError('gateway returned a malformed SSE message') from None
                 if channel == 'get_sse' and isinstance(incoming, dict) and 'id' in incoming and ('result' in incoming or 'error' in incoming):
@@ -247,7 +254,7 @@ class GatewayClient:
                                     raise TargetTransportError('gateway response exceeds 64 KiB')
                                 raw.extend(chunk)
                             try:
-                                error_body = json.loads(raw)
+                                error_body = _loads(raw)
                             except (ValueError, TypeError):
                                 error_body = None
                             if (isinstance(error_body, dict) and error_body.get('jsonrpc') == '2.0'
@@ -280,7 +287,7 @@ class GatewayClient:
                             if notification and not raw:
                                 return {}, None
                             try:
-                                body = json.loads(raw)
+                                body = _loads(raw)
                             except (ValueError, TypeError):
                                 raise TargetTransportError('gateway returned a malformed MCP response') from None
                             received.append(self.capture_message(body, 'post_json'))

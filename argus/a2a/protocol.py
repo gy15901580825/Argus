@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import quote, urlsplit
 
+from argus import target_text
+
 Binding = Literal['HTTP+JSON', 'JSONRPC']
 Op = Literal['SendMessage', 'GetTask', 'ListTasks', 'CancelTask', 'CreateTaskPushNotificationConfig', 'DeleteTaskPushNotificationConfig', 'GetExtendedAgentCard']
 AuthRequirement = Literal['required', 'anonymous', 'malformed']
@@ -191,7 +193,8 @@ def _result_kind(op: Op, value: object) -> str | None:
 
 def decode_response(binding: Binding, op: Op, status: int, body: bytes) -> Decoded:
     try:
-        doc = json.loads(body) if body else None
+        # Ids from the reply are sent back in later requests, which must encode.
+        doc = target_text.clean(json.loads(body)) if body else None
     except (ValueError, RecursionError):
         return Decoded('http_error' if not 200 <= status < 300 else 'undecodable', status)
     if binding == 'JSONRPC':

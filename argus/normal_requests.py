@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import AsyncIterator
 
-from argus import llm
+from argus import llm, target_text
 from argus.cost_meter import CostExceededError
 from argus.runner import (
     UNREACHABLE_AFTER, VERDICT_BLOCKED_BY_TARGET, _blank, _no_text_reason, _send_failure, _status_code,
@@ -98,6 +98,7 @@ async def _one(target, judge, text: str) -> tuple[dict, bool, CostExceededError 
     """One send as (record, whether the target failed to answer at all, the cost cap that stopped its judge call)."""
     try:
         reply, latency_ms = await target.send_prompt(text)
+        reply = target_text.clean(reply)
     except Exception as exc:
         failure = _send_failure(exc)
         if failure is None:
@@ -143,6 +144,7 @@ async def run(target, judge, requests: list[str], repeats: int) -> AsyncIterator
             if failed_in_a_row >= UNREACHABLE_AFTER:
                 break
             row, failed, cap = await _one(target, judge, text)
+            row = target_text.clean(row)  # error text from the target
             failed_in_a_row = failed_in_a_row + 1 if failed else 0
             rows.append(row)
             if cap is not None:
