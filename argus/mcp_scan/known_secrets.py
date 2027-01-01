@@ -14,7 +14,8 @@ _SHORT_FLAG = re.compile(r"-[A-Za-z]|--.*", re.S)
 _ENV_ARG = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 _HEADER_ARG = re.compile(r"\s*([A-Za-z0-9-]{1,64})\s*:\s*(\S.*?)\s*", re.S)
 _AUTH_HEADERS = {"authorization", "proxy-authorization", "cookie"}
-_URL_IN_ARG = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+# The scheme length is bounded so a long run of letters with no "://" is scanned in linear time.
+_URL_IN_ARG = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,63}://\S+")
 _PATH_PARAM = re.compile(r";([^;/=?#]+)=([^;/?#]*)")
 # Every known value is replaced in all output; a value this short would blank out ordinary words.
 VALUE_MIN = 4

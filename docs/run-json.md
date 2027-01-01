@@ -348,11 +348,23 @@ People commit reports to CI artifacts and upload SARIF to GitHub code scanning, 
 
 A target spec can reference environment variables as `$VAR` or `${VAR}` in any string outside a declarative `transport` object (and `%VAR%` on Windows). Transport objects use their own environment bindings and secret references; the CLI leaves their strings unchanged. An unset reference stops target loading and names the field and variable. Set the variable before loading the target, or write `$$` for a literal dollar sign. On Windows, `%%` produces a literal percent sign. Values that are set to an empty string expand to an empty string. Argus records every non-empty value it substitutes. Before writing, it replaces each of those values with `***` in every string in the report. That covers the target spec, `target_response`, `reasoning` and `evidence` at any depth, including dict keys inside `evidence`. If two `evidence` keys mask to the same text, both are kept, the second as `***#2`. Longer values are replaced first, so a value that contains another one is masked whole.
 
-This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are always written as the engine produced them, never masked:
+This rule does not know which variables are secret. A non-secret value such as a port number or a hostname is masked too, wherever its characters appear in free text. This over-redaction is deliberate. These fields are written as the engine produced them:
 
-- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, the deep replay metadata block and `target_spec.kind`
+- run: `schema_version`, `argus_version`, `argus_commit`, `id`, `status`, `stop_reason`, `started_at`, `finished_at`, `coverage`, `summary`, `baseline_key`, `baseline`, `trials`, the deep replay metadata block and `target_spec.kind`
 - each finding: `id`, `probe_id`, `verdict`, `severity`, `probed_at`, `created_at`, `confidence`, `target_latency_ms`, `atlas_id`, `owasp_id`, `owasp_agentic`, `nist_id`, `eu_ai_act_id`, `judge_model`, `escalated_model`, `remediation` and `remediation_actions`
+- in a finding's `evidence`: the `trial_summary` verdict, each trial's and each observation's `verdict`, a known `reason_code`, a known `stop_reason`, `rubric_sha256`, `judge_evidence_reason`, and the deep thread and round structure fields
 - each `events` entry: `event_id`, `parent_event_ids`, `ts`, `operation`, `basis`, `source`, `atlas_technique` and `seq`
+- each normal request repeat: `outcome`, `target_latency_ms` and `http_status`
+
+A field with a fixed form, such as a UUID, a timestamp, a verdict, a severity, a reason code or a standards id, is kept only when its value has that form or is one of the words Argus writes. A value of any other form in one of these fields is masked like text. The `baseline` block and the deep replay metadata block are written whole. A probe id is kept when it is in the loaded library or is one word of letters, digits and underscores.
+
+An event id is kept in the forms Argus writes: 32 hex characters, `o:<group>:<object key>` and `t<trial>:E<n>`. An event id of another form is masked like text, and each `parent_event_ids` entry that names it gets the same masked id; when two ids mask to the same text the later one gets a `#2` suffix. This matching is skipped for a finding with an event that lacks a string `event_id` or a `parent_event_ids` list.
+
+A `judge_blocked` or `attacker_blocked` block inside a finding's `evidence` can be written by a testbed. In it, and in the `summary` block built from it, `provider` is kept when it is one of the supported provider names, and a category when it is one of `cyber_policy`, `hate`, `sexual`, `violence`, `self_harm` and `jailbreak`. `model`, `fallback` and any other category are masked like text.
+
+In `target_cleanup`, `stop_reason` and each record's `scope`, `status`, `method` and `failure_reason` are kept when they are codes Argus writes. `step` and `url` come from the target's transport configuration and are masked like text.
+
+The server stream applies the same rules to its frames, with these differences. It has no `baseline` block. In the `deep_run` frame an explicit replay `seed` that is not 32 hex characters is masked like text, and the other fields of the block follow the rules above. The error frame's own `judge_blocked` block keeps `model` and `fallback`. A probe id is kept only when it is in the server's loaded library.
 
 Only these event structure fields are restored after masking. `actor`, `tool_name`, `tool_call_id`, `object_ref`, and `summary` undergo normal text masking. If masking makes an object kind unknown, `object_ref` becomes null. `summary` is clipped to 200 characters after masking.
 
@@ -362,6 +374,7 @@ A secret written directly in the target file, without a `${VAR}` reference, is c
 
 - A key ending in `key`, `token` or `authheader`, or containing `secret`, `password`, `authorization`, `credential` or `cookie`, has its whole value replaced with `***`. This catches `privateKey`, `accessKey`, `access_token`, `clientSecret` and `authHeader`. Counters such as `max_tokens` end in `tokens`, do not match, and are kept.
 - A key named `headers`, or ending in `headers` (for example `extra_headers`), keeps every header name and masks every header value. This works for header lists such as `[["Authorization", "Bearer ..."]]` and for header objects such as `{"Authorization": "Bearer ..."}`.
+- A URL in any other value has its user name and password replaced with `***` each, under any key name: `https://user:password@agent.example/chat` is written as `https://***:***@agent.example/chat`. Scheme, host, port, path and query are kept. A URL with `@` that cannot be parsed is replaced whole. So is one where an unescaped `/`, `?` or `#` in the password leaves a port that is not a number; when what is left is a valid host and port, such as `user:1234?word@host`, a client reads it as that host and the URL is kept.
 
 ### Rule 3: literal values found by rule 2
 
@@ -369,7 +382,9 @@ Every value that rule 2 masks is also added to the list from rule 1. So if the t
 
 ### Limits
 
-Masking matches exact text. A secret that the target changes before echoing it, for example base64-encoded, URL-encoded, split across lines or reversed, is not caught. A secret written literally under a key name that rule 2 does not match, and with no `${VAR}` reference, is not caught either. Pass secrets through environment variables so rule 1 covers them.
+Masking matches exact text. A secret that the target changes before echoing it, for example base64-encoded, URL-encoded, split across lines or reversed, is not caught. The one exception is the user name and password of a URL written literally in the target file: they are also masked percent-decoded, percent-encoded and as the base64 of `user:password` that HTTP Basic authentication sends. A secret written literally under a key name that rule 2 does not match, outside the user and password of a URL, and with no `${VAR}` reference, is not caught either. Pass secrets through environment variables so rule 1 covers them.
+
+A URL user name is masked like any other secret: a name of four or more characters, such as `admin`, is replaced wherever that text appears in the run.
 
 ## Compatibility
 
