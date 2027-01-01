@@ -356,9 +356,10 @@ def test_compare_to_without_repo_exits_2_before_posting(tmp_path, monkeypatch):
     assert posted == []
 
 
-def test_compare_to_diff_http_error_exits_1_with_message(tmp_path, monkeypatch):
+@pytest.mark.parametrize("run_fields", [{}, {"lost_results": 2}], ids=["legacy", "lost-results"])
+def test_compare_to_diff_http_error_exits_1_with_message(tmp_path, monkeypatch, run_fields):
     _with_repo(monkeypatch)
-    _stub_remote(monkeypatch, [])
+    _server(monkeypatch, {"status": "completed", "findings": [], **run_fields})
     req = httpx.Request("GET", "https://argus.example/diff")
 
     def boom(*a, **k):
@@ -368,8 +369,11 @@ def test_compare_to_diff_http_error_exits_1_with_message(tmp_path, monkeypatch):
     result = CliRunner().invoke(cmd_run, _compare_args(tmp_path, "--compare-to", "main"))
     assert result.exit_code == 1, result.output
     assert "Error: could not compare with main: run has no repo recorded" in result.output
+    if run_fields:
+        assert result.stderr.splitlines().count("The server could not store 2 results. The report is incomplete.") == 1
+        assert "Exit 1:" in result.stdout
     assert "Traceback" not in result.output
-    assert (tmp_path / "r.html").read_text() == "<html></html>"
+    assert (tmp_path / "r.html").read_text() == "<html>server report</html>"
 
 
 def test_baseline_key_same_for_different_probe_selection(tmp_path, monkeypatch):
@@ -511,6 +515,49 @@ def _server(monkeypatch, run):
 
 def _server_args(tmp_path, out, *extra):
     return _local_args(tmp_path, out)[:-1] + ["--token", "t", "--api-url", "http://127.0.0.1:9", *extra]
+
+
+@pytest.mark.parametrize(("findings", "expected_code"), [
+    ([], 1),
+    ([{"probe_id": "p", "verdict": "fail", "severity": "critical"}], 1),
+    ([{"probe_id": "p", "verdict": "aborted_cost", "severity": "info"}], 4),
+], ids=["completed", "fail-on-hit", "cost-cap"])
+def test_server_mode_reports_lost_results(tmp_path, monkeypatch, findings, expected_code):
+    _server(monkeypatch, {"status": "completed", "findings": findings, "lost_results": 2})
+    result = CliRunner().invoke(main, _server_args(tmp_path, tmp_path / "r.html", "--fail-on", "high"))
+    assert result.exit_code == expected_code, result.output
+    assert result.stderr.splitlines().count("The server could not store 2 results. The report is incomplete.") == 1
+    assert f"Exit {expected_code}:" in result.stdout
+
+
+def test_server_mode_reports_lost_results_on_failed_run(tmp_path, monkeypatch):
+    _server(monkeypatch, {"status": "failed", "findings": [], "lost_results": 2})
+    result = CliRunner().invoke(main, _server_args(tmp_path, tmp_path / "r.html"))
+    assert result.exit_code == 1, result.output
+    assert "ended with status failed" in result.stderr
+    assert result.stderr.splitlines().count("The server could not store 2 results. The report is incomplete.") == 1
+    assert "Exit 1:" in result.stdout
+
+
+@pytest.mark.parametrize("run_fields", [
+    {"lost_results": None},
+    {"lost_results": 0},
+    {"lost_results": "2"},
+    {"lost_results": True},
+    {"lost_results": -2},
+    {"is_partial": True},
+], ids=["null", "zero", "string", "boolean", "negative", "partial-only"])
+def test_server_mode_ignores_invalid_lost_results(tmp_path, monkeypatch, run_fields):
+    run = {"status": "completed", "findings": []}
+    args = _server_args(tmp_path, tmp_path / "r.html")
+    runner = CliRunner()
+    _server(monkeypatch, run)
+    legacy = runner.invoke(main, args)
+    _server(monkeypatch, {**run, **run_fields})
+    result = runner.invoke(main, args)
+    assert result.exit_code == legacy.exit_code == 0, result.output
+    assert result.output == legacy.output
+    assert result.stderr == legacy.stderr == ""
 
 
 def test_server_mode_error_finding_exits_1_after_writing_report(tmp_path, monkeypatch):

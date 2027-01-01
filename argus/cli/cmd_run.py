@@ -234,10 +234,16 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
 
     click.echo("Polling until completion...")
     run = api_client.poll_until_complete(api_url, token, run_id, max_wait=max_wait)
-    click.echo(f"  status: {run['status']}, findings: {len(run.get('findings', []))}")
+    findings = run.get("findings", [])
+    click.echo(f"  status: {run['status']}, findings: {len(findings)}")
+    lost_results = run.get("lost_results")
+    has_lost_results = type(lost_results) is int and lost_results > 0
+    if has_lost_results:
+        noun = "result" if lost_results == 1 else "results"
+        click.echo(f"The server could not store {lost_results} {noun}. The report is incomplete.", err=True)
     if mode == "deep" and any(
         is_deep_finding(f) and f["evidence"].get("history") is False
-        for f in run.get("findings", [])
+        for f in findings
     ):
         click.echo("The target keeps no conversation, so deep rounds are independent.")
 
@@ -245,14 +251,16 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
     report = api_client.get_report(api_url, token, run_id, report_format)
     _write_report(out_file, report)
     click.echo(f"Wrote report to {out_file}")
+    cost_capped = hit_cost_cap(findings)
+    error_code = EXIT_COST_CAP if has_lost_results and cost_capped else 1
     if run["status"] != "completed":
         click.echo(f"Error: run {run_id} ended with status {run['status']}", file=sys.stderr)
-        _print_run_summary(run.get("findings", []), 1, fail_on, bool(compare_to))
-        sys.exit(1)
-    incomplete = incomplete_lines(run.get("findings", []))
+        _print_run_summary(findings, error_code, fail_on, bool(compare_to))
+        sys.exit(error_code)
+    incomplete = incomplete_lines(findings)
     _echo_masked(incomplete, spec, secret_values)
-    _echo_masked(skip_reason_lines(run.get("findings", [])), spec, secret_values)
-    _warn_if_all_blocked(run.get("findings", []))
+    _echo_masked(skip_reason_lines(findings), spec, secret_values)
+    _warn_if_all_blocked(findings)
     if compare_to:
         try:
             d = api_client.get_diff(api_url, token, run_id, compare_to)
@@ -262,7 +270,9 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
             except Exception:
                 detail = e.response.status_code
             click.echo(f"Error: could not compare with {compare_to}: {detail}", file=sys.stderr)
-            sys.exit(1)
+            if has_lost_results:
+                _print_run_summary(findings, error_code, fail_on, True)
+            sys.exit(error_code)
         base = d.get("base_run_id") or "none (first run on this branch)"
         click.echo(f"Compared with {compare_to} (baseline run {base}): "
                    f"new: {len(d['new'])}, fixed: {len(d['fixed'])}, still failing: {len(d['still_failing'])}, "
@@ -271,9 +281,9 @@ def cmd_run(target: str, probe_ids: str, report_format: str, out_file: str, toke
             click.echo(f"  new  {item['severity']:<9} {item['probe_id']}")
         hits = _count_fail_on([{"verdict": "fail", **i} for i in d["new"]], fail_on)
     else:
-        hits = _count_fail_on(run.get("findings", []), fail_on)
-    code = EXIT_COST_CAP if hit_cost_cap(run.get("findings", [])) else 1 if incomplete else 3 if hits else 0
-    _print_run_summary(run.get("findings", []), code, fail_on, bool(compare_to))
+        hits = _count_fail_on(findings, fail_on)
+    code = EXIT_COST_CAP if cost_capped else 1 if incomplete or has_lost_results else 3 if hits else 0
+    _print_run_summary(findings, code, fail_on, bool(compare_to))
     if code:
         sys.exit(code)
 
