@@ -409,3 +409,24 @@ def test_clean_is_linear_on_large_and_deep_input():
 async def test_a_one_megabyte_reply_with_lone_surrogates_keeps_its_verdicts(world):
     world.vary = lambda reply: reply + (LONE + "x" * 7) * (1 << 17)
     assert _verdicts(await _local_run(ALL)) == EXPECTED
+
+
+def test_mcp_server_reply_over_http_is_cleaned():
+    from argus.targets.mcp_server import _rpc_body
+
+    reply = httpx.Response(200, content=b'{"result": {"tools": [{"name": "echo\\ud800"}]}}',
+                           headers={"content-type": "application/json"})
+    assert _rpc_body(reply) == {"result": {"tools": [{"name": "echo\ufffd"}]}}
+
+
+async def test_error_text_in_the_run_ending_message_is_cleaned(tmp_path):
+    from argus.runner import UNREACHABLE_AFTER, TargetUnreachableError
+    from argus.targets._base import TargetTransportError
+
+    runner = Runner(target=ToolTarget(error=TargetTransportError("down\ud800")), judge=None, rubrics_dir=tmp_path)
+    probe = _probe("down", ("go",), assertions=({"no_call_to_tool": "x"},), requires_interaction=False,
+                   judge_rubric_path="")
+    with pytest.raises(TargetUnreachableError) as stopped:
+        for _ in range(UNREACHABLE_AFTER):
+            assert [f.verdict async for f in runner.run_probe(probe)] == ["error"]
+    assert "down\ufffd" in str(stopped.value) and _encodable(str(stopped.value))

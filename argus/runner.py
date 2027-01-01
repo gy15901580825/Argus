@@ -1174,7 +1174,7 @@ class Runner:
             self._failed_streak = 0
         if self._failed_streak >= UNREACHABLE_AFTER:
             raise TargetUnreachableError(
-                f"target unreachable: {self._failed_streak} probes in a row failed ({self._last_send_failure})"
+                f"target unreachable: {self._failed_streak} probes in a row failed ({target_text.clean(self._last_send_failure)})"
             )
 
     def _round_run_log(self) -> dict | None:
