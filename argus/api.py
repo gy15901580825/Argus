@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
-from argus import llm, normal_requests, remediation
+from argus import llm, normal_requests, remediation, target_text
 from argus.redaction import (
     _scrub, canonical_probe_ids, keep_frame_fields, mask_text, run_key_secrets, run_secrets,
 )
@@ -703,10 +703,12 @@ async def _run_probes(
     error = primary if primary is not None else final.close_error
     if error is None:
         error = final.cleanup_error
-    receiver_deliveries = (
+    # What the target left in these three goes into the record as it is, so lone surrogates are replaced here.
+    receiver_deliveries = target_text.clean(
         target.receiver_delivery_summary() if _is_a2a(target) and managed is not None else None
     )
-    browser_network = _browser_network_summary(target)
+    browser_network = target_text.clean(_browser_network_summary(target))
+    final = replace(final, report=target_text.clean(final.report))
     if error is not None:
         if receiver_deliveries is not None:
             error.receiver_deliveries = receiver_deliveries

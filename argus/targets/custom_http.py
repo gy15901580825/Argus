@@ -26,6 +26,7 @@ from argus.cost_signal import Reply, call_cost
 from argus.targets._base import ProbeNotApplicable, Target, TargetBlockedError, TargetTransportError, Turn
 from argus.targets._template import compile_template, render
 from argus.documents import Document
+from argus import target_text
 
 LEGACY_TRANSPORT_FIELDS = frozenset(
     {
@@ -278,7 +279,7 @@ class CustomHTTPTarget(Target):
                     raise TargetTransportError(
                         "mapping_error: missing server session ID"
                     )
-                self._session_id = str(session_id)
+                self._session_id = target_text.clean(str(session_id))
             try:
                 self._set_run_log(result.as_dict()["metadata"])
             except (ValueError, TypeError):

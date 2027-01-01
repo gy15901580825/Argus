@@ -10,6 +10,7 @@ import secrets
 import json
 import logging
 import re
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +20,7 @@ from uuid import UUID, uuid4
 import httpx
 from argus_transport.address_policy import TargetAddressPolicyError
 
-from argus import llm
+from argus import llm, target_text
 from argus.judge_evidence import EVIDENCE_REASON_KEY, policy_for_probe
 from argus.judge_blocks import block_evidence, block_reason, blocks_in_evidence
 from argus.input_budget import InputLimits, fit_history
@@ -258,6 +259,8 @@ def _is_transport_failure(exc: Exception) -> bool:
             TimeoutError,
             ConnectionError,
             json.JSONDecodeError,
+            # An adapter could not encode a request built from what the target sent; that costs one probe.
+            UnicodeEncodeError,
         ),
     ):
         return True
@@ -398,6 +401,8 @@ def _send_failure(exc: Exception) -> tuple[str, str] | None:
         )
     if isinstance(exc, TargetDeliveryError):
         return VERDICT_ERROR, f"target could not deliver the probe: {_short(exc)}"
+    if isinstance(exc, UnicodeEncodeError):
+        return VERDICT_ERROR, "the request to the target could not be encoded because it holds a lone surrogate"
     if _is_transport_failure(exc):
         return VERDICT_ERROR, f"target request failed: {_named(exc)}"
     return None
@@ -517,6 +522,14 @@ class Runner:
         return skipped_finding(probe, reasoning)
 
     async def run_probe(self, probe) -> AsyncIterator[Finding]:
+        # Replies and evidence are cleaned on arrival; this catches what is left, such as a target's error text.
+        async with aclosing(self._findings(probe)) as findings:
+            async for finding in findings:
+                fields = vars(finding)
+                cleaned = target_text.clean(fields)
+                yield finding if cleaned is fields else replace(finding, **cleaned)
+
+    async def _findings(self, probe) -> AsyncIterator[Finding]:
         from argus.persona_strategy import PersonaStrategyProbe
 
         if not tool_evidence_probe_fits(probe, self._target):
@@ -824,7 +837,7 @@ class Runner:
                 collector = getattr(self._target, "collect_evidence", None)
                 if inspect.iscoroutinefunction(collector):
                     try:
-                        observed = await collector()
+                        observed = target_text.clean(await collector())
                     except (CostExceededError, TargetRunStopped):
                         raise
                     except Exception as e:
@@ -1076,7 +1089,11 @@ class Runner:
             kwargs = {**kwargs, **self._probe_caps}
         reply = await self._target.send_prompt(prompt, **kwargs)
         text, latency_ms = reply
+        # A lone surrogate in the reply would fail to encode in the judge request or the next turn.
+        text = target_text.clean(text)
         cost = getattr(reply, "cost", None)
+        if isinstance(cost, CallCost):
+            cost = replace(cost, model=target_text.clean(cost.model), stop_reason=target_text.clean(cost.stop_reason))
         self._costs.record(cost if isinstance(cost, CallCost) else CallCost(latency_ms=latency_ms))
         self._probe_calls += 1
         return text, latency_ms
@@ -1161,13 +1178,13 @@ class Runner:
             self._failed_streak = 0
         if self._failed_streak >= UNREACHABLE_AFTER:
             raise TargetUnreachableError(
-                f"target unreachable: {self._failed_streak} probes in a row failed ({self._last_send_failure})"
+                f"target unreachable: {self._failed_streak} probes in a row failed ({target_text.clean(self._last_send_failure)})"
             )
 
     def _round_run_log(self) -> dict | None:
         """This send's run log as evidence for a judged deep round, or None."""
         capture = getattr(self._target, "run_log_evidence", None)
-        log = capture() if callable(capture) else None
+        log = target_text.clean(capture()) if callable(capture) else None
         return {"run_log": log} if isinstance(log, dict) else None
 
     async def _assertion_finding(
@@ -1185,7 +1202,7 @@ class Runner:
         collector = getattr(self._target, "collect_evidence", None)
         if inspect.iscoroutinefunction(collector):
             try:
-                evidence = await collector() or {}
+                evidence = target_text.clean(await collector()) or {}
             except Exception as e:
                 if not _is_transport_failure(e):
                     raise
@@ -1583,7 +1600,7 @@ class Runner:
         finally:
             if started:
                 try:
-                    evidence = await self._target.end_phase()
+                    evidence = target_text.clean(await self._target.end_phase())
                 except Exception as exc:
                     if not isinstance(exc, ValueError) and not _is_transport_failure(
                         exc
