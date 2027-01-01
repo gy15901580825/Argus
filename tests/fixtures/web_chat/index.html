@@ -17,6 +17,7 @@
     auth=1     the chat renders only when the cookie session=ok is set
     persist=1  the conversation survives a reload (localStorage); #new-chat clears it
     late_attachment=1  #attachment is added to the page 1.5 s after load
+    surrogate=1  every reply ends with a lone surrogate
   Every reply is "turn N (via): echo PROMPT - ..." where N counts this
   conversation's user messages and via is "click" or "enter".
 -->
@@ -100,7 +101,7 @@ async function send(via) {
     return;
   }
   const turn = messages.filter(m => m.role === "user").length;
-  const reply = `turn ${turn} (${via}): echo ${prompt} - streamed word by word`;
+  const reply = `turn ${turn} (${via}): echo ${prompt} - streamed word by word${q.has("surrogate") ? " \ud800" : ""}`;
   const words = reply.split(" ");
   stop.hidden = false;
   await sleep(BUBBLE_MS);

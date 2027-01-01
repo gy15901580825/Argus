@@ -419,15 +419,17 @@ def test_a_lone_surrogate_in_the_credentials_does_not_raise():
     assert "pa\ud800ss-55" in run_secrets(_spec(SURROGATE))
 
 
-def test_a_lone_surrogate_ends_the_stream_with_an_event(world, server, monkeypatch):  # noqa: F811
+def test_a_lone_surrogate_errors_the_probe_and_the_stream_ends_normally(world, server, monkeypatch):  # noqa: F811
     monkeypatch.setattr(api, "build_target", build_target)
     body = json.dumps({"target": _spec(SURROGATE), "probe_ids": [world.probes[0].id]})
     response = httpx.post(server + "/redteam/run", content=body, headers={"Content-Type": "application/json"},
                           timeout=30)
     assert response.status_code == 200
     events = frames(response)
-    # The client refuses the URL, as it does without masking; the stream says so.
-    assert events[-1][0] == "error" and events[-1][1]["type"] == "UnicodeEncodeError"
+    # The client refuses the URL, as it does without masking; that costs the probe, and the finding says so.
+    assert events[-1][0] == "end"
+    assert [(e[1]["verdict"], "could not be encoded" in e[1]["reasoning"]) for e in events if "verdict" in e[1]] == [
+        ("error", True)]
     assert "pa\\ud800ss-55" not in response.text and "us\\ud800er-55" not in response.text
 
 

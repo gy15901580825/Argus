@@ -131,7 +131,8 @@ async def stdio_streams(server: StdioServer, *, line_max: int) -> AsyncIterator[
                             item = exc
                             # The strict parse refuses a lone surrogate, which would hide the whole message.
                             try:
-                                loaded = json.loads(line)
+                                # Decoded strictly, so nothing else the strict parse refuses gets in.
+                                loaded = json.loads(line.decode("utf-8"))
                                 if (cleaned := target_text.clean(loaded)) is not loaded:
                                     item = SessionMessage(mcp_types.jsonrpc_message_adapter.validate_python(
                                         cleaned, by_name=False))

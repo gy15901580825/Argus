@@ -22,12 +22,15 @@ def _rebuilt(source: Any, parts: list) -> Any:
         return parts
     if isinstance(source, tuple):
         return tuple(parts)
+    keys = parts[0::2]
+    # A key that needed no change keeps its name, wherever it stands; only a cleaned key can get a suffix.
+    kept = {new for old, new in zip(source, keys) if new is old}
     out: dict = {}
     taken: dict = {}
-    for key, value in zip(parts[0::2], parts[1::2]):
+    for old, key, value in zip(source, keys, parts[1::2]):
         base = key
         # Two keys that differed only by a surrogate: keep both values. A counter, so many collisions stay linear.
-        while key in out:
+        while key is not old and (key in out or key in kept):
             taken[base] = taken.get(base, 0) + 1
             key = f"{base}\ufffd{taken[base]}"
         out[key] = value

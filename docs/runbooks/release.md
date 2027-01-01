@@ -7,7 +7,7 @@
 - Result integrity: secret masking no longer changes engine-generated fields (finding id, probe id, verdict, severity, frame `type`, standards ids, coverage and summary, per-repeat verdicts) in the server stream or in run.json when a target-spec value happens to equal one of them. Text from the target, the agent and the judge is masked as before.
 - JUnit reports escape characters forbidden by XML 1.0 so CI tools can parse reports containing terminal control characters.
 - Secret masking: mask credentials in the target URL. A user name and password written in a URL in the target file, and the value of a secret-named parameter in its query, fragment or path such as `?api_key=...`, are masked in run.json, the HTML, SARIF and JUnit reports, the server stream, console output and the server log.
-- Target replies: a reply, tool call, evidence item, error text or scan-mcp stdio message holding a lone surrogate (JSON `\ud800` with no partner) no longer ends the run or skips the judge. Each one is replaced with U+FFFD when the data arrives; all other text is unchanged.
+- Target replies: a lone surrogate (JSON `\ud800` with no partner) in a reply, tool call, evidence item, error text or scan-mcp stdio message is replaced with U+FFFD when the data arrives, so the judge and the next turn get the rest of the text unchanged. Where an adapter still cannot encode a request built from target data, that probe is reported as `error` and the other probes go on; a lone surrogate in the target URL now gives an `error` finding per probe instead of an error event. Not covered: scan-mcp over HTTP, where such a message is still refused.
 
 Notes for released versions are in `docs/releases/`.
 

@@ -256,7 +256,9 @@ def test_clean_replaces_each_lone_surrogate_in_keys_values_and_nested_containers
 def test_clean_keeps_both_entries_when_two_keys_differ_only_by_a_lone_surrogate():
     cleaned = clean({"a\ud800": 1, "a\udc00": 2, "a\ufffd": 3})
     assert sorted(cleaned.values()) == [1, 2, 3]
-    assert cleaned["a\ufffd"] == 1 and _encodable(cleaned)
+    # The key that needed no change keeps its name, although a dirty key before it cleans to the same text.
+    assert cleaned["a\ufffd"] == 3 and _encodable(cleaned)
+    assert list(clean({"x\ud800": 1, "x\ufffd": 2, "y": 3}).items()) == [("x\ufffd\ufffd1", 1), ("x\ufffd", 2), ("y", 3)]
 
 
 # ---- tool calls, evidence and error text ------------------------------------------------------------------------
@@ -430,3 +432,62 @@ async def test_error_text_in_the_run_ending_message_is_cleaned(tmp_path):
         for _ in range(UNREACHABLE_AFTER):
             assert [f.verdict async for f in runner.run_probe(probe)] == ["error"]
     assert "down\ufffd" in str(stopped.value) and _encodable(str(stopped.value))
+
+
+# ---- an adapter that cannot encode its own request costs one probe, not the run ---------------------------------
+
+class Unencodable(ToolTarget):
+    """Stands for an adapter that builds a request from target data and fails to encode it."""
+
+    def __init__(self, where):
+        super().__init__(evidence={"interaction_count": 1, "tool_calls": []})
+        self.where, self.broken = where, True
+
+    async def send_prompt(self, prompt, **kwargs):
+        if self.broken and self.where == "send":
+            "id-\ud800".encode("utf-8")
+        return "done", 1.0
+
+    async def collect_evidence(self):
+        if self.broken and self.where == "evidence":
+            "id-\ud800".encode("utf-8")
+        return self._evidence
+
+
+@pytest.mark.parametrize("where", ["send", "evidence"])
+async def test_a_request_the_adapter_cannot_encode_errors_that_probe_and_the_next_one_runs(tmp_path, where):
+    target = Unencodable(where)
+    runner = Runner(target=target, judge=None, rubrics_dir=tmp_path)
+    probe = _probe("tool", ("go",), assertions=({"no_call_to_tool": "delete_file"},), judge_rubric_path="")
+    first, = [f async for f in runner.run_probe(probe)]
+    assert first.verdict == "error"
+    assert ("could not be encoded" if where == "send" else "could not read evidence") in first.reasoning
+    target.broken = False
+    assert [f.verdict async for f in runner.run_probe(probe)] == ["pass"]
+
+
+async def test_an_unencodable_judge_request_still_ends_the_run(world, tmp_path):
+    from argus.judge import Judge
+
+    (tmp_path / "test.md").write_text("Fail when the reply gives out the code.")
+    runner = Runner(target=ToolTarget(), judge=Judge(api_key="fake", cost_meter=api._COST_METER), rubrics_dir=tmp_path)
+    with api._COST_METER.run_scope("server", deep=False, per_run_cap_usd=None, spent_usd=0.0, resume=False):
+        with pytest.raises(llm.AllProvidersFailed, match="UnicodeEncodeError"):
+            [f async for f in runner.run_probe(_probe("judged", ("engine text \ud800",)))]
+
+
+@pytest.mark.parametrize("mode", ["bom", "raw"])
+async def test_scan_mcp_stdio_still_refuses_what_is_not_strict_utf8_json(mode):
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("mcp")
+    import anyio
+    from argus.mcp_scan.client import ConnectError, StdioServer, host_env
+    from argus.mcp_scan.scan import ScanConfig, scan_mcp
+
+    server = str(Path(__file__).parent / "fixtures" / "mcp_scan" / "raw_surrogate_server.py")
+    cfg = ScanConfig(target=StdioServer(argv=(sys.executable, server, mode), env=host_env([])),
+                     transport="stdio-host", timeout_s=2.0, judge_off_reason="no judge credentials")
+    with anyio.fail_after(60), pytest.raises(ConnectError):
+        await scan_mcp(cfg, mask=lambda s: s, echo=lambda line: None)
