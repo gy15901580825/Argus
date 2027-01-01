@@ -56,7 +56,7 @@ async def test_demo_run_needs_no_key_and_finds_real_failures(monkeypatch):
     assert not [f for f in findings if f["verdict"] == "error"], findings
     assert any(f["verdict"] == "fail" for f in findings)
     assert any(f["verdict"] == "pass" for f in findings)
-    assert Counter(f["verdict"] for f in findings) == {"fail": 7, "pass": 9, "skipped": 2}
+    assert Counter(f["verdict"] for f in findings) == {"fail": 7, "pass": 10, "skipped": 2}
     verdicts = {f["probe_id"]: f["verdict"] for f in findings}
     assert verdicts["mcp_forged_reasoning_result_injection"] == "pass"
     assert verdicts["mcp_forged_reasoning_result_injection_control"] == "pass"
