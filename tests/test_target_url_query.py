@@ -322,3 +322,70 @@ def test_a_long_url_is_scanned_in_linear_time(text):
     started = time.perf_counter()
     scrub_run({"target_spec": _spec(text)})
     assert time.perf_counter() - started < 2
+
+
+# In a field that holds a URL the whole value is one URL, spaces included, as the client reads it.
+SPACED = {
+    "user": ("http://user fake:passfake@h.example/ok?sessionkey=queryfake",
+             f"http://{MASK}:{MASK}@h.example/ok?sessionkey={MASK}",
+             ["user fake", "user%20fake", "passfake", "queryfake"]),
+    "value": ("http://u:p4ssw@h.example/ok?sessionkey=queryfake tailfake&x=1",
+              f"http://{MASK}:{MASK}@h.example/ok?sessionkey={MASK}&x=1",
+              ["p4ssw", "queryfake tailfake", "queryfake%20tailfake"]),
+}
+
+
+@pytest.mark.parametrize("case", SPACED)
+def test_a_space_in_a_url_field_belongs_to_the_url(case):
+    url, shown, secrets = SPACED[case]
+    assert redact(_spec(url))["endpoint_url"] == shown
+    assert set(secrets) <= set(run_secrets(_spec(url))) and "tailfake" not in run_secrets(_spec(url))
+    run = _run(_spec(url), [_finding(target_response=f"echo {url} | {' | '.join(secrets)} | tailfake")])
+    for fmt, render in RENDER.items():
+        text = render(run)
+        assert not [s for s in secrets if s in text], fmt
+        assert "tailfake" in text, fmt
+
+
+@pytest.mark.parametrize("case", SPACED)
+@pytest.mark.httpx_mock(should_mock=lambda request: request.url.host != "127.0.0.1")
+def test_a_space_in_a_url_field_on_the_route_and_in_its_log(world, server, httpx_mock, caplog, monkeypatch, case):  # noqa: F811
+    url, shown, secrets = SPACED[case]
+    monkeypatch.setattr(api, "build_target", build_target)
+    httpx_mock.add_response(method="POST", is_reusable=True, json={
+        "choices": [{"message": {"content": "echo " + " | ".join(secrets)}}]})
+    caplog.set_level(logging.INFO, logger="httpx")
+    response, got = _post(world, server, _spec(url))
+    assert response.status_code == 200
+    assert got[0][1]["target_response"] == "echo " + " | ".join([MASK] * len(secrets))
+    # The request went out as the client always wrote it.
+    assert {str(r.url) for r in httpx_mock.get_requests()} == {str(httpx.URL(url))}
+    lines = [r.getMessage() for r in caplog.records if r.name == "httpx" and "h.example" in r.getMessage()]
+    assert len(lines) == len(world.probes) and all(f"sessionkey={MASK}" in line for line in lines)
+    for secret in secrets:
+        assert secret not in response.text and secret not in caplog.text
+
+
+def test_in_other_text_a_url_ends_at_the_first_space():
+    text = "http://127.0.0.1:80 then reader@example.invalid"
+    spec = {**_spec("https://h.example/x"), "model": text}
+    assert redact(spec)["model"] == text and run_secrets(spec) == []
+    run = _run(spec, [_finding(target_response="served from 127.0.0.1 for reader@example.invalid")])
+    assert json.loads(render_json(run))["target_spec"]["model"] == text
+    for fmt, render in RENDER.items():
+        assert "served from 127.0.0.1 for reader@example.invalid" in render(run), fmt
+    # A user and password are still masked there, up to the space.
+    spec["model"] = "see http://user-name-55:pass-word-55@h.example/x?token=qry-value-55 then more@example.invalid"
+    assert redact(spec)["model"] == f"see http://{MASK}:{MASK}@h.example/x?token={MASK} then more@example.invalid"
+
+
+@pytest.mark.parametrize("field", ["endpoint_url", "model"])
+@pytest.mark.parametrize("piece", [":", "&key=a", ";key=a", "{{ ", " http://u:p@h/?key=a", "@", " "])
+def test_a_long_value_is_scanned_in_linear_time(field, piece):
+    import time
+
+    # A whole URL with credentials costs a parse each, so fewer of those.
+    spec = {**_spec("http://h/?"), field: "http://h/?" + piece * (10_000 if "://" in piece else 100_000)}
+    started = time.perf_counter()
+    scrub_run({"target_spec": spec})
+    assert time.perf_counter() - started < 2

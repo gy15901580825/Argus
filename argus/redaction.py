@@ -103,8 +103,6 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
         _strings(value, masked)
 
 
-# A value that starts with a URL: a user and password with a ":" between them may hold spaces, which the client accepts.
-_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s:]*:[^/?#]*@(?:\{\{[^{}]*\}\}|\S)*)")
 # A host with no port, a numeric port or a placeholder for one; in brackets for IPv6.
 _HOST_PORT = re.compile(r"(?:[^:]*|\[[^\]]*\])(?::(?:\d*|\$\{[^{}]*\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
 # A URL, with a {{ template }} kept whole so that a space inside one does not end the URL.
@@ -165,9 +163,13 @@ def _mask_url_params(url: str, masked: list[str]) -> str:
     return head + path + mark + _mask_params(query, _secret_param) + hash_ + _mask_params(fragment, _secret_param)
 
 
-def _mask_url_credentials(text: str, masked: list[str]) -> str:
+def _is_url_key(key: Any) -> bool:
+    return isinstance(key, str) and (key in ("url", "upstream") or key.endswith("_url"))
+
+
+def _mask_url_credentials(text: str, masked: list[str], whole: bool = False) -> str:
     """Mask the user, password and secret-named parameters of each URL in `text`; `masked` gets each in every form
-    a target may repeat."""
+    a target may repeat. `whole`: the text is the value of a URL field."""
     def one(url: str) -> str:
         clean = _mask_url_params(url, masked)
         try:
@@ -204,9 +206,16 @@ def _mask_url_credentials(text: str, masked: list[str]) -> str:
 
     if "://" not in text:
         return text
-    first = _SPACED_URL.match(text)
-    head = text[:first.start(1)] + one(first.group(1)) if first else ""
-    return head + _URL.sub(lambda m: one(m.group()), text[first.end() if first else 0:])
+    url = text.strip()
+    if whole and _URL.match(url):
+        # The client reads the whole value as one URL, spaces included; nothing here guesses where it ends.
+        shown = one(url)
+        if shown == MASK:
+            _URL.sub(lambda m: one(m.group()), url)
+            return MASK
+        # A second URL after a space is still masked.
+        text = text.replace(url, shown, 1)
+    return _URL.sub(lambda m: one(m.group()), text)
 
 
 def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
@@ -239,7 +248,7 @@ def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[s
         if isinstance(value, list):
             return [walk(v, path) for v in value]
         if isinstance(value, str):
-            return _mask_url_credentials(value, masked)
+            return _mask_url_credentials(value, masked, bool(path) and _is_url_key(path[-1]))
         return value
     result = walk(spec)
     if spec.get("testbed_url") == "managed" and (
