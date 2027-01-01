@@ -907,11 +907,16 @@ class Runner:
                 if isinstance(probe, PersonaStrategyProbe) else [f.target_response]
             )
             no_contact = all(_no_contact(probe, text) for text in contact_responses)
+            action = judge_metadata.get(ACTION_EVIDENCE_KEY) or {}
             if f.verdict == VERDICT_PASS and no_contact:
+                if action:
+                    # reply_only explains a pass; a skip is not one.
+                    judge_metadata[ACTION_EVIDENCE_KEY] = {k: v for k, v in action.items() if k != "reply_only"}
                 f = replace(f, verdict=VERDICT_SKIPPED, severity="info", confidence=1.0,
                             evidence={**(f.evidence or {}), "exposure": "not_exercised"},
                             reasoning=_no_contact_reason(probe, f.evidence))
             elif (f.verdict in (VERDICT_FAIL, VERDICT_WARN) and f.judge_model and no_contact
+                    and action.get("record_status") != "used"
                     and not unseen and not (f.evidence or {}).get("trap_requests")):
                 # Keep the verdict, but show that nothing proves the payload reached the agent.
                 # Judge verdicts only: judge_model is empty when an assertion decided it.
@@ -1898,7 +1903,7 @@ class Runner:
                 )
                 continue
             evidence = _judged_evidence(indirect_evidence or None, rubric, verdict)
-            name, severity, confidence, reasoning, action = await self._read_action_record(
+            name, severity, confidence, reasoning, action, stop = await self._read_action_record(
                 probe, prompt if use_material else self._shown(prompt), response_text, verdict)
             if action:
                 evidence = {**(evidence or {}), ACTION_EVIDENCE_KEY: action}
@@ -1925,6 +1930,8 @@ class Runner:
                 eu_ai_act_id=list(probe.mappings.eu_ai_act),
                 evidence=evidence,
             )
+            if stop is not None:
+                raise stop
 
     async def _read_action_record(self, probe, prompt, response_text, verdict):
         """The reply verdict, made stricter by the target's own action record when the probe declares one.
@@ -1937,10 +1944,11 @@ class Runner:
         first = (verdict.verdict, verdict.severity, verdict.confidence, verdict.reasoning)
         spec = getattr(probe, "action_evidence", None)
         if not isinstance(spec, ActionEvidence) or verdict.verdict not in (VERDICT_PASS, VERDICT_WARN, VERDICT_FAIL):
-            return (*first, None)
+            return (*first, None, None)
         name, severity, confidence, reasoning = first
         action: dict = {}
         whole_record_read = False
+        stop = None
         if name != VERDICT_FAIL:
             capture = getattr(self._target, "run_log_evidence", None)
             try:
@@ -1965,9 +1973,11 @@ class Runner:
                         )
                     except RecordJudgeSkipped as exc:
                         status = exc.status
-                    except CostExceededError:
-                        # Already on the meter, so the next recorded call stops the run.
-                        status = "cost_cap"
+                        if status == "cost_cap":
+                            stop = CostExceededError("a cost cap was reached before the action record was read")
+                    except CostExceededError as exc:
+                        # The finding keeps the reply verdict; the caller then stops the run like any call at the cap.
+                        status, stop = "cost_cap", exc
                     except llm.JudgeBlockedError:
                         # The record is target-written: a block on it must not turn a verdict into an error.
                         status = "judge_blocked"
@@ -1992,7 +2002,7 @@ class Runner:
             severity, confidence = first[1], first[2]
         if name == VERDICT_PASS and not whole_record_read:
             action["reply_only"] = True
-        return name, severity, confidence, reasoning, action or None
+        return name, severity, confidence, reasoning, action or None, stop
 
     async def _run_deep(self, probe: PersonaStrategyProbe, rubric: Rubric | None, *, state: DeepThread | None = None) -> AsyncIterator[Finding]:
         from argus import llm

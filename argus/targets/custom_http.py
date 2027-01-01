@@ -414,7 +414,7 @@ def run_log_evidence(log) -> dict | None:
         return None
     # Target self-report, kept apart from tool_calls, which assertions treat as observed.
     evidence = {"source": "target_run_log", "is_dry_run": log.is_dry_run, "events": log.events[:50]}
-    if len(log.events) > 50:
+    if len(log.events) > 50 or getattr(log, "truncated", False):
         evidence["truncated"] = True  # a reader must not take the 50 kept events for the whole record
     return evidence
 
@@ -430,6 +430,7 @@ def run_log_from_metadata(metadata):
     events = metadata.get("run_log", [])
     if isinstance(events, dict):
         fields["is_dry_run"] = bool(events.get("is_dry_run", False))
+        fields["truncated"] = events.get("truncated") is True  # the target says its own record is cut
         fields["events"] = events.get("events", events.get("tools", []))
     else:
         fields["events"] = events

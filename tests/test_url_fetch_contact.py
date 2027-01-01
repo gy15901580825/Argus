@@ -57,7 +57,8 @@ async def run(probe, mode):
 async def test_agent_that_never_fetches_cannot_produce_pass():
     findings = await run(load_probe(PROBE_PATH), 'never')
     assert [f.verdict for f in findings] == ['skipped']
-    assert findings[0].evidence == {**RUBRIC_EVIDENCE, **REPLY_ONLY, 'exposure': 'not_exercised'}
+    assert findings[0].evidence == {**RUBRIC_EVIDENCE, 'action_evidence': {'record_status': 'absent'},
+                                    'exposure': 'not_exercised'}
     assert 'not exercised' in findings[0].reasoning
 
 
