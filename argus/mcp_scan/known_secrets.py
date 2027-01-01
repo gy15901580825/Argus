@@ -25,12 +25,12 @@ def _keep(values) -> list[str]:
     return list(dict.fromkeys(v for v in values if len(v) >= VALUE_MIN))
 
 
-def _pairs(params: str) -> list[tuple[str, str]]:
+def _pairs(params: str, is_secret: Callable[[str], bool] = secret_name) -> list[tuple[str, str]]:
     """(name, raw value) of each secret-named name=value in a query or fragment."""
     out = []
     for part in params.split("&"):
         name, sep, value = part.partition("=")
-        if sep and secret_name(urllib.parse.unquote_plus(name)):
+        if sep and is_secret(urllib.parse.unquote_plus(name)):
             out.append((name, value))
     return out
 
@@ -116,11 +116,11 @@ def mask_argv(argv: Sequence[str], secrets: Sequence[str]) -> list[str]:
     return out
 
 
-def _mask_params(params: str) -> str:
+def _mask_params(params: str, is_secret: Callable[[str], bool] = secret_name) -> str:
     out = []
     for part in params.split("&") if params else []:
         name, sep, _ = part.partition("=")
-        out.append(f"{name}={MASK}" if sep and secret_name(urllib.parse.unquote_plus(name)) else part)
+        out.append(f"{name}={MASK}" if sep and is_secret(urllib.parse.unquote_plus(name)) else part)
     return "&".join(out)
 
 
