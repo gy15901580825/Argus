@@ -99,10 +99,11 @@ _HEADER_FLAG = re.compile(rf"""(?<![\w-])(?:-H|--header)[ \t=]*(?:\\?"{_HEADER_N
                           rf"|{_HEADER_NAME}(\S+))")
 _HEADER_ITEM = re.compile(rf"\s*{_HEADER_NAME}(.*)", re.S).fullmatch
 # In running text only a header name that can be nothing else: "the password: field is empty" is prose.
+# The name may follow a line break written as \r\n inside a string, and the value ends at the next one.
 _BARE_HEADER = re.compile(
-    r"(?<![\w-])((?:Proxy-)?Authorization|(?:Set-)?Cookie|(?:X-)?Api-?Key"
+    r"(?:(?<![\w-])|(?<=\\[nrt]))((?:Proxy-)?Authorization|(?:Set-)?Cookie|(?:X-)?Api-?Key"
     r"|X-[A-Za-z0-9-]{0,40}(?:Token|Key|Auth|Secret|Password))[ \t]*:[ \t]*"
-    r"""((?:(?:Basic|Bearer|Digest|Token|Negotiate)[ \t]+)?[^\s"',;]+(?:;[ \t]*[^\s"',;=]+=[^\s"',;]+)*)""", re.I)
+    r"""((?:(?:Basic|Bearer|Digest|Token|Negotiate)[ \t]+)?[^\s"',;\\]+(?:;[ \t]*[^\s"',;=\\]+=[^\s"',;\\]+)*)""", re.I)
 # The name only: the value is read after the name is known, so a flag without a value cannot swallow the next one.
 _OPTION = re.compile(r"(?<![\w-])--?([A-Za-z][\w.-]*)(?:=|[ \t]+)")
 _FLAG_ITEM = re.compile(r"--?([A-Za-z][\w.-]*)").fullmatch
@@ -111,9 +112,10 @@ _VARIABLE = re.compile(r"(?<![\w$.-])([A-Za-z_]\w*)=")
 _JSON_KEY = re.compile(r"""\\?["']([\w.-]{1,64})\\?["'][ \t]*:[ \t]*""")
 _JSON_VALUE = re.compile(r"""\\?"([^"\n]*)"|'([^'\n]*)'|([^\s"',}\]]+)""")
 _LITERALS = ("null", "true", "false", "None", "True", "False")
-# -u is a password only to curl: it means something else to git, sort and docker. curl must be the command word.
-_COMMAND = re.compile(r"[^\n;&|]+")
-_CURL = re.compile(r"""[\s"'($`]*(?:sudo[ \t]+)?(?:[\w.~/-]*/)?curl(?=[ \t])""").match
+# -u is a password only to curl: it means something else to git, sort and docker. It counts after the word curl
+# in the same command; a backslash before a line break continues the command.
+_COMMAND = re.compile(r"(?:\\(?:\r?\n|[\s\S])|[^\n;&|\\]|\\$)+")
+_CURL = re.compile(r"(?<![\w-])curl(?=[ \t])").search
 _CURL_USER = re.compile(r"""(?<![\w-])(?:-u|--user(?![\w-]))(?:=|[ \t]*)(?:\\?"([^"\n]*)"|'([^'\n]*)'|([^\s"']+))""")
 _NEXT_FLAG = re.compile(r"-[A-Za-z]|--.*", re.S).fullmatch
 _TEMPLATE = re.compile(r"<[^<>]*>|\{\{[^{}]*\}\}|\{\w+\}").fullmatch
@@ -203,16 +205,20 @@ def _mask_command(text: str, found: list[str]) -> str:
         text = _BARE_HEADER.sub(lambda m: _sub(m, 2, found, True), text)
         text = _named_values(_JSON_KEY, _JSON_VALUE, _secret_key, text, found)
     if "curl" in text:
-        text = _COMMAND.sub(
-            lambda c: (c.group()[:_CURL(c.group()).end()] + _CURL_USER.sub(
-                lambda m: _curl_user(m, found), c.group()[_CURL(c.group()).end():])
-                       if _CURL(c.group()) else c.group()), text)
+        def after_curl(command: re.Match) -> str:
+            word = _CURL(command.group())
+            if not word:
+                return command.group()
+            return command.group()[:word.end()] + _CURL_USER.sub(
+                lambda m: _curl_user(m, found), command.group()[word.end():])
+
+        text = _COMMAND.sub(after_curl, text)
     if "-" in text:
         text = _named_values(_OPTION, _VALUE, _secret_option, text, found)
     return _named_values(_VARIABLE, _VALUE, _secret_option, text, found) if "=" in text else text
 
 
-def _argument(first: Any, flag: str, item: str, found: list[str]) -> str:
+def _argument(curl: bool, flag: str, item: str, found: list[str]) -> str:
     """One item of a command logged as a list: the value of the flag before it, or text like any other."""
     if flag in ("-H", "--header"):
         header = _HEADER_ITEM(item)
@@ -221,7 +227,7 @@ def _argument(first: Any, flag: str, item: str, found: list[str]) -> str:
     name = _FLAG_ITEM(flag)
     if name and _secret_option(name.group(1)) and not _NEXT_FLAG(item):
         return _hidden(item, 0, len(item), found)
-    if flag in ("-u", "--user") and ":" in item and isinstance(first, str) and _CURL(first + " "):
+    if curl and flag in ("-u", "--user") and ":" in item:
         return item[:item.find(":") + 1] + _hidden(item, item.find(":") + 1, len(item), found)
     return _mask_command(item, found)
 
@@ -241,9 +247,13 @@ def _command_masked(value: Any, found: list[str]) -> Any:
     if isinstance(value, dict):
         return {k: _command_masked(v, found) for k, v in value.items()}
     if isinstance(value, list):
-        return [_argument(value[0], value[n - 1], v, found)
-                if n and isinstance(v, str) and isinstance(value[n - 1], str) and _decoded(v) is v
-                else _command_masked(v, found) for n, v in enumerate(value)]
+        out, curl = [], False
+        for n, v in enumerate(value):
+            out.append(_argument(curl, value[n - 1], v, found)
+                       if n and isinstance(v, str) and isinstance(value[n - 1], str) and _decoded(v) is v
+                       else _command_masked(v, found))
+            curl = curl or (isinstance(v, str) and bool(_CURL(v + " ")))
+        return out
     return value
 
 

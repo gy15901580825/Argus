@@ -101,7 +101,7 @@ These forms are replaced by `***` where they stand, whatever the value looks lik
 | A quoted secret-named key in text, also with escaped quotes | `curl -d '{"password":"..."}'` | the value; `null`, `true` and `false` stay |
 | A header argument with a credential name | `-H 'X-Api-Key: ...'`, `--header "Authorization: Bearer ..."` | the value; after `Authorization` the scheme word stays |
 | A credential header in running text | `401 for Authorization: Bearer ...`, `X-Auth-Token:...` | the value up to the next space, with its scheme word or cookie pairs |
-| The password of `curl -u` | `curl -u user:...`, `sudo /usr/bin/curl --user 'user:...'` | what follows the first colon, to the end of the argument |
+| The password of `curl -u` | `curl -u user:...`, `bash -c 'curl --user "user:..." ...'` | what follows the first colon, to the end of the argument |
 | An option whose name ends in a secret word | `--password ...`, `--token=...` | the value; after a space, a value that is itself a flag is not one |
 | A variable whose name ends in a secret word | `API_KEY=... ./run` | the value |
 | A command logged as a list | `["mysql", "--password", "..."]`, `["curl", "-H", "Authorization: Bearer ..."]` | the item after a secret-named flag, after `-H`, and after curl's `-u` |
@@ -117,9 +117,13 @@ Details of the rules:
   part of its name is a secret word (`X-Api-Key`, `X-Auth`). The same test is used after `-H` and under a
   `headers` key. In running text, without `-H`, only these names count: `Authorization`,
   `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `Api-Key`, `X-Api-Key`, and an `X-` name that ends in
-  `Token`, `Key`, `Auth`, `Secret` or `Password`. Prose such as `the password: field is empty` stays.
-- `-u` is read as a password only when `curl` is the command word of that command: at its start, after
-  `sudo`, with a path, or after a pipe.
+  `Token`, `Key`, `Auth`, `Secret` or `Password`. The name may follow a line break written as `\r\n`
+  inside a string, and the value ends at the next backslash. Prose such as `the password: field is
+  empty` stays.
+- `-u` is read as a password only after the word `curl` in the same command: `curl` as a whole word
+  followed by a space, also with a path, after `sudo`, `env` or `time`, or inside `bash -c '...'`. A
+  command ends at a line break, `;`, `&` or `|`; a backslash before a line break continues it.
+  `docker run -u 1000:1000 curl-image` is not a curl command.
 - A reference is not a value and stays: `$TOKEN`, `${TOKEN}`, `"$(cat file)"`, `@file`, and a placeholder
   such as `<token>` or `{{token}}`.
 

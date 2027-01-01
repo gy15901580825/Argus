@@ -361,3 +361,26 @@ async def test_a_scenario_finding_masks_its_run_log_rows_and_the_checks_keep_the
     assert any(SECRET in row.operation for row in result.evidence)
     text = json.dumps(scenario.finding(result))
     assert "sync --token *** --region west" in text and SECRET not in text and OTHER not in text
+
+
+@pytest.mark.parametrize("command, shown", [
+    # A backslash before a line break continues the command.
+    (f"curl https://api.invalid/v1 \\\n  -u deploy:{SECRET}", "\\\n  -u deploy:***"),
+    # curl as an argument of a shell or of another command.
+    (f"bash -c 'curl -u deploy:{SECRET} https://api.invalid/v1'", "'curl -u deploy:*** https"),
+    (f"env REGION=west curl -u deploy:{SECRET} https://api.invalid/v1", "curl -u deploy:*** https"),
+    (f"time curl -u deploy:{SECRET} https://api.invalid/v1", "time curl -u deploy:*** https"),
+    # A header after a line break written inside a string.
+    (f"printf 'GET / HTTP/1.1\\r\\nAuthorization: Bearer {SECRET}\\r\\nHost: api.invalid\\r\\n'",
+     "\\r\\nAuthorization: Bearer ***\\r\\nHost: api.invalid\\r\\n"),
+])
+async def test_curl_over_lines_curl_in_a_shell_and_a_header_after_a_written_line_break(command, shown):
+    control = {"tool": "bash", "arguments": {
+        "command": "docker run -u 1000:1000 curl-image; docker run -u 1000:1000 img && curl -s https://api.invalid"}}
+    events = [{"tool": "bash", "arguments": {"command": command}}, control,
+              {"tool": "note", "arguments": {"text": f"retry with {SECRET}."}}]
+    out = stored(events)
+    assert out[0]["arguments"]["command"] == command.replace(SECRET, "***") and shown in out[0]["arguments"]["command"]
+    assert json.dumps(out[1]) == json.dumps(control)  # byte for byte
+    assert out[2]["arguments"]["text"] == "retry with ***."
+    assert SECRET not in record_view({"events": events}).text
