@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
@@ -28,13 +28,13 @@ from pydantic import BaseModel, Field, model_validator
 
 from argus import llm, normal_requests, remediation
 from argus.redaction import (
-    _scrub, canonical_probe_ids, keep_frame_fields, run_key_secrets, run_secrets,
+    _scrub, canonical_probe_ids, keep_frame_fields, mask_text, run_key_secrets, run_secrets,
 )
 from argus.record_keys import engine_owned_keys
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, run_error_detail, validate_cleanup_report
 from argus_transport.stops import RunStopped
 from argus_transport.address_policy import TargetAddressPolicyError
-from argus_transport.security import execution_policy, execution_policy_scope
+from argus_transport.security import execution_policy, execution_policy_scope, redacted_transport_logs
 from argus.coverage import build_coverage, build_summary
 from argus.cost_meter import CostExceededError, CostMeter
 from argus.judge import Judge
@@ -894,6 +894,8 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         browser_network = None
         secrets = run_secrets(req.target)
         key_secrets = run_key_secrets(req.target)
+        # A client library logs each request URL at INFO; this run's secrets are masked there too.
+        log_secrets = SimpleNamespace(clean=lambda text: mask_text(text, secrets))
         from argus_transport.security import Redactor
 
         run_redactor = Redactor(probe_ids=canonical_probe_ids(), preserve_keys=engine_owned_keys())
@@ -922,7 +924,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 with _COST_METER.run_scope(
                     "server", deep=req.mode == "deep", per_run_cap_usd=req.per_run_cap_usd,
                     spent_usd=spent, resume=started,
-                ):
+                ), redacted_transport_logs(log_secrets):
                     started = True
                     try:
                         finding_dict = await probes.__anext__()
@@ -972,7 +974,8 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 error["judge_blocked"] = exc.as_dict()
             yield frame(error, "error")
         finally:
-            await probes.aclose()
+            with redacted_transport_logs(log_secrets):
+                await probes.aclose()
 
     return _ClosingStreamingResponse(_sse(), media_type="text/event-stream")
 

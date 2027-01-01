@@ -123,7 +123,9 @@ def _mask_url_credentials(text: str, masked: list[str]) -> str:
             return url  # a record that is already masked
         sent = f"{unquote(user)}:{unquote(password)}"  # what HTTP Basic authentication encodes
         for part in (user, password, userinfo, sent):
-            masked.extend((part, unquote(part), quote(unquote(part), safe="")))
+            # The last form is the one a client library writes: sub-delimiters and ":" left as they are.
+            masked.extend((part, unquote(part), quote(unquote(part), safe=""),
+                           quote(unquote(part), safe="!$&'()*+,;=:")))
         masked.extend(base64.b64encode(pair.encode()).decode() for pair in (sent, f"{user}:{password}"))
         if broken:
             # No telling where the credentials end, and an error may name one piece of the password.

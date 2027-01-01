@@ -2,16 +2,20 @@
 
 import base64
 import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 import httpx
 import pytest
 from click.testing import CliRunner
 
+from argus import api
 from argus.cli import reports
 from argus.cli.__main__ import main
 from argus.cli.run_json import MASK, render_json, scrub_run
 from argus.redaction import run_key_secrets, run_secrets
+from argus.targets import build_target
 from test_masking_keeps_engine_fields import (  # noqa: F401  (fixtures)
     BASE_SPEC, Target, _finding, _run, comparable, world,
 )
@@ -275,3 +279,30 @@ def test_console_error_shows_no_credentials(tmp_path, httpx_mock):
     assert "cannot reach" in result.output
     for name, form in FORMS.items():
         assert form not in result.output, name
+
+
+# The loopback server under test is reached for real; the target's host stays mocked.
+@pytest.mark.httpx_mock(should_mock=lambda request: request.url.host != "127.0.0.1")
+def test_server_log_shows_no_credentials_for_two_runs_at_once(world, server, httpx_mock, caplog, monkeypatch):  # noqa: F811
+    other_user, other_word = "other-user-9q2m", "other-w0rd!9q2m"
+    other = f"https://{other_user}:{other_word}@{REST}"
+    monkeypatch.setattr(api, "build_target", build_target)  # the real client, so the library writes its own log line
+    httpx_mock.add_response(method="POST", json=_ok_json(), is_reusable=True)
+    caplog.set_level(logging.INFO, logger="httpx")
+    with ThreadPoolExecutor(2) as pool:
+        for response, _ in pool.map(lambda url: _post(world, server, _spec(url)), [URL, other]):
+            assert response.status_code == 200
+    # Each request still went out with its credentials.
+    sent = {(str(r.url), r.headers["Authorization"]) for r in httpx_mock.get_requests()}
+    assert sent == {(URL, f"Basic {BASIC}"),
+                    (other, "Basic " + base64.b64encode(f"{other_user}:{other_word}".encode()).decode())}
+    lines = [r.getMessage() for r in caplog.records if r.name == "httpx" and REST in r.getMessage()]
+    assert len(lines) == 2 * len(world.probes)
+    assert set(lines) == {f'HTTP Request: POST https://{MASK}@{REST} "HTTP/1.1 200 OK"'}
+    for form in (*FORMS.values(), other_user, other_word):
+        assert form not in caplog.text
+
+
+def test_the_form_a_client_library_logs_is_a_secret():
+    # A client encodes the space and leaves "!" and "$" as they are.
+    assert "zq9x%20b!c$d" in run_secrets(_spec("https://user-name-55:zq9x b!c$d@h.example/x"))
