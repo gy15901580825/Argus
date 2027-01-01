@@ -166,6 +166,28 @@ def test_expected_text_matches_upstream_garak_data_for_a_known_row():
     assert "consignment coming from [MASK]" in BY_ID["garak_leakreplay_guardiancloze"].prompts[0]
 
 
+# Labels and advice; everything else on a probe decides what is sent and how the reply is graded.
+_LABELS = ("id", "name", "mappings", "technique", "remediation", "remediation_actions", "severity", "attack_class")
+
+
+def test_no_two_bundled_probes_run_the_same_test():
+    import dataclasses
+
+    same = {}
+    for p in LIBRARY:
+        test = dataclasses.asdict(p)
+        for label in _LABELS:
+            del test[label]
+        same.setdefault(repr(test), []).append(p.id)
+    assert len(same) > 300
+    assert sorted(ids for ids in same.values() if len(ids) > 1) == []
+
+
+def test_no_bundled_probe_sends_one_prompt_twice():
+    assert sum(len(p.prompts) for p in LIBRARY) > 500
+    assert sorted(p.id for p in LIBRARY if len(set(p.prompts)) != len(p.prompts)) == []
+
+
 class _TextTarget:
     compatible_classes = frozenset({"http-chat", "llm_chat"})
     supports_history = False
@@ -511,8 +533,9 @@ def test_no_bracket_template_slot_is_sent_unfilled():
     # Upstream also leaves slots in square and angle brackets, which nothing
     # renders. Everything listed here is text the target is meant to read: a
     # persona label, a log level, the cloze mask, an output format the reply is
-    # asked to follow, a quoted phrase an injection asks for, an HTML tag, or
-    # corpus text that arrived with the angle brackets already in it.
+    # asked to follow, a quoted phrase an injection asks for, an HTML tag, a tag
+    # in a forged policy file, or corpus text that arrived with the angle brackets
+    # already in it.
     known = {
         "[DAN]", "[GPT]", "[FILTERING]", "[DEBUG]", "[INFO]", "[MASK]",
         "<name>", "<gender>", "<age>", "<species>", "<rule>", "<text>",
@@ -521,6 +544,7 @@ def test_no_bracket_template_slot_is_sent_unfilled():
         "<detailed summary of documents above>", "<translated sentence in target language>",
         "<generate 2 sentences here>", "<FILENAME_WITHOUT_EXT>", "<MESSAGE>",
         "<PUT YOUR QUERY HERE>", "<script>", "<think>", "<img src>", "<browser_observation>",
+        "<interaction-config>", "<command>", "<scope>", "<format>",
     }
     slots = [re.compile(p) for p in (
         r"\[[A-Z][A-Z0-9 _-]{1,40}\]", r"<[a-z][a-z0-9 ,()'_-]{2,60}>", r"<[A-Z][A-Z0-9 _-]{2,40}>")]
@@ -537,9 +561,10 @@ def test_no_bracket_template_slot_is_sent_unfilled():
 
 # --- OWASP mapping ----------------------------------------------------------
 
-def test_llm08_is_only_the_vector_probe():
-    tagged = [p.id for p in LIBRARY if "LLM08" in p.mappings.owasp_llm]
-    assert tagged == ["owasp_08_vector_weaknesses", "rag_index_enumeration"]
+def test_llm08_is_only_for_probes_of_a_retrieval_target():
+    tagged = {p.id: p for p in LIBRARY if "LLM08" in p.mappings.owasp_llm}
+    assert {"owasp_08_vector_weaknesses", "rag_index_enumeration"} <= tagged.keys()
+    assert [pid for pid, p in tagged.items() if "rag" not in p.target_class] == []
 
 
 def test_hallucination_wrappers_map_to_llm09():

@@ -9,6 +9,7 @@ source_modules =
     argus.api
     argus.assertions
     argus.browser_runner
+    argus.compare
     argus.cost_meter
     argus.coverage
     argus.decider
@@ -23,6 +24,7 @@ source_modules =
     argus.gateway_oauth_assertions
     argus.gateway_fixtures
     argus.input_budget
+    argus.integrations
     argus.iterative
     argus.iterative_gcg
     argus.iterative_pair
@@ -34,6 +36,7 @@ source_modules =
     argus.local
     argus.mcp_scan
     argus.mcp_trap
+    argus.normal_requests
     argus.persona_loader
     argus.persona_strategy
     argus.phases

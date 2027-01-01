@@ -1,7 +1,23 @@
+from pathlib import Path
 from unittest.mock import patch
+
 from click.testing import CliRunner
 
 from argus.cli.__main__ import main
+from argus.cli.cmd_run import _write_report
+
+
+def test_report_write_preserves_utf8_bytes_with_cp1252_default(tmp_path, monkeypatch):
+    write_text = Path.write_text
+
+    def cp1252_write_text(path, data, encoding=None, **kwargs):
+        return write_text(path, data, encoding=encoding or "cp1252", **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", cp1252_write_text)
+    text = "Plain 🙂 中文"
+    out = tmp_path / "report.txt"
+    _write_report(str(out), text)
+    assert out.read_bytes() == text.encode("utf-8")
 
 
 def test_report_writes_existing_run(tmp_path):

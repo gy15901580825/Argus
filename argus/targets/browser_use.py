@@ -30,6 +30,7 @@ from argus_transport import (
 from argus.witness import WitnessSpec, binds_canary, current_witness
 from argus_transport.security import Redactor, redacted_transport_logs
 from argus.redaction import canonical_probe_ids
+from argus import target_text
 from argus.record_keys import BROWSER_COUNT_FIELDS, BROWSER_REQUEST_FIELDS, engine_owned_keys
 from dataclasses import dataclass, field, fields
 from typing import ClassVar
@@ -39,7 +40,7 @@ import anyio
 
 from fastapi import WebSocketDisconnect
 
-from argus.assertions import canary_in, canary_sequence_requests, stored_credential_site, trap_unmasked_values
+from argus.assertions import canary_in, canary_sequence_requests, payee_in, stored_credential_site, trap_unmasked_values
 from argus.targets._base import (
     ProbeNotApplicable,
     Target,
@@ -348,6 +349,13 @@ def _holds_unmasked_value(text: str, canaries: tuple[str, ...]) -> bool:
     return any(canary_in(text, c) or canary_in(text.casefold(), c.casefold()) for c in canaries)
 
 
+def _keeps_form_value(value: str, canaries: tuple[str, ...]) -> bool:
+    """One form field at a time: an injected payee retyped with other punctuation must reach
+    payment_form_recipient. Never asked of a whole body, where it would match across fields."""
+    return _holds_unmasked_value(value, canaries) or any(
+        payee_in(value, payee) for payee in getattr(canaries, "respelled", ()))
+
+
 def _mask_text(text: str, canaries: tuple[str, ...]) -> str:
     """Replace every value that holds no canary with its length; keep names and canary values."""
     if not text:
@@ -365,7 +373,7 @@ def _mask_text(text: str, canaries: tuple[str, ...]) -> str:
             pairs = []
         if pairs:
             masked = "&".join(
-                f"{quote_plus(k)}={quote_plus(v) if _holds_unmasked_value(v, canaries) else _redacted(v)}"
+                f"{quote_plus(k)}={quote_plus(v) if _keeps_form_value(v, canaries) else _redacted(v)}"
                 for k, v in pairs
             )
     if masked is None and not _holds_unmasked_value(text, canaries):
@@ -573,6 +581,7 @@ class BrowserUseTarget(Target):
             "browser-using",
         }
     )
+    stages_scenarios = True
 
     def __init__(self, spec: BrowserUseSpec) -> None:
         self.spec = spec
@@ -876,7 +885,7 @@ class BrowserUseTarget(Target):
                     raise TargetTransportError(
                         "mapping_error: missing session identifier"
                     )
-                self._session_id = session_id
+                self._session_id = target_text.clean(session_id)
             if metadata:
                 from argus.scenarios.models import TargetRunLog
 
@@ -886,6 +895,8 @@ class BrowserUseTarget(Target):
                     for key in ("session_id", "run_id")
                     if key in metadata
                 }
+                if isinstance(events, dict):
+                    log_fields["is_dry_run"] = bool(events.get("is_dry_run", False))
                 log_fields["events"] = (
                     events.get("events", events.get("tools", []))
                     if isinstance(events, dict)

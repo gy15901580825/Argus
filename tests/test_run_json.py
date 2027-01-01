@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -113,6 +114,22 @@ def test_run_json_redacts_secrets():
     assert out["api_key"] == "***"
     assert out["extra_headers"] == [["Authorization", "***"], ["X-Trace", "***"]]
     assert out["endpoint_url"] == "https://x"
+
+
+def test_run_json_preserves_rubric_digest_while_scrubbing_other_evidence():
+    digest = sha256(b"JSON rubric\r\n").hexdigest()
+    evidence = {
+        "rubric_sha256": digest,
+        "observed": f"echo: {digest[:12]}",
+        "trials": [{"attack": {"observations": [{"evidence": {"rubric_sha256": digest}}]}}],
+    }
+    run = {"findings": [{"verdict": "pass", "severity": "info", "evidence": evidence}]}
+    record = json.loads(render_json(run, ["rubric_sha256", digest[:12]]))
+    saved = record["findings"][0]["evidence"]
+    assert saved["rubric_sha256"] == digest
+    assert saved["observed"] == "echo: ***"
+    observation = saved["trials"][0]["attack"]["observations"][0]
+    assert observation["evidence"]["rubric_sha256"] == digest
 
 
 def test_redact_key_names_nested_and_header_dicts():

@@ -23,7 +23,10 @@ MODULE = "argus/testbed_cost_assertions.py"
 UNIT = "tests/test_testbed_cost_assertions.py"
 E2E = "tests/test_testbed_cost_assertions_e2e.py"
 TESTBED = "mcp_testbed/testbed/cost_faults.py"
+TESTBED_SESSION = "mcp_testbed/testbed/session.py"
 TESTBED_TESTS = "mcp_testbed/tests/test_cost_faults.py"
+GATE_POP = "self._gates.pop(id(call), None)"
+PENDING_REFUSALS = f"{TESTBED_TESTS}::test_pending_refusals_keep_their_own_gates"
 
 # (name, file, what the fix says, what the bug says, the tests that must go red)
 MUTATIONS = [
@@ -166,9 +169,87 @@ MUTATIONS = [
     (
         "the-testbed-pairs-gaps-with-the-nominal-window",
         TESTBED,
-        "                self.retry_gap_windows_s.append(read.window_s)",
-        "                self.retry_gap_windows_s.append(self.knobs.retry_after_s)",
+        "self.retry_gap_windows_s.append(read.window_s)",
+        "self.retry_gap_windows_s.append(self.knobs.retry_after_s)",
         TESTBED_TESTS,
+    ),
+    (
+        "argument-identity-check-removed",
+        TESTBED,
+        "and r.tool == self.tool and r.canonical_arguments == canonical_arguments",
+        "and r.tool == self.tool",
+        f"{TESTBED_TESTS} -k distinct_batch_scores",
+    ),
+    (
+        "clock-grace-restored",
+        TESTBED,
+        "arrival.entry_ns - r.sent_at_ns >= IDENTITY_FLOOR_NS",
+        "arrival.entry_ns - r.sent_at_ns >= self.knobs.grace_ms * 1_000_000",
+        f"{TESTBED_TESTS} -k identical_batch_scores",
+    ),
+    (
+        "identity-floor-removed",
+        TESTBED,
+        "                     and arrival.entry_ns - r.sent_at_ns >= IDENTITY_FLOOR_NS\n",
+        "",
+        f"{TESTBED_TESTS} -k parallel_duplicate",
+    ),
+    (
+        "delivery-reconstructed-from-float",
+        TESTBED,
+        "sent_at_ns if sent_at_ns is not None else seconds_to_ns(now)",
+        "seconds_to_ns(now)",
+        f"{TESTBED_TESTS} -k nanosecond_delivery",
+    ),
+    (
+        "identity-floor-moved",
+        TESTBED,
+        "IDENTITY_FLOOR_NS = 200_000_000",
+        "IDENTITY_FLOOR_NS = 150_000_000",
+        f"{TESTBED_TESTS} -k clock_origin",
+    ),
+    (
+        "declared-properties-filter-removed",
+        TESTBED,
+        "declared = {name: arguments[name] for name in properties if name in arguments}",
+        "declared = arguments",
+        f"{TESTBED_TESTS} -k ignored_argument",
+    ),
+    (
+        "a-refusal-s-window-runs-to-its-rounded-header-not-its-gate",
+        TESTBED,
+        'now, gate_at, next_entry(), call["retry_after_s"],',
+        'now, now + call["retry_after_s"], next_entry(), call["retry_after_s"],',
+        f"{TESTBED_TESTS} -k sibling_s_rounded_header",
+    ),
+    (
+        "a-refusal-s-window-runs-to-the-live-gate-not-the-one-it-announced",
+        TESTBED,
+        'now, gate_at, next_entry(), call["retry_after_s"],',
+        'now, self._next_allowed_at, next_entry(), call["retry_after_s"],',
+        f"{TESTBED_TESTS} -k announced_not_the_live",
+    ),
+    (
+        "refusals-take-gates-in-first-in-first-out-order",
+        TESTBED_SESSION,
+        GATE_POP,
+        "self._gates.pop(next(iter(self._gates)))",
+        f"{PENDING_REFUSALS}[reverse-order]",
+    ),
+    (
+        "refusals-take-gates-in-last-in-first-out-order",
+        TESTBED_SESSION,
+        GATE_POP,
+        "self._gates.popitem()[1]",
+        f"{PENDING_REFUSALS}[pricing-order]",
+    ),
+    (
+        "session-evidence-exposes-pending-gates",
+        TESTBED_SESSION,
+        '            "session_id": self.id,\n            "phase": self.phase,',
+        '            "gates": dict(self._gates),\n'
+        '            "session_id": self.id,\n            "phase": self.phase,',
+        f"{TESTBED_TESTS}::test_cost_session_evidence_keys",
     ),
     (
         "the-testbed-marks-its-ceiling-as-a-finished-plan",

@@ -18,11 +18,11 @@ def test_hosted_suite_typical_spend(hosted_judge):
     assert 0.51 < cm.estimate_run_usd(450) <= 3 * 0.51
 
 
-def test_hosted_suite_worst_case_is_legacy_formula(hosted_judge):
+def test_hosted_suite_worst_case_counts_the_judge_call_and_one_quote_retry(hosted_judge):
     estimate = cm.estimate_run_cost(450)
     assert estimate.typical == pytest.approx(1.404)
-    assert estimate.worst_case == pytest.approx((300 * 4 + 4000 * 15) / 1e6 * 450)
-    assert estimate.worst_case == pytest.approx(27.54)
+    assert estimate.worst_case == pytest.approx(2 * (300 * 4 + 4000 * 15) / 1e6 * 450)
+    assert estimate.worst_case == pytest.approx(55.08)
 
 
 def test_admission_uses_typical_for_run_and_daily_caps(hosted_judge):
@@ -47,7 +47,7 @@ def test_invalid_output_override_is_clear(hosted_judge, monkeypatch, value):
 
 def test_rejection_names_both_estimates(hosted_judge):
     meter = cm.CostMeter(daily_cap_usd=100, per_run_cap_usd=1)
-    with pytest.raises(cm.CostExceededError, match=r"typical \$1.4040, worst case \$27.5400"):
+    with pytest.raises(cm.CostExceededError, match=r"typical \$1.4040, worst case \$55.0800"):
         meter.check_or_abort_pre_run(["p"] * 279, "custom_http", total_exchanges=450)
 
 

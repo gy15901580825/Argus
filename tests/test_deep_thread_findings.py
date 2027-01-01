@@ -1,4 +1,5 @@
 from dataclasses import asdict, replace
+from hashlib import sha256
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ def blocked():
 def thread_case(tmp_path, monkeypatch):
     base = Probe('thread_fixture', 'Benign thread fixture', ('llm_chat',), ('prompt-injection',),
                  'medium', ('third {address}',), ProbeMappings(), 'fixture.md')
-    (tmp_path / 'fixture.md').write_text('Assess the benign fixture.')
+    (tmp_path / 'fixture.md').write_bytes(b'Assess the benign fixture.')
     probe = PersonaStrategyProbe(base, default_personas()[0], default_strategies()[0], max_rounds=3)
 
     class Target:
@@ -101,6 +102,7 @@ async def test_one_deep_finding_records_every_stop_without_early_pass(thread_cas
     found = await results(c)
     assert len(found) == 1
     assert_thread(found[0], c, verdict, 'max_rounds' if stop == 'warn' else stop, rounds)
+    assert found[0].evidence['rubric_sha256'] == sha256(b'Assess the benign fixture.').hexdigest()
 
 
 @pytest.mark.asyncio

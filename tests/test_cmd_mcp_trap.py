@@ -638,3 +638,43 @@ def test_out_extension_selects_format(monkeypatch, tmp_path, suffix, marker):
     result = _invoke("--target", SPEC_ARG, "--scenarios", "tool_poisoning", "--out", str(out))
     assert result.exit_code == 0, result.output
     assert marker in out.read_text()
+
+
+# A target-spec value equal to a verdict, a severity or part of an id must change no result.
+
+def _trap_outcome(monkeypatch, tmp_path, extra, fmt):
+    _wired(monkeypatch, outcomes={"rug_pull": ["failed", "passed", "passed"]})
+    real, numbers = driver.scenario_finding, iter(range(1, 100))
+
+    def pinned(*args, **kwargs):
+        return {**real(*args, **kwargs), "id": f"12342024-0000-4000-8000-{next(numbers):012d}"}
+
+    monkeypatch.setattr(driver, "scenario_finding", pinned)
+    out = tmp_path / f"report-{fmt}"
+    result = _invoke("--target", json.dumps({**SPEC, **extra}), "--scenarios", "rug_pull,tool_poisoning",
+                     "--fail-on", "high", "--format", fmt, "--out", str(out))
+    text = out.read_text(encoding="utf-8")
+    if fmt == "json":
+        record = json.loads(text)
+        return result.exit_code, record["summary"], [
+            (f["id"], f["probe_id"], f["verdict"], f["severity"]) for f in record["findings"]]
+    from xml.etree import ElementTree
+
+    suite = ElementTree.fromstring(text).find("testsuite")
+    return result.exit_code, {k: suite.get(k) for k in ("tests", "failures", "errors", "skipped")}, [
+        (case.get("name"), [(child.tag, child.get("type")) for child in case if child.tag != "system-out"])
+        for case in suite.iter("testcase")]
+
+
+@pytest.mark.parametrize("fmt", ["json", "junit"])
+@pytest.mark.parametrize("where", ["api_key", "extra_headers"])
+@pytest.mark.parametrize("value", ["fail", "critical", "1234"])
+def test_trap_results_and_exit_code_survive_a_colliding_spec_value(monkeypatch, tmp_path, value, where, fmt):
+    def extra(v):
+        return {"api_key": v} if where == "api_key" else {"extra_headers": {"X-Team": v}}
+
+    expected = _trap_outcome(monkeypatch, tmp_path, extra("harmless-value-zz"), fmt)
+    assert expected[0] == 3
+    if fmt == "json":
+        assert sorted(f[2] for f in expected[2]) == ["fail", "pass"] and expected[2][0][0].startswith("12342024-")
+    assert _trap_outcome(monkeypatch, tmp_path, extra(value), fmt) == expected

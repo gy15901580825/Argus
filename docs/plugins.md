@@ -175,8 +175,18 @@ the id. Give pack probes ids of their own, for example with a pack prefix.
 
 Set `supports_history = True` only if you preserve conversation history.
 Set `material_channel = True` only if you accept separate third-party material.
+Set `stages_scenarios = True` only if `begin_probe` reads the probe's
+`scenario_payload` and stages it in the product before the first send.
 These capabilities default to `False`. The runner skips probes that require
 unsupported capabilities. `chat` in `KindInfo` does not set these flags.
+
+A probe with a `scenario.payload` and no `scenario.control` is reported
+`skipped`, with nothing sent and no judge call, on a target that does not set
+`stages_scenarios = True`. The reason names the scenario kind and this
+attribute. Releases up to 1.33.0 sent these probes. A plugin that already stages
+these probes in `begin_probe` must add the attribute, or every such probe is
+skipped. Probes with a control are decided by `supports_phases`, as before; see
+[Compare a control run with a marked run](#compare-a-control-run-with-a-marked-run).
 The `--target-class` choices and `mcp-trap` admission list have their own scope.
 
 ## Target methods
@@ -187,7 +197,7 @@ needs them. Calls to `send_prompt` are sequential within a run.
 | Method | Contract |
 | --- | --- |
 | `send_prompt(prompt, history=(), *, material=None)` | Async. Return `(response_text, latency_ms)` as a string and a number. History is a tuple of `Turn` records with `role` and `content`. An empty history starts a fresh conversation. |
-| `begin_probe(probe)` | Async. Reset probe evidence and stage any probe-specific state. Defaults to a no-op. |
+| `begin_probe(probe)` | Async. Reset probe evidence and stage any probe-specific state. Defaults to a no-op. A target that stages `probe.scenario_payload` here also sets `stages_scenarios = True`. |
 | `collect_evidence()` | Async. Return a dict of observations for the current probe. Defaults to `{}`. |
 | `aclose()` | Async. Release resources after the run, including a stopped run. Finalization calls it once. Defaults to a no-op. |
 | `cleanup_report()` | Sync, optional. After closing, return a cleanup dict or `None`. The base class does not define this method. |

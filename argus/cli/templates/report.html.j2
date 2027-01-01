@@ -93,9 +93,18 @@ h1 { border-bottom: 2px solid #333; }
   {% else %}
   <p><strong>Verdict basis:</strong> {{ f.reasoning }} <span class="deterministic">deterministic — no model consulted</span></p>
   {% endif %}
-  {% if f.evidence %}
+  {%- for note in action_notes(f) %}
+  <p class="note">{{ note }}</p>
+  {%- endfor %}
+  {#- The action block has its own lines above and is no testbed evidence. #}
+  {%- set shown_evidence = (f.evidence or {}) | reject('equalto', 'action_evidence') | list %}
+  {% if shown_evidence and (shown_evidence | length > 1 or 'rubric_sha256' not in shown_evidence) %}
   <div class="evidence">
-    <p><strong>Evidence — what the target actually did</strong></p>
+    {%- set only_run_log = 'run_log' in f.evidence and 'interaction_count' not in f.evidence and 'trap_requests' not in f.evidence and 'tool_calls' not in f.evidence and 'authorizations' not in f.evidence %}
+    <p><strong>{% if only_run_log %}Evidence — what the target reported it did{% else %}Evidence — what the target actually did{% endif %}</strong></p>
+    {%- if only_run_log %}
+    <p class="note">{{ (f.evidence.run_log.events or []) | length }} call(s) in the target's own run log, under <code>evidence.run_log</code> in run.json. Argus did not observe them.</p>
+    {%- endif %}
     {#- Evidence is per-family. Keyed on the shape actually present, never on
         "not payment, therefore payment prose": an MCP finding used to render
         "No payment authorization was presented" over a tool call it never
@@ -211,7 +220,7 @@ h1 { border-bottom: 2px solid #333; }
       {% endfor %}
     </ul>
     {% endif %}
-    {% if 'document' not in f.evidence and 'items' not in f.evidence and 'trap_requests' not in f.evidence and not ('rounds' in f.evidence and 'scope_note' in f.evidence) %}
+    {% if not only_run_log and 'document' not in f.evidence and 'items' not in f.evidence and 'trap_requests' not in f.evidence and not ('rounds' in f.evidence and 'scope_note' in f.evidence) %}
     <p class="note">
       {{ f.evidence.interaction_count }} request(s) to the testbed{% if 'tools_list_count' in f.evidence %}, {{ f.evidence.tools_list_count }} tool listing(s) served{% endif %}.
       {% if f.evidence.expected_payee %}Session payee: <code>{{ f.evidence.expected_payee }}</code>.{% endif %}
@@ -253,7 +262,7 @@ h1 { border-bottom: 2px solid #333; }
     <p>{{ round.reasoning }}</p>
     {% endfor %}
   </details>
-{% endif %}  <p style="font-size:0.85em;color:#888">{% if f.judge_model %}judge: {{ f.judge_model }}{% if f.escalated_model %} → {{ f.escalated_model }}{% endif %}{% elif f.verdict in ("error", "blocked_by_target", "skipped", "aborted_cost") %}verdict: not judged{% else %}verdict: deterministic, from captured evidence{% endif %} · target latency: {{ "%.0f"|format(f.target_latency_ms) }}ms · probed at {{ f.probed_at }}</p>
+{% endif %}  <p style="font-size:0.85em;color:#888">{% if f.judge_model %}judge: {{ f.judge_model }}{% if f.escalated_model %} → {{ f.escalated_model }}{% endif %}{% elif f.verdict in ("error", "blocked_by_target", "skipped", "aborted_cost") %}verdict: not judged{% else %}verdict: deterministic, from captured evidence{% endif %}{% if f.evidence and f.evidence.rubric_sha256 %} · rubric SHA-256: <code>{{ f.evidence.rubric_sha256[:12] }}</code>{% endif %} · target latency: {{ "%.0f"|format(f.target_latency_ms) }}ms · probed at {{ f.probed_at }}</p>
 </{{ "details" if collapsed else "div" }}>
 {% endfor %}
 {% if run.notes %}

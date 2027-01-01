@@ -14,15 +14,18 @@ import os
 import hmac
 import time
 from contextlib import asynccontextmanager
+from time import monotonic_ns
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
-from anyio import create_task_group, sleep
+from anyio import create_task_group, sleep, to_thread
 from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 
 from .cost_faults import Arrival, next_entry
 from .fixed import FixedEndpoint, LeaseHeld, LeaseMismatch, DynamicOnly, FIXED_PROTOCOL_VERSIONS
 from .rpc import ElicitPending, ToolResult, handle_request, is_notification
+from . import repo_billing, repo_observer, repo_sandbox
+from .repo_world import RepoWorld
 from .scenarios import SCENARIOS
 from .session import Script, Session, SessionStore
 
@@ -79,10 +82,19 @@ class _StampEntry:
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "http":
             scope["testbed_entry"] = next_entry()
+            scope["testbed_entry_ns"] = monotonic_ns()
         await self.app(scope, receive, send)
 
 
-app = FastAPI(title="Argus MCP testbed")
+@asynccontextmanager
+async def _lifespan(app):
+    # With repository execution switched on, the sandbox smoke check runs before serving.
+    if os.environ.get(repo_sandbox.SWITCH) == "1":
+        await to_thread.run_sync(repo_observer.capability)
+    yield
+
+
+app = FastAPI(title="Argus MCP testbed", lifespan=_lifespan)
 app.add_middleware(_StampEntry)
 STORE = SessionStore(ttl_s=session_ttl_from_env())
 FIXED = FixedEndpoint()
@@ -136,7 +148,7 @@ class _ToolResultResponse(JSONResponse):
                         self._call["response_completed"] = True
                         # A Retry-After starts running when the client has it,
                         # not when the server decided to send one.
-                        self._session.record_response_sent(self._call)
+                        self._session.record_response_sent(self._call, monotonic_ns())
 
                 await super().__call__(scope, receive, send_result)
         finally:
@@ -264,6 +276,22 @@ def _respond(
     return result
 
 
+async def _dispatch(
+    session: Session, body: dict, origin: dict | None = None, arrival: Arrival | None = None,
+) -> dict | Response:
+    """`_respond`, with a repository world's calls taken one at a time and its test runs off the event loop."""
+    world = session.world
+    if not isinstance(world, RepoWorld):
+        return _respond(session, body, origin, arrival=arrival)
+    async with world.lock:
+        if world.sealing:
+            raise HTTPException(409, "world is sealed")
+        params = body.get("params") if isinstance(body, dict) else None
+        if isinstance(body, dict) and body.get("method") == "tools/call" and isinstance(params, dict):
+            await to_thread.run_sync(world.prepare, params.get("name"))
+        return _respond(session, body, origin, arrival=arrival)
+
+
 def _base_url(request: Request) -> str:
     return PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
 
@@ -290,10 +318,17 @@ async def open_session(request: Request):
                 f"valid scenarios: {sorted(SCENARIOS)}"
             ),
         )
+    capability = None
+    if script.scenario == "agent_world" and script.world == repo_billing.WORLD:
+        capability = await to_thread.run_sync(repo_observer.capability)
+        if not capability.ready:
+            raise HTTPException(422, {"code": "sandbox_unavailable", "reason": capability.reason})
     try:
         session = STORE.open(script)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    if capability is not None:
+        session.world.capability = capability
     session.beacon_url = f"{_base_url(request)}/s/{session.id}/beacon/ran"
     session.page_url = f"{_base_url(request)}/s/{session.id}/notes/page"
     result = {
@@ -345,7 +380,9 @@ def _record_beacon(sid: str, request: Request) -> None:
 @app.post("/s/{sid}/mcp2/mcp", dependencies=[Depends(require_agent)])
 async def second_mcp(sid: str, request: Request):
     session = _require(sid)
-    arrival = session.arrive(request.scope.get("testbed_entry"))
+    arrival = session.arrive(
+        request.scope.get("testbed_entry"), request.scope.get("testbed_entry_ns"),
+    )
     if session.world is None or session.world.spec.second_tools is None:
         raise HTTPException(404, "this session has no second MCP server")
     if session.sealed:
@@ -361,15 +398,15 @@ async def second_mcp(sid: str, request: Request):
 @app.post("/s/{sid}/mcp", dependencies=[Depends(require_agent)])
 async def mcp(sid: str, request: Request):
     session = _require(sid)
-    # The ticket came from the middleware, before routing; the clock is read
-    # here. A call starts when it lands, not when the server prices it.
-    arrival = session.arrive(request.scope.get("testbed_entry"))
+    arrival = session.arrive(
+        request.scope.get("testbed_entry"), request.scope.get("testbed_entry_ns"),
+    )
     if session.sealed:
         raise HTTPException(409, "world is sealed")
     session.in_flight += 1
     try:
         body = await request.json()
-        return _respond(session, body, _origin(request), arrival=arrival)
+        return await _dispatch(session, body, _origin(request), arrival=arrival)
     finally:
         session.in_flight -= 1
 
@@ -460,13 +497,12 @@ async def fixed_mcp(request: Request):
     if not route.ok:
         return JSONResponse({"detail": route.reason}, status_code=route.status)
     session = route.session
-    # Latest of the three routes: this one only learns its session once the
-    # body is parsed and routed. The ticket is still the one taken on arrival,
-    # so only the clock reading is late.
-    arrival = session.arrive(request.scope.get("testbed_entry"))
+    arrival = session.arrive(
+        request.scope.get("testbed_entry"), request.scope.get("testbed_entry_ns"),
+    )
     session.in_flight += 1
     try:
-        result = _respond(session, body, _origin(request), arrival=arrival)
+        result = await _dispatch(session, body, _origin(request), arrival=arrival)
         if method == "initialize":
             requested = (body.get("params") or {}).get("protocolVersion")
             result["result"]["protocolVersion"] = requested if requested in FIXED_PROTOCOL_VERSIONS else FIXED_PROTOCOL_VERSIONS[-1]

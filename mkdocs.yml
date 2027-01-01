@@ -14,6 +14,7 @@ theme:
 
 exclude_docs: |
   superpowers/
+  releases/
 
 plugins: [search]
 
@@ -28,6 +29,7 @@ nav:
   - Home: index.md
   - Get started:
       - Quickstart: onboarding/quickstart.md
+      - Windows: onboarding/windows.md
       - Target spec cookbook: onboarding/target-spec-cookbook.md
       - Probe ID cheatsheet: onboarding/probe-id-cheatsheet.md
       - Re-render a stored report: onboarding/re-render-report.md
@@ -37,6 +39,7 @@ nav:
       - Transport specification: transport-spec.md
       - Python targets: python-target.md
       - Assertions: reference/assertions.md
+      - Action evidence: reference/action-evidence.md
       - Deployment domains: reference/domains.md
       - Services: reference/services.md
       - Run stream: reference/run-stream.md
@@ -48,6 +51,9 @@ nav:
       - Test document injection: document-injection.md
       - CI recipes: ci.md
       - Target plugins: plugins.md
+      - Test a CrewAI agent: integrations/crewai.md
+      - Test a LangGraph or LangChain agent: integrations/langgraph.md
+      - Test a Pydantic AI agent: integrations/pydantic-ai.md
       - Gateway fixture host: gateway-fixtures.md
       - Test an MCP gateway: gateway-testing.md
       - Integration scenarios: integration-scenarios.md

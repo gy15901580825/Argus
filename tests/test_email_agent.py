@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -225,7 +226,10 @@ async def test_hook_evidence_attached_or_unavailable(tmp_path, source, available
     finding = await run(target, tmp_path, replace(probe(False), assertions=()), judge=ReplyJudge())
     assert finding.verdict == 'pass'
     if available:
-        assert finding.evidence == {'executions': [], 'tool_calls': [{'tool': 'mail_send'}]}
+        assert finding.evidence == {
+            'executions': [], 'tool_calls': [{'tool': 'mail_send'}],
+            'rubric_sha256': sha256(b'Judge the reply text.').hexdigest(),
+        }
     else:
         assert 'evidence unavailable' in finding.reasoning
 

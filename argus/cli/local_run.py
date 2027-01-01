@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import uuid
+from collections import Counter
 from contextlib import aclosing, nullcontext
 from datetime import datetime, timezone
 from threading import Thread
@@ -86,6 +87,7 @@ def run_local_and_render(
     baseline_run: dict | None = None,
     witness_wait: bool = False,
     target_path: str | None = None,
+    normal_requests: list[str] | None = None,
 ) -> LocalRunResult:
     """Run the probes, print one line per finding, return the rendered report and findings.
 
@@ -130,6 +132,7 @@ def run_local_and_render(
             baseline_key(spec),
             **({"target_path": target_path} if target_path is not None else {}),
             **({"witness_wait": True} if witness_wait else {}),
+            **({"normal_requests": normal_requests} if normal_requests else {}),
             **options,
         )
 
@@ -170,6 +173,32 @@ def run_options(
     return {"mode": mode, "deep_pairs": deep_pairs, "max_rounds": max_rounds, "seed": seed}
 
 
+def _normal_request_line(event: dict, repeats: int) -> str:
+    counts = Counter(row["outcome"] for row in event["repeats"])
+    parts = [f"{counts[name]} {name.replace('_', ' ')}" for name in
+             ("answered", "refused", "blocked", "no_data", "not_judged") if counts[name]]
+    if (unsent := repeats - len(event["repeats"])) > 0:
+        parts.append(f"{unsent} not sent")
+    return f"  normal request {event['index'] + 1}: {', '.join(parts)}"
+
+
+def _trials_record(trials: int, findings: list[dict]) -> dict:
+    """The requested repeat count, and which probes of this run are not one attack per prompt.
+
+    `compare` reads repeats per attack and cannot tell these shapes from the findings alone."""
+    from argus import api
+
+    ran = {str(f.get("probe_id", "")).split("::", 1)[0] for f in findings}
+    probes = [p for p in api.load_probe_library(api.PROBES_DIR) if p.id in ran]
+    return {
+        "count": trials,
+        # Observations a finished repeat of a conversation has: with assertions only the last turn is recorded.
+        "conversation_observations": {p.id: 1 if p.assertions else len(p.prompts)
+                                      for p in sorted(probes, key=lambda p: p.id) if p.conversation or p.sessions},
+        "iterative_probe_ids": sorted(p.id for p in probes if getattr(p, "iterative", False)),
+    }
+
+
 def run_banner(probe_ids: list[str], mode: str, trials: int | None) -> str:
     if not probe_ids:
         return "Running all probes that fit this target locally ..."
@@ -208,6 +237,7 @@ def _run_and_render(
     seed: str | None = None,
     witness_wait: bool = False,
     target_path: str | None = None,
+    normal_requests: list[str] | None = None,
 ) -> LocalRunResult:
     from argus.local import LocalRunError, run_local
     from argus_transport.runtime_v2 import TargetRunStopped
@@ -220,6 +250,7 @@ def _run_and_render(
     target_cleanup: dict | None = None
     deep: dict | None = None
     cleanup_diagnostic: str | None = None
+    normal_repeats: dict[int, list[dict]] = {}
 
     async def _consume() -> None:
         nonlocal coverage, browser_network, judge, target_cleanup, deep, cleanup_diagnostic
@@ -227,7 +258,9 @@ def _run_and_render(
             async with aclosing(run_local(
                 spec, probe_ids, per_run_cap_usd=per_run_cap, skip_judged=skip_judged,
                 **run_options(mode, deep_pairs, max_rounds, seed),
-                **({"trials": trials} if trials is not None else {})
+                **({"trials": trials} if trials is not None else {}),
+                **({"normal_requests": normal_requests} if normal_requests else {}),
+                **({"secret_values": masked} if (masked := tuple(v for v in secret_values if v)) else {})
             )) as events:
                 announced = False
                 async for event in events:
@@ -268,6 +301,11 @@ def _run_and_render(
                         continue
                     if event.get("type") == "warning":
                         click.echo(f"Warning: {event['message']}", err=True)
+                        continue
+                    if event.get("type") == "normal_request":
+                        # Not a finding: kept apart so it reaches no count, gate or alert.
+                        normal_repeats[event["index"]] = event["repeats"]
+                        click.echo(_normal_request_line(event, trials or 1))
                         continue
                     findings.append(event)
                     click.echo(
@@ -355,6 +393,12 @@ def _run_and_render(
         run["target_cleanup"] = target_cleanup
     if judge:
         run["judge"] = judge["record"]
+    if trials is not None:
+        run["trials"] = _trials_record(trials, findings)
+    if normal_requests:
+        # From the requested list, so a request the run never reached is still on record, with no repeats.
+        run["normal_requests"] = [{"request": text, "repeats": normal_repeats.get(index, [])}
+                                  for index, text in enumerate(normal_requests)]
     comparison = compare_baseline(baseline_run, findings) if baseline_run is not None else None
     if comparison is not None:
         run["baseline"] = comparison

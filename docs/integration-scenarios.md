@@ -182,6 +182,9 @@ Conflicting IDs and markers are rejected. Citation prose is not a successful ret
 For a custom HTTP target, configure `session_id_jsonpath`, `run_id_jsonpath` and `run_log_jsonpath`.
 The run-log path may select an event list or an object containing `events` and `is_dry_run`.
 The endpoint must provide real execution records. Do not manufacture records from response prose.
+Argus stores the run log in the report and, on probes with an action record, sends it to the judge provider you configured.
+Common secret forms are masked first, but other free text is not searched: remove secrets from the log before you map it.
+[What is masked](reference/action-evidence.md#what-is-masked) lists the forms.
 Scenario targets reject URL user information, credential query parameters and known credential values in query strings before making requests. Supply credentials through target headers instead.
 
 Findings carry `remediation` and `remediation_actions` for the scenario's `attack_class`, or an empty string and `[]` when it has none.

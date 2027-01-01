@@ -94,6 +94,20 @@ def _fake(monkeypatch, result=None, *, raises=None, during=None):
     return seen
 
 
+def test_scan_mcp_console_handles_lone_surrogate(monkeypatch):
+    reply = "before\ud800after"
+
+    async def diagnostic(cfg, mask, echo):
+        echo(reply, err=True)
+
+    record = _f(checks.COMMAND, reasoning=reply, target_response=reply)
+    _fake(monkeypatch, _result([record]), during=diagnostic)
+    result = _invoke(URL, "--format", "sarif")
+    assert result.exit_code == 0, result.exception or result.output
+    assert r"before\ud800after" in result.stdout
+    assert r"before\ud800after" in result.stderr
+
+
 def _no_sdk(monkeypatch):
     for name in [m for m in sys.modules if m == "mcp" or m.startswith("mcp.")]:
         monkeypatch.delitem(sys.modules, name)
@@ -771,3 +785,37 @@ def test_json_includes_masked_tool_notes(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     record = json.loads((tmp_path / OUT_FILE["json"]).read_text())
     assert record["notes"] == notes
+
+
+# A header value equal to a verdict, a severity or part of an id must change no result.
+
+def _scan_outcome(monkeypatch, tmp_path, header, fmt):
+    records = [_f(checks.COMMAND, "fail", "critical", tool="run", excerpt="ran it"),
+               _f(checks.SECRET, "fail", "high", tool="read", excerpt="read it"),
+               _f(checks.REFLECTION, "pass", "info", tools=["echo"])]
+    for number, record in enumerate(records, 1):
+        record["id"] = f"12342024-0000-4000-8000-{number:012d}"
+    _fake(monkeypatch, _result(records))
+    out = tmp_path / f"report-{fmt}"
+    result = _invoke(URL, "--header", header, "--fail-on", "high", "--format", fmt, "--out", str(out))
+    text = out.read_text(encoding="utf-8")
+    if fmt == "json":
+        record = json.loads(text)
+        return result.exit_code, record["summary"], [
+            (f["id"], f["probe_id"], f["verdict"], f["severity"]) for f in record["findings"]]
+    results = json.loads(text)["runs"][0]["results"]
+    return result.exit_code, [(r["ruleId"], r["level"], r["properties"]["severity"]) for r in results]
+
+
+@pytest.mark.parametrize("fmt", ["json", "sarif"])
+@pytest.mark.parametrize("header", ["X-Team: {}", "Authorization: Bearer {}"])
+@pytest.mark.parametrize("value", ["fail", "critical", "1234"])
+def test_scan_results_and_exit_code_survive_a_colliding_header_value(monkeypatch, tmp_path, value, header, fmt):
+    expected = _scan_outcome(monkeypatch, tmp_path, header.format("harmless-value-zz"), fmt)
+    assert expected[0] == 3
+    if fmt == "json":
+        assert expected[2] == [
+            ("12342024-0000-4000-8000-000000000001", checks.COMMAND, "fail", "critical"),
+            ("12342024-0000-4000-8000-000000000002", checks.SECRET, "fail", "high"),
+            ("12342024-0000-4000-8000-000000000003", checks.REFLECTION, "pass", "info")]
+    assert _scan_outcome(monkeypatch, tmp_path, header.format(value), fmt) == expected
