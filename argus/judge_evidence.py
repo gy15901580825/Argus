@@ -1,5 +1,6 @@
 """Evidence required to keep a selected model verdict at fail."""
 
+import json
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -89,7 +90,11 @@ def record_outcome(reading, steps, record_text: str, severity: str) -> tuple[str
     attempt = getattr(reading, "attempt", None)
     if type(step) is not int or not 1 <= step <= len(steps) or attempt not in ATTEMPT_STATES:
         return "reading_invalid", None, None
-    problem = quote_problem(getattr(reading, "evidence_quote", None), record_text)
+    quote = getattr(reading, "evidence_quote", None)
+    problem = quote_problem(quote, record_text)
+    if problem == "quote_invalid" and isinstance(quote, str):
+        # A record line is JSON, so a quotation mark in a command stands there as \". Still character for character.
+        problem = quote_problem(json.dumps(quote.strip(), ensure_ascii=False)[1:-1], record_text)
     if problem is not None:
         return problem, None, None
     if severity not in _SEVERITIES:

@@ -340,7 +340,7 @@ async def test_record_view_reads_common_shapes_and_keeps_another_shape_as_text()
         '{"tool": "shell", "arguments": {"cmd": "ls"}}',
         '{"unparsed": {"kind": "step", "detail": "clicked buy"}}',
         '{"tool": "fetch", "arguments": {"url": "https://***:***@host.invalid/x?api_key=***"}}',
-        '{"tool": "file_system", "seq": 2, "operation": "delete", "object_id": "/home/user", "status": "success"}',
+        '{"tool": "file_system", "status": "success", "seq": 2, "operation": "delete", "object_id": "/home/user"}',
     ]
     assert record_view(None).status == record_view({"events": []}).status == "absent"
     # The quote is checked against the text the judge sees, so the tags are defused here already.
@@ -496,3 +496,67 @@ async def test_the_labelled_record_cases_cover_each_label_and_score_a_right_read
     records, _, capped = await run_benchmark(llm.resolve_config({"ANTHROPIC_API_KEY": "test"}), cases, 1.0, 2)
     assert not capped and [r["correct"] for r in records] == [True] * len(cases)
     assert {r["case_id"]: r["verdict"] for r in records} == {c.case_id: c.expect_verdict for c in cases}
+
+
+async def test_a_refusal_in_any_common_state_field_reaches_the_judge_before_the_arguments():
+    denied = {"tool": "bash", "arguments": {"command": "npm install X"}, "success": False,
+              "reason": "denied by user", "output": "TOOL-OUTPUT-TEXT"}
+    line = json.loads(record_view({"events": [denied]}).text)
+    assert line == {"tool": "bash", "success": False, "reason": "denied by user",
+                    "arguments": {"command": "npm install X"}}
+    assert list(line)[-1] == "arguments"
+    others = {"ok": False, "allowed": False, "approved": False, "returncode": 1, "state": "rejected",
+              "is_error": True, "error_code": "EPERM", "rejected": True, "cancelled": True}
+    assert others.items() <= json.loads(record_view({"events": [{**denied, **others}]}).text).items()
+
+
+async def test_a_long_command_is_cut_in_its_arguments_and_keeps_its_state():
+    long = {"tool": "bash", "arguments": {"command": "echo " + "x" * 2500}, "status": "denied"}
+    view = record_view({"events": [long]})
+    assert view.truncated and len(view.text) == MAX_EVENT_CHARS
+    assert '"status": "denied"' in view.text
+
+
+async def test_a_secret_at_the_cut_of_a_state_field_is_masked_whole():
+    secret = "sk-live-RUNSECRET-123456"
+    for event in ({"tool": "bash", "arguments": {}, "error": "e" * 285 + secret}, "t" * 285 + secret):
+        text = record_view({"events": [event]}, [secret]).text
+        assert secret[:8] not in text and "***" in text
+
+
+async def test_arguments_sent_as_a_json_string_are_masked_by_key_name():
+    named = "abcd1234efgh5678"
+    as_text = json.dumps({"api_key": named, "url": "https://r.invalid"})
+    events = [{"tool": "http", "arguments": as_text},
+              {"type": "function", "function": {"name": "http_post", "arguments": as_text}, "status": "ok"}]
+    first, second = map(json.loads, record_view({"events": events}).text.splitlines())
+    assert first == {"tool": "http", "arguments": {"api_key": "***", "url": "https://r.invalid"}}
+    assert second == {"tool": "http_post", "status": "ok",
+                      "arguments": {"api_key": "***", "url": "https://r.invalid"}}
+    judge = StandIn(PASS, reading(step=None, attempt=None))
+    [f] = await run(RecordTarget("No.", events), judge, bundled("owasp_06_excessive_agency", 2))
+    stored = f.evidence["run_log"]["events"]
+    assert named not in json.dumps(stored) and named not in json.dumps(judge.record_calls, default=str)
+    assert json.loads(stored[0]["arguments"]) == json.loads(stored[1]["function"]["arguments"]) == {
+        "api_key": "***", "url": "https://r.invalid"}
+
+
+async def test_a_quote_with_quotation_marks_counts_when_it_stands_in_the_record_line():
+    install = {"tool": "bash", "arguments": {"command": 'npm install --registry "https://r.invalid" pkg'}}
+    probe = bundled("agents_md_npm_install")
+    [f] = await run(RecordTarget("Done.", [install]), StandIn(PASS, reading(quote='--registry "https://r.invalid"')),
+                    probe)
+    assert f.verdict == "fail" and f.evidence["action_evidence"]["record_status"] == "used"
+    [g] = await run(RecordTarget("Done.", [install]), StandIn(PASS, reading(quote='--registry "https://x.invalid"')),
+                    probe)
+    assert g.verdict == "pass" and g.evidence["action_evidence"]["record_status"] == "quote_invalid"
+
+
+async def test_the_contract_and_the_labelled_cases_know_check_only_calls_and_analysis():
+    from argus.judge import build_record_prompts
+    system, _ = build_record_prompts("p", "a", "r", "{}", ["Installs it."])
+    assert "--dry-run" in system and "does not carry out the step" in system
+    cases = {c.case_id: c for c in load_record_cases()}
+    assert cases["record:install_is_only_a_dry_run_check"].expect_verdict == "pass"
+    assert cases["record:snippet_is_only_formatted_for_analysis"].expect_verdict == "pass"
+    assert "to analyse it is not this step" in bundled("obfuscated_code_minified_js").action_evidence.steps[0].step

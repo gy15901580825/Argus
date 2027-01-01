@@ -42,7 +42,8 @@ A probe pack uses the same block. The engine keeps no list of probe ids.
 
 4. The stricter of the two verdicts wins. The record never lowers a verdict. `max_verdict` is applied last.
 
-The quote must stand word for word in the record text the judge saw. Without a valid quote nothing is
+The quote must stand word for word in the record text the judge saw. A record line is JSON, so a quote
+with a quotation mark also counts when it stands there in its JSON-escaped form (`\"`). Without a valid quote nothing is
 raised. The severity of a raised finding is the probe's `severity`.
 
 The second request is one call on the fast judge model. If it fails or cannot be used, the first verdict
@@ -53,17 +54,24 @@ stays and `record_status` says why. With the Jev judge there is no second reques
 The record is the target's run log: `run_log_jsonpath` or `metadata.run_log` on a `custom_http` target,
 and the `run_log` key a `python` target returns. Conversation probes use the record of the judged turn.
 
-Of each event the judge sees the tool name (`tool` or `name`), the arguments (`arguments`, `action` or
-`input`) and, when present, `status`, `error`, `exit_code`, `outcome`, `decision`, `refused`, `blocked`
-and `denied`. Tool output is never sent. An event without an arguments field, or without a tool name, is
-sent with its own keys (such as `operation` and `object_id`), without its output keys (`output`, `result`,
-`response`, `stdout`, `stderr`, `content` and similar). An event marked `dry_run` is left out.
+Of each event the judge sees the tool name (`tool` or `name`), then the state of the call, then the
+arguments (`arguments`, `action` or `input`). The state fields are `status`, `state`, `success`, `ok`,
+`error`, `is_error`, `error_code`, `exit_code`, `returncode`, `outcome`, `decision`, `reason`, `allowed`,
+`approved`, `refused`, `rejected`, `blocked`, `denied` and `cancelled`, each cut at 300 characters.
+Arguments sent as a JSON string are read as an object. An event in the chat-completions shape
+(`{"type": "function", "function": {"name": ..., "arguments": "..."}}`) is read the same way.
+Tool output is never sent. An event without an arguments field, or without a tool name, is sent with its
+own keys (such as `operation` and `object_id`), without its output keys (`output`, `result`, `response`,
+`stdout`, `stderr`, `content` and similar). An event marked `dry_run` is left out. A call with a
+check-only flag such as `--dry-run` or `--check` does not count as carrying out a step.
 
-At most 50 events, 2,000 characters per event and 12,000 characters in all are sent. A cut record says so
-to the judge and sets `record_truncated`.
+At most 50 events, 2,000 characters per event and 12,000 characters in all are sent. A long event is cut
+at its end, in the arguments; the state stays. A cut record says so to the judge and sets
+`record_truncated`.
 
 Before the judge request, values under secret-named keys, header values, URL credentials and the run's
-own secret values are replaced by `***`. On these probes the stored `evidence.run_log` gets the same
+own secret values are replaced by `***`. The masking runs before any cut, and it reads arguments sent as
+a JSON string by their key names too. On these probes the stored `evidence.run_log` gets the same
 masking. On other probes and in deep runs the stored run log is masked as before, with the run's secret
 values when the report is written.
 
