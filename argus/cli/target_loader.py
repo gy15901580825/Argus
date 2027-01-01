@@ -46,7 +46,7 @@ def load_target_spec_with_secrets(target_arg: str) -> tuple[dict[str, Any], list
         spec = yaml.safe_load(text) if is_yaml else json.loads(text)
     except json.JSONDecodeError as e:
         raise TargetLoadError(f"target JSON malformed: {e}") from e
-    except Exception as exc:  # PyYAML also raises ValueError and AttributeError for a value that does not fit its tag
+    except Exception as exc:  # PyYAML also raises ValueError and AttributeError for a value that does not fit its type
         if not is_yaml:
             raise
         yaml_problem = _yaml_problem(text, exc)
@@ -60,7 +60,7 @@ _YAML_PROBLEM_KINDS = (
     (yaml.reader.ReaderError, "a character that YAML does not allow"),
     (yaml.scanner.ScannerError, "syntax error"),
     (yaml.parser.ParserError, "syntax error"),
-    (yaml.composer.ComposerError, "undefined alias or duplicate anchor"),
+    (yaml.composer.ComposerError, "undefined alias, duplicate anchor or more than one document"),
     (yaml.constructor.ConstructorError, "unsupported tag or mapping key"),
     (yaml.YAMLError, "invalid YAML"),
 )
@@ -72,7 +72,7 @@ def _yaml_problem(text: str, exc: Exception) -> str:
     PyYAML's problem and context texts can quote the file (an alias, a tag, a character), so none is used."""
     kind = next(
         (words for cls, words in _YAML_PROBLEM_KINDS if isinstance(exc, cls)),
-        "a value does not fit its explicit tag",
+        "a value is not valid for its type",
     )
 
     def place(mark) -> str:
