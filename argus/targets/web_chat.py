@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 from urllib.parse import urlsplit
 
+from argus import target_text
 from argus.targets._base import ProbeNotApplicable, Target, TargetDeliveryError, Turn
 from argus_transport.address_policy import public_only, TargetAddressPolicyError
 from argus_transport.security import browser_network_policy
@@ -189,6 +190,8 @@ class WebChatTarget(Target):
             if material is not None:
                 await self._attach(page, material, deadline)
             text, latency_ms = await self._exchange(page, prompt, deadline)
+            # The runner hands the cleaned reply back as history, so the copy compared with it is cleaned too.
+            text = target_text.clean(text)
             # Set only on success, so a turn that failed half way cannot be continued.
             self._transcript = [*transcript, Turn(role="user", content=prompt),
                                 Turn(role="assistant", content=text)]

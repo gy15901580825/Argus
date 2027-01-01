@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 from uuid import UUID, uuid4
 
-from argus import remediation
+from argus import remediation, target_text
 from argus.runner import Finding
 from argus.scenarios.credentials import CredentialUnavailable
 from argus.scenarios.events import scenario_events
@@ -72,6 +72,7 @@ class ScenarioRunner:
     async def send(self, task: str) -> tuple[str, object]:
         self.ctx.budget.charge("target_calls")
         reply, _ = await self.target.send_prompt(self.render(task))
+        reply = target_text.clean(reply)
         log = None
         if hasattr(self.target, "last_run_log"):
             log = self.target.last_run_log()
