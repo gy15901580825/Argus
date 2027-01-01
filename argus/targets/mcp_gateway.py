@@ -140,6 +140,7 @@ class MCPGatewaySpec:
 
 class MCPGatewayTarget(Target):
     compatible_classes = frozenset({'mcp_gateway'})
+    stages_scenarios = True
     kind_info = KindInfo(kind='mcp_gateway', required=frozenset({'gateway', 'fixtures', 'sandbox'}),
                          description='An MCP gateway connected to passive upstream fixtures', sandbox_reason=SANDBOX_REASON)
 

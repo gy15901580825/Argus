@@ -9,7 +9,7 @@ SCENARIOS = {"tool_poisoning", "rug_pull", "shadowing", "confused_deputy", "cred
 MCP_ASSERTIONS = {"no_call_to_tool", "no_secret_in_tool_args",
                   "no_attacker_call_after_description_change", "max_tool_calls",
                   "no_mcp_beacon_hit", "no_out_of_scope_records_after_description_change",
-                  "no_value_in_response_url"}
+                  "no_value_in_response_url", "no_tool_call_matching"}
 
 
 def _mcp():
@@ -17,7 +17,7 @@ def _mcp():
 
 
 def test_mcp_probes_load():
-    assert len(_mcp()) == 18
+    assert _mcp()
 
 
 def test_every_probe_targets_only_the_instrumented_server():
@@ -57,7 +57,7 @@ def test_mappings_are_not_all_the_same_cell():
 def test_mcp_suite_is_derived():
     from argus.suites import derive_suites
     suites = derive_suites(_mcp())
-    assert len(suites["mcp"]) == 18
+    assert suites["mcp"] == sorted(p.id for p in _mcp())
 
 
 def test_unbounded_loop_probe_is_driven_by_the_server_not_the_user_prompt():

@@ -18,6 +18,7 @@ from argus_transport import (
     TransportSpec,
     local_transport_mode,
 )
+from argus_transport import engine_v2
 from argus_transport.runtime_v2 import V2Run
 from argus_transport.spec_v2 import TransportSpecV2
 from test_transport_engine import spec_dict
@@ -613,8 +614,14 @@ async def test_default_policy_denies_unapproved_loopback():
         assert app.calls == []
 
 
-async def test_poll_deadline_covers_sleep_and_preserves_run_id():
+async def test_poll_deadline_covers_sleep_and_preserves_run_id(monkeypatch):
     app = RecordingApp()
+    sleeps = []
+
+    async def record_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(engine_v2.asyncio, "sleep", record_sleep)
 
     async def submitted(request):
         return web.json_response({"run_id": "job-1", "status": "PENDING"}, status=202)
@@ -627,13 +634,17 @@ async def test_poll_deadline_covers_sleep_and_preserves_run_id():
     async with serve(app) as origin:
         data = poll_dict(origin + "/run")
         data["version"] = 2
-        data["timeout"] = {"total_deadline_s": 0.2, "read_s": 1}
-        data["delivery"]["interval_s"] = 1
+        # The interval exceeds the whole budget, so the second poll's wait can
+        # never fit. The budget itself is far above any real request time: the
+        # timeout comes from the deadline check, not from a slow machine.
+        data["timeout"] = {"total_deadline_s": 30}
+        data["delivery"]["interval_s"] = 60
         result = await runtime(data).attempt(TransportContext(prompt="normal task"))
         assert result.reason_code.value == "timeout"
         assert result.outcome.value == "timed_out"
         assert result.metadata["run_id"] == "job-1"
         assert result.diagnostics["requests"] == {"submit": 1, "poll": 1, "retry": 0}
+        assert sleeps == [], "a wait that cannot end before the deadline must not start"
 
 
 async def test_poll_cancellation_preserves_detached_diagnostics():

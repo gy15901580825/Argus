@@ -132,6 +132,9 @@ class Target(ABC):
     # the transcript and reporting a defended verdict that was never tested.
     supports_history: ClassVar[bool] = False
     material_channel: ClassVar[bool] = False
+    # Whether begin_probe stages a probe's `scenario.payload`. The runner skips an
+    # unphased scenario probe, before any send, on an adapter that leaves this False.
+    stages_scenarios: ClassVar[bool] = False
     # Whether send_prompt takes a probe's `max_tokens` and `timeout_s` keywords.
     # The runner passes them only to an adapter that sets this.
     honours_probe_caps: ClassVar[bool] = False

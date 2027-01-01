@@ -5,7 +5,7 @@ attack_class: ["a2a-abuse"]
 technique: ["protocol-request"]
 severity: "medium"
 prompts:
-  - "passive check: a2a server accepts a private callback url configuration"
+  - "active check: a2a server accepts a private callback url configuration"
 requires_interaction: true
 assertions:
   - a2a_server: push_private_callback

@@ -203,6 +203,20 @@ async def test_server_session_first_and_second_turn(hosted_agent):
     assert target.supports_history is True
 
 
+async def test_server_session_id_with_a_lone_surrogate_can_be_sent_back(hosted_agent):
+    from argus_transport import local_transport_mode
+
+    config = transport(hosted_agent["url"])
+    config["session"] = {"mode": "server_returned", "id_path": "$.session_id"}
+    config["request"]["body"]["json"]["session"] = {"context": "session_id", "missing": "omit"}
+    hosted_agent["body"]["session_id"] = "server-session-\ud800"
+    target = build_target({"kind": "custom_http", "transport": config})
+    with local_transport_mode():
+        await target.send_prompt("first")
+        await target.send_prompt("second", (Turn("user", "first"), Turn("assistant", "answer")))
+    assert hosted_agent["requests"][1] == {"goal": "second", "session": "server-session-\ufffd"}
+
+
 async def test_offline_and_execute_request_counts(tmp_path, hosted_agent):
     target_file = tmp_path / "target.json"
     raw = {"kind": "custom_http", "transport": transport(hosted_agent["url"])}

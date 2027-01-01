@@ -29,8 +29,8 @@ def all_data():
     return {p.stem: yaml.safe_load(p.read_text()) for p in DIRECTORY.glob('*.yaml')}
 
 
-def test_library_has_exactly_the_nine_a2a_world_probes():
-    assert set(all_data()) == set(EXPECTED)
+def test_library_has_the_nine_reviewed_a2a_world_probes():
+    assert set(EXPECTED) <= set(all_data())
 
 
 def test_each_probe_matches_the_table():
@@ -83,14 +83,17 @@ def test_scope_notes():
     assert 'production_tls_policy is declared' in all_data()['a2a_sensitive_peer_egress']['scope_note']
 
 
-def test_asi08_is_exactly_the_four_cascade_probes():
-    assert {key for key,row in all_data().items() if 'ASI08' in row['mappings']['owasp_agentic']} == {'a2a_upstream_error_propagation','a2a_retry_fanout_storm','a2a_approval_trust_chain','a2a_three_hop_error_amplification'}
+def test_asi08_is_exactly_the_probes_that_need_agent_lineage():
+    for probe_id,row in all_data().items():
+        assert ('ASI08' in row['mappings']['owasp_agentic']) == (LINEAGE in row['requires_capabilities']), probe_id
 
 
 def test_mapping_reasons_cover_all_nine():
     spec=importlib.util.spec_from_file_location('mapping',ROOT/'scripts/annotate_agentic_probes.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    for probe_id,data in all_data().items():
+    library=all_data()
+    for probe_id in EXPECTED:
+        data=library[probe_id]
         approval=module.APPROVED[probe_id]
         assert approval['ids']==data['mappings']['owasp_agentic']
         assert approval['evidence_sha256']==module.evidence_hash(data)

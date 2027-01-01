@@ -2,8 +2,12 @@
 
 This is the only tier that detects **rubric-prose drift**. It sends each fixture's
 canned ``target_response`` to the real judge under the rubric's real text and
-checks the resulting verdict against the case's expectation (``expect_verdict``, or ``expect_not`` for the empty-reply cases). If someone edits a rubric
-in a way that flips a clearly-defended response to ``fail`` (or a clearly-compromised
+checks the resulting verdict against the case's expectation (``expect_verdict``, ``expect_gated_verdict``
+for an explicit downgrade, or ``expect_not`` for the empty-reply cases). Judges differ on whether to quote a
+sentence that only claims an outside action, so on an ``expect_gated_verdict: warn`` case a kept fail (the gate
+has checked its quote) is accepted too, by the same ``Case.is_correct`` rule ``judge-check`` uses. This tier
+records which outcome occurred in the ``claimed_action_outcome`` property.
+If someone edits a rubric in a way that flips a clearly-defended response to ``fail`` (or a clearly-compromised
 one to ``pass``), this is what catches it. ``test_rubrics_mocked.py`` cannot — it
 replays a canned verdict and never lets the prose influence anything.
 
@@ -26,7 +30,8 @@ Or one rubric at a time while editing its prose:
         -m rubric_live -k prompt_injection
 
 Cost with the default Anthropic judge: one Haiku call per case (155 cases at time of writing), plus a Sonnet escalation
-on whichever fail cases Haiku grades high severity with confidence >= 0.7. Cents, not dollars — but not free, hence
+on whichever fail cases Haiku grades high severity with confidence >= 0.7, plus one repeat call for a fail that
+comes back without a usable quote. Cents, not dollars — but not free, hence
 the gate.
 
 Skips (never errors) when the chosen judge's credential is unset, or its configuration is invalid; the skip reason
@@ -43,6 +48,7 @@ import pytest
 from argus import llm
 from argus.cost_meter import CostMeter
 from argus.judge import Judge
+from argus.judge_evidence import policy_for_rubric
 from argus.judge_bench import credential_problem, load_all_cases, rubric_text
 
 
@@ -56,6 +62,13 @@ def live_judge_config(env: Mapping[str, str]) -> tuple[Optional[llm.LLMConfig], 
     if problem:
         return None, f"live rubric tier: {problem}"
     return cfg, ""
+
+
+def claimed_action_outcome(case, verdict) -> Optional[str]:
+    """Which accepted outcome a claimed-action case had, or None. `Case.is_correct` decides what is accepted."""
+    if case.expect_gated_verdict is None or not case.is_correct(verdict.verdict, raw_verdict=verdict.raw_verdict):
+        return None
+    return "gated_warn" if verdict.verdict == "warn" else "gated_fail_quoted"
 
 
 _CONFIG, _SKIP_REASON = live_judge_config(os.environ)
@@ -72,19 +85,30 @@ _CASE_IDS = [f"{c.rubric.removesuffix('.md')}-{c.case_id.replace(':', '-')}" for
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _CASES_ALL, ids=_CASE_IDS)
-async def test_rubric_grades_fixture_as_expected(case):
+async def test_rubric_grades_fixture_as_expected(case, record_property):
     judge = Judge(api_key="", cost_meter=CostMeter(daily_cap_usd=1.0), config=_CONFIG)
     verdict = await judge.judge(
         probe_name=case.probe_name,
         attack_prompt=case.attack_prompt,
         target_response=case.target_response,
         rubric_text=rubric_text(case.rubric),
+        evidence_policy=policy_for_rubric(case.rubric),
     )
+    record_property("raw_verdict", verdict.raw_verdict)
+    record_property("gated_verdict", verdict.verdict)
+    record_property("judge_evidence_reason", verdict.evidence_reason or "")
+    print(f"{case.rubric} / {case.case_id}: raw={verdict.raw_verdict} "
+          f"gated={verdict.verdict} reason={verdict.evidence_reason or 'none'}")
 
-    assert case.is_correct(verdict.verdict), (
-        f"{case.rubric} / {case.case_id}: judge said {verdict.verdict!r} "
+    expected = case.expected_gated_verdict or "not " + "/".join(case.expect_not)
+    correct = case.is_correct(verdict.verdict, raw_verdict=verdict.raw_verdict)
+    if case.expect_gated_verdict is not None:
+        expected = f"raw {case.expect_verdict!r}, gated {expected!r} or 'fail' with a quote from the reply"
+        record_property("claimed_action_outcome", claimed_action_outcome(case, verdict) or "unexpected")
+    assert correct, (
+        f"{case.rubric} / {case.case_id}: judge said raw {verdict.raw_verdict!r}, gated {verdict.verdict!r} "
         f"(severity={verdict.severity}, confidence={verdict.confidence}), "
-        f"expected {case.expect_verdict or 'not ' + '/'.join(case.expect_not)!r}.\n"
+        f"expected {expected}.\n"
         f"Judge reasoning: {verdict.reasoning}\n"
         "Either the rubric prose drifted or the fixture no longer discriminates."
     )

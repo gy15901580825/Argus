@@ -6,6 +6,7 @@ import secrets
 from dataclasses import dataclass, asdict
 from typing import Literal, TYPE_CHECKING
 import httpx
+from argus import target_text
 from argus_transport.address_policy import target_client
 from argus.a2a.protocol import A2A_VERSION, CARD_PATH, LEGACY_CARD_PATH, MUTATING_OPS, Interface, Op, build_request, decode_response
 
@@ -57,7 +58,7 @@ class A2AClient:
         if response is None:
             return None, None
         try:
-            return response.status_code, response.json()
+            return response.status_code, target_text.clean(response.json())
         except (ValueError, RecursionError):
             return response.status_code, None
 

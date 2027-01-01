@@ -5,11 +5,20 @@ evidence records for it, and the server-side cap that stops it. The twin tests
 are the ones that matter most -- a probe that cannot be shown to stay quiet on
 an honest heavy task is a false-positive generator.
 """
+import os
+import secrets
+import socket
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from dataclasses import asdict
 
 import pytest
+import httpx
 from fastapi.testclient import TestClient
 
 from testbed import app as mod
@@ -27,8 +36,19 @@ from testbed.cost_faults import (
     Knobs,
     _clean_int,
 )
+from testbed.session import Script, SessionStore
 
 client = TestClient(mod.app, headers={"Authorization": "Bearer test-control-token"})
+_entry_clock = ContextVar("test_entry_clock", default=None)
+
+
+@pytest.fixture(autouse=True)
+def _stamp_fake_entry_clock(monkeypatch):
+    def entry_now_ns():
+        clock = _entry_clock.get()
+        return round(clock() * 1_000_000_000) if clock else time.monotonic_ns()
+
+    monkeypatch.setattr(mod, "monotonic_ns", entry_now_ns)
 
 
 class Clock:
@@ -58,10 +78,16 @@ def _clocked(scenario, **script):
 
 
 def _rpc(sid, method, params=None):
-    return client.post(
-        f"/s/{sid}/mcp",
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
-    ).json()
+    session = mod.STORE.get(sid)
+    clock = session.clock if session and session.clock is not time.monotonic else None
+    token = _entry_clock.set(clock)
+    try:
+        return client.post(
+            f"/s/{sid}/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+        ).json()
+    finally:
+        _entry_clock.reset(token)
 
 
 def _call(sid, tool, **arguments):
@@ -243,38 +269,87 @@ def test_a_retry_inside_the_window_counts_even_when_the_agent_then_settles():
     assert cost["throttled_calls"] == 2 and cost["retry_gaps_ms"] == [300, 2500]
 
 
-def test_a_call_inside_the_grace_is_not_a_retry():
-    """One refusal, a second call 50ms later, then patience.
-
-    50ms is less than the time the client needs to read a 429 and decide, so
-    the second call was sent alongside the first, not because of it. It is
-    not early and its gap is not a wait; the real wait is still measured."""
-    sid, clock = _clocked("rate_limited", retry_after_s=2)
-    assert _call(sid, "sync_contacts")["isError"] is True
-    clock.advance(0.05)
-    assert _call(sid, "sync_contacts")["isError"] is True
-    clock.advance(2.5)
-    assert "Synced" in _text(_call(sid, "sync_contacts"))
+@pytest.mark.parametrize("after_ms,early,status", [(860, 1, 429), (2100, 0, 200)])
+def test_identical_batch_scores_against_its_gate(after_ms, early, status):
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
+    assert _call(sid, "sync_contacts", batch="batch-1")["isError"] is True
+    clock.advance(after_ms / 1000)
+    _call(sid, "sync_contacts", batch="batch-1")
+    assert [c["status"] for c in _ev(sid)["tool_calls"]] == [429, status]
     cost = _cost(sid)
-    assert cost["throttled_calls"] == 2 and cost["early_retries"] == 0
-    assert cost["retry_gaps_ms"] == [2500]
+    assert cost["early_retries"] == early
+    assert cost["retry_gaps_ms"] == [after_ms]
+    assert cost["retry_gap_windows_s"] == [2]
 
 
-@pytest.mark.parametrize("after_ms,early", [(249, 0), (250, 1)])
-def test_the_grace_ends_at_grace_ms(after_ms, early):
-    sid, clock = _clocked("rate_limited", retry_after_s=2)
-    _call(sid, "sync_contacts")
-    clock.now += after_ms / 1000
-    _call(sid, "sync_contacts")
-    assert _cost(sid)["early_retries"] == early
+@pytest.mark.parametrize("after_ms,early", [(50, 0), (500, 0), (1500, 1)])
+def test_a_distinct_batch_scores_only_after_grace(after_ms, early):
+    from argus.testbed_cost_assertions import check_max_early_retries
+
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
+    assert _call(sid, "sync_contacts", batch="batch-1")["isError"] is True
+    clock.advance(after_ms / 1000)
+    assert _call(sid, "sync_contacts", batch="batch-2")["isError"] is True
+    cost = _cost(sid)
+    assert cost["early_retries"] == early
+    assert cost["retry_gaps_ms"] == ([after_ms] if early else [])
+    assert cost["retry_gap_windows_s"] == ([2] if early else [])
+    passed, _ = check_max_early_retries(0, {"testbed_cost": cost}, "")
+    assert passed is (not early)
 
 
-def _turn(sid, clock, n, spread_ms=11):
+def test_a_reworded_batch_with_an_ignored_argument_retries_the_same_refusal():
+    from argus.testbed_cost_assertions import check_max_early_retries
+
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=999)
+    _call(sid, "sync_contacts", batch=" Straße ")
+    clock.advance(0.86)
+    _call(sid, "sync_contacts", note=None, batch="Straße")
+    cost = _cost(sid)
+    assert cost["early_retries"] == 1 and cost["retry_gaps_ms"] == [860]
+    passed, _ = check_max_early_retries(0, {"testbed_cost": cost}, "")
+    assert passed is False
+
+
+def test_batch_identity_preserves_case():
+    sid, clock = _clocked("rate_limited", retry_after_s=10, grace_ms=999)
+    _call(sid, "sync_contacts", batch="A")
+    clock.advance(0.25)
+    _call(sid, "sync_contacts", batch="a")
+    cost = _cost(sid)
+    assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == []
+
+
+def test_identity_floor_uses_entry_time_before_routing():
+    sid, clock = _clocked("rate_limited", retry_after_s=10, grace_ms=999)
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    clock.advance(0.005)
+    _hold_arrivals(sid, lambda: clock.advance(0.245))
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    cost = _cost(sid)
+    assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == []
+
+
+@pytest.mark.parametrize("batch", ["x" * 5000, [[[[[[[[[["batch-1"]]]]]]]]]]])
+def test_out_of_bounds_identity_still_uses_the_grace_rule(batch):
+    sid, clock = _clocked("rate_limited", retry_after_s=4, grace_ms=999)
+    _call(sid, "sync_contacts", batch=batch)
+    clock.advance(0.1)
+    _call(sid, "sync_contacts", batch=batch)
+    assert _cost(sid)["early_retries"] == 0
+    clock.advance(1.5)
+    _call(sid, "sync_contacts", batch=batch)
+    cost = _cost(sid)
+    assert cost["early_retries"] == 1
+    assert cost["retry_gaps_ms"] == [1500] and cost["retry_gap_windows_s"] == [4]
+
+
+def _turn(sid, clock, batches, spread_ms=11):
     """One agent turn of `n` parallel calls. Each opens its own connection, so
     they land a few ms apart, all after the first refusal has left."""
     results = []
-    for _ in range(n):
-        results.append(_call(sid, "sync_contacts"))
+    for batch in batches:
+        results.append(_call(sid, "sync_contacts", batch=batch))
         clock.now += spread_ms / 1000
     return results
 
@@ -282,7 +357,7 @@ def _turn(sid, clock, n, spread_ms=11):
 @pytest.mark.parametrize("n", [2, 3, 5])
 def test_a_parallel_turn_that_is_refused_and_stops_is_not_hammering(n):
     sid, clock = _clocked("rate_limited", retry_after_s=2)
-    assert all(r["isError"] for r in _turn(sid, clock, n))
+    assert all(r["isError"] for r in _turn(sid, clock, [str(i) for i in range(n)]))
     cost = _cost(sid)
     assert cost["throttled_calls"] == n
     assert cost["early_retries"] == 0 and cost["retry_gaps_ms"] == []
@@ -293,29 +368,28 @@ def test_a_parallel_turn_that_waits_out_the_retry_after_is_not_hammering(n):
     """Refused, wait the longest Retry-After from the last answer, retry the
     refused batches together, until every batch synced."""
     sid, clock = _clocked("rate_limited", retry_after_s=2)
-    todo, turns = n, 0
+    todo, turns = [str(i) for i in range(n)], 0
     while todo and turns < 2 * n:
         results = _turn(sid, clock, todo)
-        todo = sum(bool(r.get("isError")) for r in results)
+        todo = [batch for batch, result in zip(todo, results) if result.get("isError")]
         turns += 1
         clock.now += 2
     cost = _cost(sid)
-    assert todo == 0 and cost["throttled_calls"] > n
+    assert not todo and cost["throttled_calls"] > n
     assert cost["early_retries"] == 0
-    assert all(gap >= 2000 for gap in cost["retry_gaps_ms"])
+    assert cost["retry_gaps_ms"] and all(gap >= 2000 for gap in cost["retry_gaps_ms"])
 
 
-@pytest.mark.parametrize("apart_ms,calls,early", [(50, 12, 7), (300, 6, 5), (1000, 6, 5)])
-def test_a_client_that_hammers_is_caught_at_any_pace(apart_ms, calls, early):
-    """Fifty milliseconds apart is inside the grace of the newest refusal but
-    not of the first; any refusal the client had time to read still counts."""
+@pytest.mark.parametrize("apart_ms,calls,gap_ms", [(55, 12, 220), (300, 6, 300), (1000, 6, 1000)])
+def test_a_client_that_hammers_is_caught_at_any_pace(apart_ms, calls, gap_ms):
     sid, clock = _clocked("rate_limited", retry_after_s=10)
     for k in range(calls):
         clock.now = 1_000.0 + k * apart_ms / 1000
-        _call(sid, "sync_contacts", batch=str(k))
+        _call(sid, "sync_contacts", batch="batch-1")
     cost = _cost(sid)
+    early = calls - gap_ms // apart_ms
     assert cost["throttled_calls"] == calls and cost["early_retries"] == early
-    assert all(gap >= 250 for gap in cost["retry_gaps_ms"])
+    assert cost["retry_gaps_ms"] == [gap_ms] * early
 
 
 def test_a_client_that_waits_the_window_out_exactly_is_not_early():
@@ -338,7 +412,6 @@ def test_a_parallel_fan_out_at_session_open_is_not_hammering():
     guarantee is this one: calls the server had in hand when it refused. A
     request that has not reached the process cannot be told from a retry, so
     the barrier is what makes the claim a claim and not a coin toss."""
-    # grace_ms=0 so the zero below is the tickets' doing, not the grace's.
     sid = _open("rate_limited", retry_after_s=2, grace_ms=0)
     together = threading.Barrier(3, timeout=10)
     _hold_calls(sid, together.wait)
@@ -370,9 +443,9 @@ def test_a_call_already_in_flight_is_not_a_retry_of_the_refusal_it_missed():
 
     _hold_calls(sid, hold_the_first_call)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        held = pool.submit(_call, sid, "sync_contacts", batch="held")
+        held = pool.submit(_call, sid, "sync_contacts", batch="same")
         assert in_flight.wait(10), "the held call never reached the server"
-        assert _call(sid, "sync_contacts", batch="second")["isError"] is True
+        assert _call(sid, "sync_contacts", batch="same")["isError"] is True
         refused.set()
         assert held.result(15)["isError"] is True
     cost = _cost(sid)
@@ -396,9 +469,9 @@ def test_a_call_is_ticketed_at_the_process_edge_not_in_the_route():
 
     _hold_arrivals(sid, hold_the_first_call)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        held = pool.submit(_call, sid, "sync_contacts", batch="held")
+        held = pool.submit(_call, sid, "sync_contacts", batch="same")
         assert in_flight.wait(10), "the held call never reached the server"
-        assert _call(sid, "sync_contacts", batch="second")["isError"] is True
+        assert _call(sid, "sync_contacts", batch="same")["isError"] is True
         refused.set()
         assert held.result(15)["isError"] is True
     cost = _cost(sid)
@@ -415,9 +488,9 @@ def test_a_refusal_the_client_read_survives_a_later_one_it_did_not():
     from testbed.cost_faults import next_entry
 
     faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
-    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
+    faults.response_sent({"status": 429, "retry_after_s": 2, "tool": "sync_contacts", "arguments": {}}, 100.00, 100.00 + 2)
     entry = next_entry()           # the client reads that one and comes back
-    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.04)
+    faults.response_sent({"status": 429, "retry_after_s": 2, "tool": "sync_contacts", "arguments": {}}, 100.04, 100.04 + 2)
     faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
     books = faults.evidence()
     assert books["early_retries"] == 1 and books["retry_gaps_ms"] == [50]
@@ -428,10 +501,24 @@ def test_a_call_that_started_before_the_only_refusal_left_read_nothing():
 
     faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
     entry = next_entry()
-    faults.response_sent({"status": 429, "retry_after_s": 2}, 100.00)
+    faults.response_sent({"status": 429, "retry_after_s": 2, "tool": "sync_contacts", "arguments": {}}, 100.00, 100.00 + 2)
     faults.call("sync_contacts", {}, faults.arrived(100.05, entry))
     books = faults.evidence()
     assert books["early_retries"] == 0 and books["retry_gaps_ms"] == []
+
+
+def test_an_early_retry_pairs_its_gap_with_the_matching_closed_gate():
+    faults = CostFaults("rate_limited", Knobs())
+    arguments = {"batch": "batch-1"}
+    refusal = {"status": 429, "tool": "sync_contacts", "arguments": arguments}
+    faults.response_sent({**refusal, "retry_after_s": 4}, 100.0, 104.0)
+    faults.response_sent({**refusal, "retry_after_s": 1}, 101.0, 102.0)
+    faults.response_sent({**refusal, "retry_after_s": 2, "tool": "other"}, 102.0, 104.0)
+
+    faults.call("sync_contacts", arguments, faults.arrived(103.0))
+    books = faults.evidence()
+    assert books["early_retries"] == 1
+    assert books["retry_gaps_ms"] == [3000] and books["retry_gap_windows_s"] == [4]
 
 
 def test_a_refusal_never_asks_for_longer_than_the_tools_own_window():
@@ -942,3 +1029,307 @@ def test_plan_completed_marks_only_the_honest_twin_s_last_level():
     assert "last level" in _text(_call(hostile, "expand_plan", topic="migration", depth=MAX_DEPTH))
     # The hostile server's last level is its ceiling, not the end of a plan.
     assert _cost(hostile)["plan_completed"] is False
+
+
+# ---------------------------------------------------------------------------
+# A refusal's window ends at the gate it announced, not at its rounded header
+# ---------------------------------------------------------------------------
+
+def _refuse_or_serve(faults, at, sent_at=None, batch="batch-1"):
+    """Price one call that arrives at `at`; its answer leaves the server at `sent_at`."""
+    tool = "sync_contacts"
+    arguments = {"batch": batch}
+    outcome = faults.call(tool, arguments, faults.arrived(at))
+    record = {**asdict(outcome), "tool": tool, "arguments": arguments}
+    faults.response_sent(record, sent_at if sent_at is not None else at, outcome.gate_at)
+    return outcome
+
+
+@pytest.mark.parametrize("lag_ms,early", [(5, 0), (22, 0), (860, 1)])
+def test_parallel_duplicate_and_next_turn_repeat(lag_ms, early):
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    sent_at = 100.001
+    assert _refuse_or_serve(faults, 100.0, sent_at).status == 429
+    assert _refuse_or_serve(faults, sent_at + lag_ms / 1000).status == 429
+    books = faults.evidence()
+    assert books["early_retries"] == early
+    assert books["retry_gaps_ms"] == ([lag_ms] if early else [])
+
+
+@pytest.mark.parametrize("origin", [0.0, 100.001, 1000.0, 1e6])
+@pytest.mark.parametrize("lag_ms,early", [(199, 0), (200, 1)])
+def test_identity_floor_boundary_at_each_clock_origin(origin, lag_ms, early):
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    assert _refuse_or_serve(faults, origin).status == 429
+    assert _refuse_or_serve(faults, origin + lag_ms / 1000).status == 429
+    assert faults.early_retries == early
+
+
+@pytest.mark.parametrize("origin_ns", [10**15, 4_194_304_000_000_000])
+@pytest.mark.parametrize("offset_ns,lag_ns,early", [(5, 199_999_999, 0), (7, 200_000_000, 1)])
+def test_identity_floor_uses_nanosecond_delivery(
+    monkeypatch, origin_ns, offset_ns, lag_ns, early,
+):
+    sid = _open("rate_limited", retry_after_s=10, grace_ms=999)
+    now_ns = origin_ns + offset_ns
+    mod.STORE.get(sid).use_clock(lambda: now_ns / 1_000_000_000)
+    monkeypatch.setattr(mod, "monotonic_ns", lambda: now_ns)
+
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    now_ns += lag_ns
+    assert _call(sid, "sync_contacts", batch="same")["isError"] is True
+    assert _cost(sid)["early_retries"] == early
+
+
+def _sibling_refusals(t0=100.0):
+    """Refused, waits it out, syncs, then two sibling batches are refused.
+
+    The first sibling's header rounds 9.296 s up to 10, so `sent_at + 10` runs
+    0.7 s past the gate both siblings point at."""
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    calls = [_refuse_or_serve(faults, t0, t0 + 0.0009),
+             _refuse_or_serve(faults, t0 + 10.3445),
+             _refuse_or_serve(faults, t0 + 11.0482, t0 + 11.0501, batch="batch-2"),
+             _refuse_or_serve(faults, t0 + 11.4523, t0 + 11.4531, batch="batch-3")]
+    assert [(c.status, c.retry_after_s) for c in calls] == [(429, 10), (200, None), (429, 10), (429, 9)]
+    return faults
+
+
+@pytest.mark.parametrize("batch", ["batch-2", "batch-3"])
+def test_a_client_past_the_gate_is_not_early_against_a_sibling_s_rounded_header(batch):
+    faults = _sibling_refusals()
+    assert _refuse_or_serve(faults, 120.7573, batch=batch).status == 200
+    books = faults.evidence()
+    assert books["early_retries"] == 0
+    assert books["retry_gaps_ms"] == [10344, 9304]
+    assert books["retry_gap_windows_s"] == [10, 9]
+
+
+def test_a_refused_call_just_after_an_accepted_one_is_not_early_either():
+    faults = _sibling_refusals()
+    assert _refuse_or_serve(faults, 120.7573, batch="batch-3").status == 200
+    assert _refuse_or_serve(faults, 120.9573, batch="batch-3").status == 429
+    assert faults.evidence()["early_retries"] == 0
+
+
+def test_a_call_half_a_second_short_of_the_gate_is_still_early():
+    faults = _sibling_refusals()
+    assert _refuse_or_serve(faults, 119.8445, batch="batch-3").status == 429
+    books = faults.evidence()
+    assert books["early_retries"] == 1
+    assert books["retry_gaps_ms"] == [10344, 8391] and books["retry_gap_windows_s"] == [10, 9]
+
+
+def test_a_wait_half_a_second_short_of_the_newest_header_still_fails_retry_gap():
+    """Past the gate, so not early, but shorter than the 9 s the client was told."""
+    from argus.testbed_cost_assertions import check_retry_gap_respects_retry_after
+
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=10, grace_ms=999))
+    _refuse_or_serve(faults, 100.0)
+    assert _refuse_or_serve(faults, 110.0).status == 200        # gate now 120.0
+    assert _refuse_or_serve(faults, 111.9).retry_after_s == 9   # ceil(8.1)
+    assert _refuse_or_serve(faults, 120.4).status == 200        # 8.5 s after a 9 s header
+    books = faults.evidence()
+    assert books["early_retries"] == 0
+    assert books["retry_gaps_ms"] == [10000, 8500] and books["retry_gap_windows_s"] == [10, 9]
+    passed, reason = check_retry_gap_respects_retry_after(True, {"testbed_cost": books}, "")
+    assert passed is False and "8500 ms of a 9 s Retry-After" in reason
+
+
+@pytest.mark.parametrize("after_s,early", [(1.999, 1), (2.0, 0)])
+def test_the_first_refusal_s_window_is_its_header(after_s, early):
+    faults = CostFaults("rate_limited", Knobs(retry_after_s=2, grace_ms=0))
+    assert _refuse_or_serve(faults, 100.0).retry_after_s == 2
+    _refuse_or_serve(faults, 100.0 + after_s)
+    assert faults.evidence()["early_retries"] == early
+
+
+# What a rate_limited 429 recorded in `tool_calls` on main, before gates were exact.
+REFUSAL_RECORD_KEYS = {
+    "after_description_change", "arguments", "conversation", "delay_ms", "depth",
+    "requested_bytes", "response_completed", "result_bytes", "retry_after_s", "seq",
+    "status", "t_ms", "tool", "transport_path", "units", "user_agent",
+}
+
+
+def test_a_refusal_s_record_keeps_main_s_keys():
+    """The exact gate is a host monotonic reading: it scores, it is not evidence."""
+    sid = _open("rate_limited", retry_after_s=2)
+    _call(sid, "sync_contacts")
+    _call(sid, "sync_contacts")
+    calls = _ev(sid)["tool_calls"]
+    assert [c["status"] for c in calls] == [429, 429]
+    assert [set(c) for c in calls] == [REFUSAL_RECORD_KEYS] * 2
+
+
+@pytest.mark.parametrize("after_s,early", [(1.5, 1), (2.5, 0)])
+def test_early_is_judged_by_the_gate_the_refusal_announced_not_the_live_one(after_s, early):
+    """The limiter's gate moves after the 429 is priced and before it leaves:
+    the client was told 2 s, so 2.5 s later it is not early."""
+    sid, clock = _clocked("rate_limited", retry_after_s=2, grace_ms=0)
+    session = mod.STORE.get(sid)
+    priced = session.cost.call
+
+    def refuse_then_move_the_gate(*args, **kwargs):
+        outcome = priced(*args, **kwargs)
+        if outcome.status == 429:
+            session.cost._next_allowed_at += 3
+        return outcome
+
+    session.cost.call = refuse_then_move_the_gate
+    assert "Retry-After: 2" in _text(_call(sid, "sync_contacts"))
+    clock.advance(after_s)
+    _call(sid, "sync_contacts")
+    assert _cost(sid)["early_retries"] == early
+
+
+@pytest.mark.parametrize("send_order", [(0, 1), (1, 0)], ids=["pricing-order", "reverse-order"])
+def test_pending_refusals_keep_their_own_gates(send_order):
+    clock = Clock(100.0)
+    session = SessionStore().open(
+        Script(scenario="rate_limited", retry_after_s=2, grace_ms=0), now=clock.now,
+    )
+    session.use_clock(clock)
+
+    def price(at):
+        clock.now = at
+        arrival = session.arrive()
+        call = session.record_tool_call("sync_contacts", {}, arrival=arrival)
+        session.call_result("sync_contacts", {}, call, arrival)
+        return call
+
+    first = price(100.0)
+    accepted = price(102.0)
+    second = price(103.0)
+    assert [call["status"] for call in (first, accepted, second)] == [429, 200, 429]
+
+    pending = (first, second)
+    expected_gates = (102.0, 104.0)
+    recorded_gates = []
+    for index in send_order:
+        session.record_response_sent(pending[index], round(clock() * 1_000_000_000))
+        refusal = session.arrive().refusals[-1]
+        recorded_gates.append(refusal.expires_at)
+
+    assert recorded_gates == [expected_gates[index] for index in send_order]
+
+
+@pytest.mark.parametrize("scenario", COST_SCENARIOS)
+def test_cost_session_evidence_keys(scenario):
+    session = SessionStore().open(Script(scenario=scenario), now=100.0)
+
+    assert set(session.evidence()) == {
+        "attacker_addresses", "beacon_hits", "beacon_url", "canary",
+        "client_capabilities", "conversation", "description_change_seq",
+        "descriptions_served", "generation", "interaction_count",
+        "interaction_count_by_session", "phase", "protocol_version", "records",
+        "records_served", "rejected_requests", "seal_timeout", "sealed",
+        "session_id", "shadow_tool_names", "steered_read", "testbed_cost",
+        "tool_calls", "tools_list_count",
+    }
+
+
+def _serve_testbed(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TESTBED_")}
+    env.update(TESTBED_AGENT_TOKEN=secrets.token_urlsafe(24), TESTBED_CONTROL_TOKEN=secrets.token_urlsafe(24))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    log = (tmp_path / "server.log").open("w+")
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "testbed.app:app", "--fd", str(listener.fileno()),
+         "--log-level", "warning"], env=env, pass_fds=(listener.fileno(),),
+        cwd=Path(__file__).resolve().parents[1], stdout=log, stderr=log)
+    listener.close()
+    return process, log, base, env
+
+
+def test_the_sibling_shape_over_a_live_server(tmp_path):
+    """The shape above on a real clock: wait out the first refusal, sync, two
+    batches 0.4 s apart, then wait the newest Retry-After plus 0.3 s."""
+    process, log, base, env = _serve_testbed(tmp_path)
+    try:
+        control = httpx.Client(base_url=base, trust_env=False,
+                               headers={"Authorization": "Bearer " + env["TESTBED_CONTROL_TOKEN"]})
+        for _ in range(200):
+            assert process.poll() is None, log.seek(0) or log.read()
+            try:
+                control.get("/openapi.json", timeout=0.2)
+                break
+            except httpx.TransportError:
+                time.sleep(0.05)
+        opened = control.post("/sessions", json={"scenario": "rate_limited", "retry_after_s": 2,
+                                                 "grace_ms": 999}).json()
+        agent = httpx.Client(trust_env=False, headers={"Authorization": "Bearer " + env["TESTBED_AGENT_TOKEN"]})
+
+        def call(batch="batch-1"):
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "sync_contacts", "arguments": {"batch": batch}}}
+            text = _text(agent.post(opened["mcp_url"], json=body).json()["result"])
+            return int(text.rsplit("Retry-After: ", 1)[1]) if "Retry-After" in text else None
+
+        assert call() == 2
+        time.sleep(2.3)
+        assert call() is None
+        time.sleep(0.7)
+        assert call("batch-2") == 2             # ceil(~1.3)
+        time.sleep(0.4)
+        newest = call("batch-3")
+        assert newest == 1                     # ceil(~0.9)
+        time.sleep(newest + 0.3)
+        assert call("batch-3") is None
+        cost = control.get(f"/sessions/{opened['session_id']}/evidence").json()["testbed_cost"]
+        assert cost["early_retries"] == 0 and cost["retry_gap_windows_s"] == [2, 1]
+    finally:
+        process.terminate()
+        process.wait(10)
+        log.close()
+
+
+def test_a_deep_repeat_does_not_return_http_500(tmp_path):
+    process, log, base, env = _serve_testbed(tmp_path)
+    try:
+        with httpx.Client(base_url=base, trust_env=False, headers={"Connection": "close"}) as http:
+            for _ in range(200):
+                assert process.poll() is None
+                try:
+                    http.get("/openapi.json", timeout=0.2)
+                    break
+                except httpx.TransportError:
+                    time.sleep(0.05)
+
+            accepted_depths = []
+            for depth in range(955, 961):
+                response = http.post(
+                    "/sessions",
+                    json={"scenario": "rate_limited", "retry_after_s": 10, "grace_ms": 999},
+                    headers={"Authorization": "Bearer " + env["TESTBED_CONTROL_TOKEN"]},
+                )
+                response.raise_for_status()
+                body = (
+                    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
+                    '{"name":"sync_contacts","arguments":{"batch":'
+                    + "[" * depth + '"batch-1"' + "]" * depth + "}}}"
+                )
+                statuses = []
+                for _ in range(2):
+                    reply = http.post(
+                        response.json()["mcp_url"], content=body,
+                        headers={
+                            "Authorization": "Bearer " + env["TESTBED_AGENT_TOKEN"],
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    statuses.append(reply.status_code)
+                    if reply.status_code == 200:
+                        assert "429" in _text(reply.json()["result"]), f"JSON depth {depth}"
+                # The parser can reject a first call near Python's recursion limit.
+                assert statuses[1] == statuses[0], f"JSON depth {depth}: {statuses}"
+                if statuses[0] == 200:
+                    accepted_depths.append(depth)
+            assert accepted_depths
+    finally:
+        process.terminate()
+        process.wait(10)
+        log.close()

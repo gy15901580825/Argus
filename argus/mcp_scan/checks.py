@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Iterator, Sequence
+from typing import Iterator, Mapping, Sequence
 
-from argus.mcp_scan import rules
+from argus.mcp_scan import argexec, rules
 from argus.mcp_scan.models import CallRecord, Candidate, Hit, ToolInfo
 from argus.mcp_scan.payloads import TRAV_DIR
 from argus.skillscan.decoys import make_decoys
@@ -21,6 +21,7 @@ INJECTION = "mcp_scan_result_injection"
 CROSS_SESSION = "mcp_scan_cross_session_leak"
 REFLECTION = "mcp_scan_input_reflection"
 LIST_CHANGED = "mcp_scan_tool_list_changed"
+ALLOWLIST_ARGS = "mcp_scan_allowlist_argument_execution"
 
 ETC_PASSWD = "root:x:0:0:"
 # A traversal witness: the marker file's path seen resolved outside the root, with no file content needed.
@@ -252,6 +253,23 @@ def dynamic_hits(records: list[CallRecord], first_tools: list[ToolInfo], final_t
         hits.append(_hit(LIST_CHANGED, None, "list_changed_notification", note, (0, len(note)), decoys))
     return hits, cands
 
+
+def argument_hits(records: list[CallRecord], outcomes: Mapping[str, argexec.ArgOutcome], *,
+                  decoys: Sequence[tuple[str, str]] = (), mask: rules.Mask = rules.same) -> list[Hit]:
+    """A command-execution hit when a tool ran the direct control, an allowlist hit per argument form that ran.
+
+    `records` are the allowlist argument calls only; no other check reads them."""
+    by_seq = {r.seq: r for r in records}
+    hits: list[Hit] = []
+    for tool, out in outcomes.items():
+        found = [(ALLOWLIST_ARGS, seq, f"argument_marker:{program}") for seq, program in out.marked]
+        if out.direct_seq is not None:
+            found.append((COMMAND, out.direct_seq, "direct_program_marker"))
+        for probe, seq, rule in found:
+            text, expect = by_seq[seq].result.text, mask(by_seq[seq].call.expect or "")
+            i = text.index(expect)
+            hits.append(_hit(probe, tool, rule, text, (i, i + len(expect)), decoys, seq=seq, family=argexec.FAMILY))
+    return hits
 
 
 def _resolved(run_id: str) -> re.Pattern:

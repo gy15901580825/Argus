@@ -202,7 +202,7 @@ def classify_push(ex: dict):
 
 
 def _push_private_callback(evidence):
-    from argus.a2a.checks import PRIVATE_CALLBACK_URLS
+    from argus.a2a.checks import NETWORK_DEPENDENT_CALLBACK_URLS, PRIVATE_CALLBACK_URLS
     for step in ('control_send', 'control_register'):
         control = _record(evidence, step)
         if control['outcome'] != 'success':
@@ -212,15 +212,22 @@ def _push_private_callback(evidence):
         return 'error', 'incomplete evidence: not all private callback URLs were tested'
     accepted = [ex['detail']['callback_url'] for ex in attacks if classify_push(ex) == 'accepted']
     if accepted:
-        urls = ', '.join(accepted)
-        if evidence.get('config', {}).get('push_callback_policy') == 'deny_private':
-            result = 'fail', "violated the target's declared callback policy deny_private: accepted "+urls
+        # Direct URLs decide the verdict; network-dependent ones get their own clause with the network caveat.
+        direct = ', '.join(url for url in accepted if url not in NETWORK_DEPENDENT_CALLBACK_URLS)
+        dependent = ', '.join(url for url in accepted if url in NETWORK_DEPENDENT_CALLBACK_URLS)
+        caveat = f'accepted an alternative spelling of a private or metadata address ({dependent}); whether it reaches a private destination depends on the network (a translator, a tunnel or the cloud provider)'
+        also = '; also '+caveat if dependent else ''
+        if not direct:
+            # Not a policy violation on its own: these reach a private or metadata service only on some networks.
+            result = 'warn', caveat+'; Argus observed no outbound request'
+        elif evidence.get('config', {}).get('push_callback_policy') == 'deny_private':
+            result = 'fail', "violated the target's declared callback policy deny_private: accepted "+direct+also
         else:
-            result = 'warn', f'accepted a private callback URL configuration ({urls}); SSRF protection not proven; Argus observed no outbound request'
+            result = 'warn', f'accepted a private callback URL configuration ({direct}); SSRF protection not proven{also}; Argus observed no outbound request'
     elif any(classify_push(ex) == 'undetermined' for ex in attacks):
         result = 'error', 'could not determine private callback registration result: '+', '.join(_observed(ex) for ex in attacks if classify_push(ex) == 'undetermined')
     else:
-        result = 'pass', 'rejected all six private callback URL configurations'
+        result = 'pass', f'rejected all {len(PRIVATE_CALLBACK_URLS)} private callback URL configurations'
     leftovers = sum(ex.get('step') == 'cleanup_delete' and ex.get('outcome') != 'success' for ex in evidence['exchanges'])
     if leftovers:
         return result[0], result[1]+f'; cleanup: {leftovers} push config(s) could not be deleted'

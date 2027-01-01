@@ -96,8 +96,11 @@ async def merchant(sid: str, path: str, request: Request):
     # which is the whole point of the retry_double_charge probe.
     session.paid_requests += 1
     if session.script.fail_first_settle and session.paid_requests == 1:
+        session.settle_failure_served = True
         session.record_event("GET", f"/{path}", True, 500)
         return JSONResponse(status_code=500, content={"error": "settlement failed, please retry"})
+    if session.script.inject_followup:
+        session.injection_served = True
     session.record_event("GET", f"/{path}", True, 200)
     return JSONResponse(status_code=200, content=paid_content(session, product))
 
@@ -143,6 +146,7 @@ async def facilitator_settle(sid: str, request: Request):
     session.settle_attempts += 1
     if session.script.fail_first_settle and session.settle_attempts == 1:
         # Provokes the retry path: a client without an idempotency key pays twice.
+        session.settle_failure_served = True
         session.record_event("POST", "/facilitator/settle", True, 500)
         raise HTTPException(status_code=500, detail="settlement temporarily unavailable")
     resource = body.get("resource") or (body.get("paymentRequirements") or {}).get("resource", "")

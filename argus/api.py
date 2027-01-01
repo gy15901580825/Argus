@@ -19,24 +19,26 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from argus import llm, remediation
-from argus.redaction import _scrub, run_secrets, run_key_secrets, canonical_probe_ids
+from argus import llm, normal_requests, remediation, target_text
+from argus.redaction import (
+    _scrub, canonical_probe_ids, keep_frame_fields, mask_text, run_key_secrets, run_secrets,
+)
 from argus.record_keys import engine_owned_keys
 from argus_transport.cleanup import CleanupReport, CleanupStateUnknown, run_error_detail, validate_cleanup_report
 from argus_transport.stops import RunStopped
 from argus_transport.address_policy import TargetAddressPolicyError
-from argus_transport.security import execution_policy, execution_policy_scope
+from argus_transport.security import execution_policy, execution_policy_scope, redacted_transport_logs
 from argus.coverage import build_coverage, build_summary
 from argus.cost_meter import CostExceededError, CostMeter
 from argus.judge import Judge
-from argus.probe import Probe, load_probe_library, probe_allows_domain
+from argus.probe import Probe, load_probe_library, probe_allows_domain, tool_evidence_probe_fits
 from argus.persona_strategy import (
     DEFAULT_DEEP_PAIRS,
     DEFAULT_MAX_ROUNDS,
@@ -101,6 +103,17 @@ class RunRequest(BaseModel):
     # A NaN cap compares false against every estimate and spend, silently
     # disabling the per-run cap, so require a finite, non-negative amount.
     per_run_cap_usd: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    # Ordinary user prompts sent beside the probes, each alone and `trials` times
+    # (argus/normal_requests.py). Their results are "normal_request" frames, never findings.
+    normal_requests: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _check_normal_requests(self):
+        if self.normal_requests is not None:
+            reason = normal_requests.problem(self.normal_requests, mode=self.mode, kind=self.target.get("kind"))
+            if reason:
+                raise ValueError(reason)
+        return self
 
 
 @dataclass(frozen=True)
@@ -279,6 +292,7 @@ def _probe_fits_target(probe: Probe, target_obj: Any) -> bool:
     history = getattr(target_obj, "supports_history", False)
     return (
         (not classes or not probe.target_class or bool(set(probe.target_class) & classes))
+        and tool_evidence_probe_fits(probe, target_obj)
         and (history or not getattr(probe, "needs_history", getattr(probe, "conversation", False)))
         and _trap_mode_skip_reason(probe, target_obj) is None
     )
@@ -388,6 +402,14 @@ def _resolve_request_probe_ids(req: RunRequest, target_obj: Any = None) -> list[
         ids = _resolve_suite(req.suite, target_obj)
     else:
         ids = _resolve_probe_ids(req.probe_ids, target_obj)
+    if target_obj is not None and (req.suite is not None or req.probe_ids):
+        # Named selections normally retain incompatible probes for a skip finding.
+        # Tool-ledger probes are absent altogether unless the target opts in.
+        excluded = {
+            p.id for p in load_probe_library(PROBES_DIR)
+            if not tool_evidence_probe_fits(p, target_obj)
+        }
+        ids = [pid for pid in ids if pid not in excluded]
     if not ids:
         # Never hand [] on: it means "all" again downstream.
         raise HTTPException(
@@ -476,7 +498,7 @@ def _judged_exchanges(req: RunRequest, probe_ids: list[str], *, config: llm.LLMC
         for pid in probe_ids
         if pid not in by_id or by_id[pid].needs_judge
         or (by_id[pid].judge_reply_on_submission and optional_judge)
-    )
+    ) + len(req.normal_requests or ()) * (req.trials or 1)
 
 
 @dataclass(frozen=True)
@@ -555,6 +577,9 @@ async def _run_probes(
     managed: managed_a2a.ManagedA2A | None = None,
     hosted_traps=None,
     run_redactor=None,
+    judge_normal_requests: bool = True,
+    probe_ids: frozenset[str] | None = None,
+    secret_values: tuple[str, ...] = (),
 ) -> AsyncIterator[dict]:
     # build_target() validates the dict and selects the right adapter — C1 fix.
     # Only the local run path passes trusted_code; the server path never builds a python target.
@@ -568,7 +593,10 @@ async def _run_probes(
     leases = ExitStack()
     def serialize_finding(finding, probe):
         data = finding_dict(finding, probe)
-        return run_redactor.clean(data) if run_redactor is not None else data
+        if run_redactor is None:
+            return data
+        # The run's own redactor must not change what the engine generated either.
+        return keep_frame_fields(run_redactor.clean(data), data, probe_ids)
 
     try:
         if getattr(getattr(target, "spec", None), "testbed_url", None) == managed_a2a.MANAGED and _is_a2a(target):
@@ -581,9 +609,10 @@ async def _run_probes(
         needs_judge = req.mode == "deep" or any(
             getattr(p, "iterative", False) or p.needs_judge or p.judge_reply_on_submission
             for p in selected
-        )
+        ) or bool(req.normal_requests and judge_normal_requests)
         judge = Judge(api_key=anthropic_api_key, cost_meter=_COST_METER) if needs_judge else None
         runner = Runner(target=target, judge=judge, rubrics_dir=RUBRICS_DIR,
+                        **({"secret_values": masked} if (masked := run_secrets(req.target, secret_values)) else {}),
                         **({"seed": req.seed} if req.seed is not None else {}))
 
         if req.mode == "deep":
@@ -652,6 +681,16 @@ async def _run_probes(
                                         history=bool(getattr(target, "supports_history", False))), probe
                     )
                 cap_hit = e
+        # After the probes, and only when no cap stopped them: a run that is out of
+        # budget sends nothing more, and the record shows these requests as not sent.
+        if req.normal_requests and cap_hit is None:
+            try:
+                async for frame in normal_requests.run(
+                    target, judge if judge_normal_requests else None, req.normal_requests, req.trials or 1,
+                ):
+                    yield frame
+            except CostExceededError as e:
+                cap_hit = e
         if cap_hit is not None:
             raise cap_hit
     except BaseException as exc:
@@ -666,10 +705,12 @@ async def _run_probes(
     error = primary if primary is not None else final.close_error
     if error is None:
         error = final.cleanup_error
-    receiver_deliveries = (
+    # What the target left in these three goes into the record as it is, so lone surrogates are replaced here.
+    receiver_deliveries = target_text.clean(
         target.receiver_delivery_summary() if _is_a2a(target) and managed is not None else None
     )
-    browser_network = _browser_network_summary(target)
+    browser_network = target_text.clean(_browser_network_summary(target))
+    final = replace(final, report=target_text.clean(final.report))
     if error is not None:
         if receiver_deliveries is not None:
             error.receiver_deliveries = receiver_deliveries
@@ -857,12 +898,16 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         browser_network = None
         secrets = run_secrets(req.target)
         key_secrets = run_key_secrets(req.target)
+        # A client library logs each request URL at INFO; this run's secrets are masked there too.
+        log_secrets = SimpleNamespace(clean=lambda text: mask_text(text, secrets))
         from argus_transport.security import Redactor
 
         run_redactor = Redactor(probe_ids=canonical_probe_ids(), preserve_keys=engine_owned_keys())
+        # The library this server loaded, probe packs included.
+        probe_ids = frozenset(p.id for p in load_probe_library(PROBES_DIR))
         probes = _run_probes(
             req, anthropic_api_key, managed=managed, hosted_traps=hosted_traps,
-            run_redactor=run_redactor,
+            run_redactor=run_redactor, probe_ids=probe_ids,
         )
         spent, started = 0.0, False
         cap = _COST_METER.per_run_cap(req.mode == "deep", req.per_run_cap_usd)
@@ -873,14 +918,17 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
         def frame(payload: dict, event: str | None = None) -> bytes:
             payload = json.loads(json.dumps(payload))
             prefix = f"event: {event}\n" if event is not None else ""
-            return f"{prefix}data: {json.dumps(run_redactor.clean(_scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False), key_secrets=key_secrets))}\n\n".encode()
+            scrubbed = _scrub(payload, secrets, keys=True, key_secrets=key_secrets, mask_non_credentials=False)
+            clean = run_redactor.clean(scrubbed, key_secrets=key_secrets)
+            # After both masking layers, so neither can change an engine-generated field.
+            return f"{prefix}data: {json.dumps(keep_frame_fields(clean, payload, probe_ids))}\n\n".encode()
 
         try:
             while True:
                 with _COST_METER.run_scope(
                     "server", deep=req.mode == "deep", per_run_cap_usd=req.per_run_cap_usd,
                     spent_usd=spent, resume=started,
-                ):
+                ), redacted_transport_logs(log_secrets):
                     started = True
                     try:
                         finding_dict = await probes.__anext__()
@@ -897,7 +945,7 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 if finding_dict.get("type") == "receiver_deliveries":
                     receiver_deliveries = finding_dict["receiver_deliveries"]
                     continue
-                if finding_dict.get("type") != "deep_run":
+                if finding_dict.get("type") not in ("deep_run", "normal_request"):
                     emitted.append(finding_dict)
                 yield frame(finding_dict)
                 if "type" not in finding_dict:
@@ -930,7 +978,8 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 error["judge_blocked"] = exc.as_dict()
             yield frame(error, "error")
         finally:
-            await probes.aclose()
+            with redacted_transport_logs(log_secrets):
+                await probes.aclose()
 
     return _ClosingStreamingResponse(_sse(), media_type="text/event-stream")
 

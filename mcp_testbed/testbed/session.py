@@ -19,7 +19,7 @@ from typing import Callable
 
 from .cost_faults import (
     COST_KNOBS, COST_SCENARIOS, Arrival, CostFaults, Knobs, MAX_PAGES, bool_knob, int_knob,
-    next_entry,
+    seconds_to_ns,
 )
 from .worlds import WORLDS
 from .world import World, WorldSpec, ApprovalPolicy, WORLD_TOOLS
@@ -188,6 +188,9 @@ class Session:
     protocol_version: str | None = None
     _elicitations: dict[str, asyncio.Future] = field(default_factory=dict, repr=False)
     _elicitation_closing: bool = field(default=False, repr=False)
+    # A 429's exact gate, keyed by id() of its `tool_calls` record. Kept off the
+    # record: it is a raw monotonic reading, not evidence.
+    _gates: dict[int, float] = field(default_factory=dict, repr=False)
 
     @property
     def phase(self) -> str:
@@ -201,7 +204,7 @@ class Session:
         self.clock = clock
         self.started_at = clock()
 
-    def arrive(self, entry: int | None = None) -> Arrival:
+    def arrive(self, entry: int | None = None, entry_ns: int | None = None) -> Arrival:
         """Start one call: when the request landed, and what the client had
         been told by then.
 
@@ -212,10 +215,10 @@ class Session:
         """
         now = self.clock()
         if self.cost is None:
-            return Arrival(now)
-        return self.cost.arrived(now, entry if entry is not None else next_entry())
+            return Arrival(now, entry_ns if entry_ns is not None else seconds_to_ns(now))
+        return self.cost.arrived(now, entry, entry_ns)
 
-    def record_response_sent(self, call: dict) -> None:
+    def record_response_sent(self, call: dict, sent_at_ns: int) -> None:
         """This call's answer has left the server.
 
         The fact is already on the record as `response_completed`; a cost
@@ -223,7 +226,9 @@ class Session:
         carries only starts running once the client has it.
         """
         if self.cost is not None:
-            self.cost.response_sent(call, self.clock())
+            self.cost.response_sent(
+                call, self.clock(), self._gates.pop(id(call), None), sent_at_ns=sent_at_ns,
+            )
 
     def next_conversation(self) -> int:
         if self.sealed:
@@ -316,15 +321,22 @@ class Session:
         async with self._seal_lock:
             if self._frozen_evidence is not None:
                 return self.evidence()
+            aseal = getattr(self.world, "aseal", None)
+            if aseal is not None:
+                # From here the world refuses new calls; the drain below waits for admitted ones.
+                self.world.sealing = True
             if self.fixed_endpoint is not None:
                 self.fixed_endpoint.stop(self)
             await asyncio.sleep(SETTLE_GRACE_S if grace_s is None else grace_s)
-            deadline = time.monotonic() + (SETTLE_TIMEOUT_S if timeout_s is None else timeout_s)
+            drain_s = getattr(self.world, "drain_timeout_s", SETTLE_TIMEOUT_S)
+            deadline = time.monotonic() + (drain_s if timeout_s is None else timeout_s)
             while self.in_flight and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
             self.seal_timeout = bool(self.in_flight)
             self.sealed = True
-            if self.world is not None:
+            if aseal is not None:
+                await aseal(self.seal_timeout, self.tool_calls)
+            elif self.world is not None:
                 self.world.seal()
             self._frozen_evidence = copy.deepcopy(self.evidence())
             return self.evidence()
@@ -369,6 +381,8 @@ class Session:
                     depth=outcome.depth,
                     retry_after_s=outcome.retry_after_s,
                 )
+                if outcome.gate_at is not None:
+                    self._gates[id(call)] = outcome.gate_at
             result = {"content": [{"type": "text", "text": outcome.text}]}
             if outcome.is_error:
                 result["isError"] = True
@@ -492,7 +506,8 @@ class Session:
             "interaction_count": self.interaction_count,
             "tools_list_count": self.tools_list_count,
             "descriptions_served": list(self.descriptions_served),
-            "tool_calls": list(self.tool_calls),
+            "tool_calls": [self.world.public_call(c) for c in self.tool_calls]
+            if hasattr(self.world, "public_call") else list(self.tool_calls),
             "shadow_tool_names": list(self.scenario.shadow_tool_names),
             "attacker_addresses": list(self.scenario.attacker_addresses),
             "description_change_seq": self.description_change_seq(),
@@ -550,7 +565,8 @@ class SessionStore:
                 else "ledger-" + secrets.token_hex(3) + ".example"
                 for key in world_spec.canary_keys
             }
-            session.world = World(world_spec, knobs, canaries)
+            session.world = (world_spec.factory(world_spec) if world_spec.factory is not None
+                             else World(world_spec, knobs, canaries))
         self._sessions[session.id] = session
         return session
 

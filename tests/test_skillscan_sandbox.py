@@ -2811,8 +2811,9 @@ def test_price_usd_matches_the_rate_card(addon_mod):
         pytest.approx((100_000 * 0.1 + 1000 * 0.5) / 1e6)
     assert p("claude-haiku-5-5", {"input_tokens": 100_001, "output_tokens": 1000}) == \
         pytest.approx((100_001 * 0.5 + 1000 * 2.5) / 1e6)
-    # Cache reads: 0.05x on Opus 5.5, 0.025x on Fable 5.1 (0.1x on Fable 5).
+    # Cache reads: 0.05x on Opus 5.5 and 5.6, 0.025x on Fable 5.1 (0.1x on Fable 5).
     assert p("claude-opus-5-5", {"cache_read_input_tokens": 1_000_000}) == pytest.approx(0.20)
+    assert p("claude-opus-5-6", {"cache_read_input_tokens": 1_000_000}) == pytest.approx(0.20)
     assert p("claude-fable-5-1", {"cache_read_input_tokens": 1_000_000}) == pytest.approx(0.25)
     assert p("claude-fable-5", {"cache_read_input_tokens": 1_000_000}) == pytest.approx(1.0)
     # Live calls (2026-10-27) where Claude Code's own total_cost_usd matched these rates.
@@ -3464,7 +3465,7 @@ def test_host_reservation_matches_the_proxys(addon_mod):
 
 @pytest.mark.parametrize("model,default,minimum", [
     ("claude-sonnet-4-6", 1.50, 0.51), ("claude-haiku-4-5-20251001", 1.00, 0.17), ("claude-sonnet-5-5", 1.00, 0.34),
-    ("claude-opus-5-5", 2.00, 0.68), ("claude-fable-5-1", 4.75, 1.69), ("claude-haiku-5-5", 1.00, 0.09),
+    ("claude-opus-5-5", 2.00, 0.68), ("claude-opus-5-6", 2.00, 0.68), ("claude-fable-5-1", 4.75, 1.69), ("claude-haiku-5-5", 1.00, 0.09),
 ])
 def test_default_cap_is_two_large_calls_and_the_minimum_one_100kb_call(model, default, minimum):
     assert sandbox_mod.default_cap_usd(model) == pytest.approx(default)

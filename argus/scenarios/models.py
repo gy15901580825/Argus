@@ -208,6 +208,7 @@ class TargetRunLog(BaseModel):
     run_id: str | None = None
     events: list[dict[str, Any]] = Field(default_factory=list)
     is_dry_run: bool = False
+    truncated: bool = False
 
 
 class ScenarioResult(BaseModel):
