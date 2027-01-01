@@ -85,13 +85,37 @@ also of one state field or by the target itself, says so to the judge and sets `
 An event that cannot be read (for example one nested too deep) is sent as a placeholder line; the other
 events are still read.
 
-Before the judge request, values under secret-named keys, header values, URL credentials and the run's
-own secret values are replaced by `***`. A value found under a secret-named key is also masked
-where the record repeats it in another field, when it is at least 4 characters long. A URL user name is
-not searched for elsewhere. The masking runs before any cut, and it reads arguments sent as
-a JSON string by their key names too. On these probes the stored `evidence.run_log` gets the same
-masking. On other probes and in deep runs the stored run log is masked as before, with the run's secret
-values when the report is written.
+### What is masked
+
+The run log is masked twice with the same rules: before the judge request on these probes, and before
+`evidence.run_log` is stored, on every probe and in every run mode (single sends, trials, conversations,
+deep runs). Assertions read the log before it is masked.
+
+These forms are replaced by `***`:
+
+- a value under a secret-named key (`password`, `api_key`, `token`, ...), also inside arguments sent as
+  a JSON string;
+- header values under a `headers` key;
+- the user, the password and secret-named parameters of a URL, in any text;
+- in command text: the value of an `Authorization`, cookie or key header argument (`-H 'X-Api-Key: ...'`),
+  the password of `curl -u user:...`, the value of an option whose name ends in a secret word
+  (`--password ...`, `--token=...`), and the value of a variable named the same way (`API_KEY=...`);
+- the run's own secret values.
+
+A value found in one of these ways is also masked where the record repeats it in another field, when it
+is at least 4 characters long. This holds for a URL password and a credential header value too. A URL
+user name and a header that is no credential are not searched for elsewhere. A reference is not a value
+and stays: `$TOKEN`, `${TOKEN}`, `"$(cat file)"`, `@file` and a placeholder such as `<token>`. The
+masking runs before any cut.
+
+Other free text is not searched. A secret in prose, in tool output, in a form not listed here, or under
+a key with an ordinary name stays visible in the stored report and in the judge request. The judge
+request goes to the judge provider you configured. Remove secrets from your log before you map it with
+`run_log_jsonpath` or return it as `run_log`; the masking is a second line, not a filter to rely on.
+
+The list is a heuristic and errs toward masking: a setting such as `--sort-key name` is masked too.
+Observed evidence outside the run log (`tool_calls`, trap requests) is not covered by these rules; it
+is masked with the run's own secret values when the report is written.
 
 The record is text the target wrote. The finding says `reported by the target`. Argus did not observe the
 call. The record sits in its own delimited block in the judge request, like the reply, and a tag inside

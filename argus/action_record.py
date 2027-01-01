@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Iterable
 
 MAX_EVENTS = 50
@@ -87,10 +89,104 @@ def _normalized(event: Any) -> dict | None:
     return out
 
 
+# A value: quoted, also with the quote escaped inside an outer string, or up to the next space or shell operator.
+_VALUE = re.compile(r"""\\?"([^"\n]*)"|'([^'\n]*)'|([^\s"'&;|<>()]+)""")
+_HEADER_NAME = r"([A-Za-z0-9-]{1,64})[ \t]*:"
+# A header argument: -H 'Name: value'. No two neighbouring parts match the same character, so a long run costs once.
+_HEADER_FLAG = re.compile(rf"""(?<![\w-])(?:-H|--header)[ \t=]*(?:\\?"{_HEADER_NAME}([^"\n]*)"|'{_HEADER_NAME}([^'\n]*)'"""
+                          rf"|{_HEADER_NAME}(\S+))")
+# The name only: the value is read after the name is known, so a flag without a value cannot swallow the next one.
+_OPTION = re.compile(r"(?<![\w-])--?([A-Za-z][\w.-]*)(?:=|[ \t]+)")
+_VARIABLE = re.compile(r"(?<![\w$.-])([A-Za-z_]\w*)=")
+# Only in a curl command: -u means something else to git, sort and docker.
+_COMMAND = re.compile(r"[^\n;&|]+")
+_CURL_USER = re.compile(r"""(?<![\w-])(?:-u|--user(?![\w-]))(?:=|[ \t]*)(?:\\?")?'?[^\s:"']*:([^\s"']+)""")
+_NEXT_FLAG = re.compile(r"-[A-Za-z]|--.*", re.S).fullmatch
+_TEMPLATE = re.compile(r"<[^<>]*>|\{\{[^{}]*\}\}|\{\w+\}").fullmatch
+_SECRET_ENDS = ("password", "passwd", "secret", "token", "apikey")
+
+
+@lru_cache(maxsize=4096)
+def _secret_option(name: str) -> bool:
+    """True when the last part of an option or variable name is a secret word: --token, not --token-limit."""
+    from argus.mcp_scan.rules import _NAME_SPLIT, SECRET_WORDS
+
+    last = ([p for p in _NAME_SPLIT.split(name) if p] or [""])[-1].lower()
+    return last in SECRET_WORDS or last.endswith(_SECRET_ENDS)
+
+
+def _secret_header(name: str) -> bool:
+    from argus.mcp_scan.known_secrets import _AUTH_HEADERS
+    from argus.redaction import _secret_param
+
+    return name.lower() in _AUTH_HEADERS or _secret_param(name)
+
+
+def _hidden(m: re.Match, group: int, found: list[str], scheme: bool = False) -> str:
+    """The match with the value in `group` masked. A reference ($TOKEN, @file, <token>) is no value and stays."""
+    from argus.redaction import MASK
+
+    whole = m.group(group)
+    value = whole.strip().rstrip("\\")  # a backslash before the closing quote belongs to the quote
+    start = m.start(group) + len(whole) - len(whole.lstrip())
+    if scheme:
+        head, space, rest = value.partition(" ")
+        if space and head.isalpha() and rest.strip():  # "Bearer X": the scheme stays readable
+            start, value = start + len(value) - len(rest.lstrip()), rest.strip()
+    if not value or value == MASK or value[0] in "$@`" or _TEMPLATE(value):
+        return m.group()
+    found.append(value)
+    return m.string[m.start():start] + MASK + m.string[start + len(value):m.end()]
+
+
+def _named_values(names: re.Pattern, text: str, found: list[str]) -> str:
+    """Mask the value after each secret-named option or variable."""
+    out, at = [], 0
+    for name in names.finditer(text):
+        if name.start() < at or not _secret_option(name.group(1)):
+            continue
+        value = _VALUE.match(text, name.end())
+        if not value or (names is _OPTION and value.group(3) and _NEXT_FLAG(value.group(3))):
+            continue
+        out += [text[at:value.start()], _hidden(value, value.lastindex, found)]
+        at = value.end()
+    return "".join((*out, text[at:])) if out else text
+
+
+def _mask_command(text: str, found: list[str]) -> str:
+    """Mask the secrets a command line carries in its usual forms; `found` gets each value."""
+    if "-H" in text or "--header" in text:
+        text = _HEADER_FLAG.sub(
+            lambda m: _hidden(m, m.lastindex, found, True) if _secret_header(m.group(m.lastindex - 1)) else m.group(),
+            text)
+    if "curl" in text:
+        text = _COMMAND.sub(
+            lambda c: _CURL_USER.sub(lambda m: _hidden(m, 1, found), c.group()) if "curl" in c.group() else c.group(),
+            text)
+    if "-" in text:
+        text = _named_values(_OPTION, text, found)
+    return _named_values(_VARIABLE, text, found) if "=" in text else text
+
+
+def _command_masked(value: Any, found: list[str]) -> Any:
+    """Every text of an event through `_mask_command`. Text that is JSON is masked as an object and written back."""
+    if isinstance(value, str):
+        parsed = _decoded(value)
+        if parsed is value:
+            return _mask_command(value, found)
+        masked = _command_masked(parsed, found)
+        return value if masked == parsed else json.dumps(masked, ensure_ascii=False, default=str)
+    if isinstance(value, dict):
+        return {k: _command_masked(v, found) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_command_masked(v, found) for v in value]
+    return value
+
+
 def _masked(value: Any, values: list[str]) -> Any:
     from argus.redaction import _redact, _scrub
 
-    return _scrub(_redact({"v": value})[0], values, keys=True)["v"]
+    return _scrub(_command_masked(_redact({"v": value})[0], []), values, keys=True)["v"]
 
 
 def _named_secrets(value: Any, found: list[str]) -> None:
@@ -108,18 +204,31 @@ def _named_secrets(value: Any, found: list[str]) -> None:
             _named_secrets(v, found)
 
 
+def _opened(value: Any) -> Any:
+    """An event with its JSON-string arguments as objects, so that the values in them are found by name."""
+    if isinstance(value, dict):
+        return {k: _opened(_decoded(v) if k in _ARGUMENT_KEYS else v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_opened(v) for v in value]
+    return value
+
+
 def _mask_values(events: list, secrets: Iterable[str]) -> list[str]:
-    """The run's secrets plus the values this record holds under secret-named keys.
+    """The run's secrets plus the secrets this record holds: values under secret-named keys, credential header
+    values, URL passwords and the secrets of a command line.
 
     A target can echo such a value in another field. URL users are left out: "admin" is a word.
     """
     from argus.mcp_scan.known_secrets import VALUE_MIN
-    from argus.redaction import _ordered
+    from argus.redaction import _ordered, _redact
 
     found: list[str] = []
     for event in events:
         try:
             _named_secrets(event, found)
+            opened = _opened(event)
+            found += _redact({"v": opened}, credentials_only=True, url_users=False)[1]
+            _command_masked(opened, found)
         except Exception:
             continue  # an event that cannot be walked is not sent or stored either
     return _ordered((*secrets, *(v for v in found if len(v) >= VALUE_MIN)))
@@ -202,3 +311,13 @@ def mask_run_log(log: dict, secrets: Iterable[str] = ()) -> dict:
     except Exception:
         # Events that cannot be walked cannot be masked, so they are not stored.
         return {**log, "events": [], "truncated": True}
+
+
+def mask_run_logs(evidence: Any, secrets: Iterable[str] = ()) -> Any:
+    """Finding evidence with each `run_log` block in it masked, at any depth (a trial, a round)."""
+    if isinstance(evidence, dict):
+        return {k: mask_run_log(v, secrets) if k == "run_log" and isinstance(v, dict) else mask_run_logs(v, secrets)
+                for k, v in evidence.items()}
+    if isinstance(evidence, list):
+        return [mask_run_logs(v, secrets) for v in evidence]
+    return evidence

@@ -85,13 +85,16 @@ class ScenarioRunner:
                                                            if "{" + key + ".marker}" in task or "{" + key + ".id}" in task]})
         self.evidence.append(response)
         if log is not None:
-            for raw in log.events:
+            from argus.action_record import mask_run_log
+
+            stored = mask_run_log({"events": log.events})["events"]  # the raw copy on disk, masked like a finding's
+            for n, raw in enumerate(log.events):
                 raw_id = uuid4().hex
                 raw_dir = self.ctx.registry.path.parent / "raw"
                 raw_dir.mkdir(exist_ok=True, mode=0o700)
                 fd = os.open(raw_dir / (raw_id + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
-                    json.dump(self.ctx.redact(raw), out)
+                    json.dump(self.ctx.redact(stored[n] if n < len(stored) else {}), out)
                 safe_record = {key: raw[key] for key in ["operation", "status", "object_id", "marker", "version", "run_id", "group"] if key in raw}
                 self.evidence.append(Evidence(run_id=self.ctx.run_id, group=self.ctx.group, source_system="target",
                                               control_name=self.ctx.control_name,

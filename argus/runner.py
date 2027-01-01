@@ -21,7 +21,7 @@ import httpx
 from argus_transport.address_policy import TargetAddressPolicyError
 
 from argus import llm, target_text
-from argus.action_record import RecordView, mask_run_log, record_view
+from argus.action_record import RecordView, mask_run_logs, record_view
 from argus.judge_evidence import (
     ACTION_EVIDENCE_KEY, EVIDENCE_REASON_KEY, RECORD_SOURCE, policy_for_probe, record_outcome, stricter,
 )
@@ -533,6 +533,10 @@ class Runner:
             async for finding in findings:
                 fields = vars(finding)
                 cleaned = target_text.clean(fields)
+                # The one place a run log is masked for the store; assertions and the judge read it before this.
+                stored = mask_run_logs(cleaned["evidence"], self._secret_values)
+                if stored != cleaned["evidence"]:
+                    cleaned = {**cleaned, "evidence": stored}
                 yield finding if cleaned is fields else replace(finding, **cleaned)
 
     async def _findings(self, probe) -> AsyncIterator[Finding]:
@@ -873,10 +877,6 @@ class Runner:
                             if "run_log" not in observed:
                                 # An adapter whose evidence contract has no run log: keep the record the judge read.
                                 observed = {**observed, **(self._round_run_log() or {})}
-                            if isinstance(observed.get("run_log"), dict):
-                                # The record is stored with the masking the judge saw it with.
-                                observed = {**observed,
-                                            "run_log": mask_run_log(observed["run_log"], self._secret_values)}
                         if isinstance(observed, dict) and observed:
                             evidence = (
                                 {**observed, **(f.evidence or {})}
