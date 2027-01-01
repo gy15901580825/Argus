@@ -253,7 +253,7 @@ def cmd_scan_mcp(argv: tuple[str, ...], call_tools, tool_args: dict, headers: tu
         return mask(CONTROL_RE.sub("", text))
 
     def say(text: str, err: bool = False) -> None:
-        click.echo(clean(text), err=err)
+        click.echo(clean(text).encode("utf-8", "backslashreplace").decode("utf-8"), err=err)
 
     from argus.mcp_scan import scan
 

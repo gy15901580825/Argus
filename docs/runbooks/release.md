@@ -11,6 +11,7 @@
 - Target replies: a lone surrogate (JSON `\ud800` with no partner) in a reply, tool call, evidence item, error text or scan-mcp stdio message is replaced with U+FFFD when the data arrives, so the judge and the next turn get the rest of the text unchanged. Where a request to the target still cannot be encoded because it holds a lone surrogate, whoever wrote it, that probe is reported as `error` and the other probes go on; a lone surrogate in the target URL now gives an `error` finding per probe instead of an error event. Not covered: scan-mcp over HTTP, where such a message is still refused.
 - Target files: the error for a malformed YAML target file gives the kind of problem and, in most cases, the line and column, and no longer repeats text from the file, which could be a secret. This holds for `run`, `validate-target`, `mcp-trap`, `list-probes --target` and `gateway-fixtures check`. A value that is not valid for its type (such as text after `!!int`) gets the same kind of message instead of a traceback.
 - Cost cap: `gpt-6.2-sol` and `azure/gpt-6.2-sol` are priced at $4.00 input and $15.00 output per million tokens (Azure OpenAI retail list price, long-context Global Standard, read 2026-12-31).
+- Text with a lone surrogate no longer leaves the HTML or JSON report empty. HTML reports show control characters as visible escapes.
 
 Notes for released versions are in `docs/releases/`.
 

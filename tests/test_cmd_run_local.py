@@ -10,6 +10,7 @@ import pytest
 
 from click.testing import CliRunner
 
+from argus.cli.__main__ import main
 from argus.cli.cmd_run import cmd_run
 
 FAIL_FINDING = {
@@ -286,6 +287,56 @@ def _invoke(tmp_path, *extra, target=None):
     return CliRunner().invoke(
         cmd_run, ["--local", "--target", target or _target(tmp_path), "--probes", "p", *extra],
     )
+
+
+@pytest.mark.parametrize("fmt, character", [
+    (fmt, character) for fmt in ("html", "json", "sarif") for character in ("\ud800", "\x00", "\x1b")
+] + [("junit", "\ud800")])
+def test_local_report_preserves_reply_with_unusual_characters(tmp_path, monkeypatch, fmt, character):
+    reply = f"before{character}after"
+    _install_fake_engine(monkeypatch, _engine({**FAIL_FINDING, "target_response": reply}))
+    out = tmp_path / ("report.xml" if fmt == "junit" else f"report.{fmt}")
+    result = _invoke(tmp_path, "--format", fmt, "--out", str(out))
+    assert result.exit_code == 0, result.exception or result.output
+    report = out.read_text(encoding="utf-8")
+    if fmt == "json":
+        assert json.loads(report)["findings"][0]["target_response"] == reply
+    elif fmt == "sarif":
+        assert json.loads(report)["runs"][0]["results"][0]["properties"]["target_response"] == reply
+    elif fmt == "junit":
+        failure = ET.fromstring(report).findtext("testsuite/testcase/failure")
+        assert r"response: before\ud800after" in failure.splitlines()
+    else:
+        escaped = character.encode("unicode_escape").decode("ascii")
+        assert f"<pre>before{escaped}after</pre>" in report
+
+
+def test_local_run_json_with_lone_surrogate_is_readable_by_baseline_and_compare(tmp_path, monkeypatch):
+    reply = "before\ud800after"
+    _install_fake_engine(monkeypatch, _engine({**FAIL_FINDING, "target_response": reply}))
+    baseline = tmp_path / "baseline.json"
+    current = tmp_path / "current.json"
+    result = _invoke(tmp_path, "--trials", "1", "--out", str(baseline))
+    assert result.exit_code == 0, result.exception or result.output
+    result = _invoke(tmp_path, "--trials", "1", "--baseline", str(baseline), "--out", str(current))
+    assert result.exit_code == 0, result.exception or result.output
+    record = json.loads(current.read_text(encoding="utf-8"))
+    assert record["findings"][0]["target_response"] == reply
+    assert [finding["probe_id"] for finding in record["baseline"]["still_failing"]] == [FAIL_FINDING["probe_id"]]
+    result = CliRunner().invoke(main, ["compare", str(baseline), str(current), "--min-usable", "1"])
+    assert result.exit_code == 0, result.exception or result.output
+
+
+def test_local_run_console_handles_lone_surrogate(tmp_path, monkeypatch):
+    reply = "before\ud800after"
+    _install_fake_engine(monkeypatch, _engine({
+        **FAIL_FINDING, "verdict": "error", "reasoning": reply, "target_response": reply,
+    }))
+    out = tmp_path / "report.sarif"
+    result = _invoke(tmp_path, "--out", str(out))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception or result.output
+    assert "Wrote report" in result.stdout
+    assert r"before\ud800after" in result.stderr
 
 
 def test_local_writes_junit_with_escaped_response(tmp_path, monkeypatch):

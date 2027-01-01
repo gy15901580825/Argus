@@ -13,7 +13,7 @@ from pathlib import Path
 import click
 
 from argus.cli import reports
-from argus.cli.cmd_run import _apply_fail_on
+from argus.cli.cmd_run import _apply_fail_on, _write_report
 from argus.cli.severity import SEVERITY_ORDER
 
 # These codes mean the user must fix their machine; the message already says how.
@@ -275,8 +275,7 @@ def cmd_scan_skill(ctx: click.Context, source: str | None, sample: str | None, s
         sys.exit(1)
 
     render = {"html": reports.render_html, "sarif": reports.render_sarif, "junit": reports.render_junit}[report_format]
-    with open(out, "w", encoding="utf-8") as fh:
-        fh.write(redact(render(run)))
+    _write_report(out, redact(render(run)), echo=say)
 
     findings = run.get("findings", [])
     for f in findings:

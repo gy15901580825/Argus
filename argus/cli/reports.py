@@ -112,7 +112,7 @@ def render_html(run: dict) -> str:
         key for key, standard in (coverage or {}).get("standards", {}).items()
         if any(cell.get("name") for cell in standard.get("cells", []))
     }
-    return template.render(
+    html = template.render(
         run=run,
         findings=findings,
         probe_trials=probe_trials,
@@ -126,6 +126,8 @@ def render_html(run: dict) -> str:
         evidence_notes=evidence_notes,
         html_json_response=_html_json_response,
     )
+    # HTML parsers drop NUL and leave controls such as ESC invisible.
+    return re.sub(r"[\x00-\x08\x0b\x0e-\x1f]", lambda match: f"\\x{ord(match[0]):02x}", html)
 
 
 def document_arm_table(finding: dict) -> str:
