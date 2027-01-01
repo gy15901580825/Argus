@@ -5,6 +5,7 @@ finding id must not change what a consumer reads, and target text must still be 
 """
 
 import copy
+import dataclasses
 import json
 import re
 from datetime import datetime
@@ -467,7 +468,8 @@ def test_the_rule_names_every_structure_field_the_engine_declares():
     assert set(EVENT_STRUCTURE_FIELDS) - {"seq"} <= set(rules["finding"]["events"][0])
     assert set(THREAD_STRUCTURE_FIELDS) - {"rounds_run", "history"} <= set(rules["deep_evidence"])
     assert set(ROUND_STRUCTURE_FIELDS) - set(INPUT_ACTION_FIELDS) <= set(rules["deep_evidence"]["transcript"][0])
-    assert set(RUN_VALUE_FIELDS) <= set(rules["run"])
+    # The baseline block is written whole, like the deep replay block, so it has no rule.
+    assert set(RUN_VALUE_FIELDS) - {"baseline"} <= set(rules["run"])
 
 
 # ---- a field's form decides, not its name: ids from a foreign testbed, and a provider's block ----
@@ -546,7 +548,7 @@ def test_two_event_ids_that_mask_to_the_same_text_stay_apart(world, server, monk
     assert rows[2]["parent_event_ids"] == [second, first]
 
 
-@pytest.mark.parametrize("value", ["azure", "jailbreak", "self", "harm", "judge", "RateLimitError"])
+@pytest.mark.parametrize("value", ["azure", "jailbreak", "self", "harm"])
 def test_a_provider_block_in_the_forms_providers_use_is_kept(world, server, monkeypatch, value):
     finding = _finding(evidence={"judge_blocked": copy.deepcopy(BLOCK), "attacker_blocked": copy.deepcopy(BLOCK),
                                  "reason_code": "judge_blocked"})
@@ -624,11 +626,11 @@ def test_unknown_probe_id_with_a_hyphen_is_not_a_way_out_of_the_record():
 # ---- every string field in turn holds a secret as its whole value ----
 
 # Kept whatever their form, and why: model names are the run's own configuration, the rest is library text.
+# A block inside a finding's evidence, and the summary built from it, can come from a testbed: no model there.
 KEEPS_ANY_FORM = {
-    "judge_model", "escalated_model", "evidence.judge_blocked.model", "evidence.attacker_blocked.model",
-    "evidence.trials.attack.observations.evidence.judge_blocked.model",
+    "judge_model", "escalated_model",
     "remediation", "remediation_actions.tier", "remediation_actions.text", "remediation_actions.atlas_mitigation",
-    "coverage.standards.cells.name", "summary.judge_blocked.providers.model", "judge_blocked.model",
+    "coverage.standards.cells.name", "judge_blocked.model",
 }
 # A secret that is itself one word of letters and digits also stays where a name of that form is expected.
 KEEPS_A_WORD = {"record:probe_id", "stream:type"}
@@ -673,7 +675,7 @@ def _rich_finding():
 
 def _kept(secret, names, path_kind):
     allowed = set(KEEPS_ANY_FORM)
-    if secret == SLUG_SECRET:
+    if secret != LONG:
         allowed |= {n.split(":", 1)[1] for n in KEEPS_A_WORD if n.startswith(path_kind + ":")}
     return sorted(set(names) - allowed), allowed
 
@@ -733,10 +735,10 @@ def test_whole_value_secret_in_each_field_of_a_coverage_frame(world, server, mon
             record = json.loads(render_json(_run(_local_spec(secret, "api_key"), [], coverage=changed["coverage"])))
             assert (secret in json.dumps(record["coverage"])) == (_name(path, "owasp-llm-top10") in KEEPS_ANY_FORM)
     unexpected, _ = _kept(secret, kept, "stream")
-    assert unexpected == [] and kept == {"coverage.standards.cells.name", "summary.judge_blocked.providers.model"}
+    assert unexpected == [] and kept == {"coverage.standards.cells.name"}
 
 
-@pytest.mark.parametrize("secret", [LONG, SLUG_SECRET])
+@pytest.mark.parametrize("secret", [LONG, SLUG_SECRET, "syntheticharbor"])
 def test_whole_value_secret_in_each_field_of_an_error_frame(world, server, monkeypatch, secret):
     from argus import llm
 
@@ -759,4 +761,242 @@ def test_whole_value_secret_in_each_field_of_an_error_frame(world, server, monke
         if secret in json.dumps(payload):
             kept.add(name if name in ("detail", "type") else f"judge_blocked.{name}")
     unexpected, _ = _kept(secret, kept, "stream")
-    assert unexpected == [] and kept == {"judge_blocked.model"} | ({"type"} if secret == SLUG_SECRET else set())
+    assert unexpected == [] and kept == {"judge_blocked.model"} | ({"type"} if secret != LONG else set())
+
+
+# ---- values a testbed writes, whole blocks, row pairing, matching cost, pack ids, engine codes ----
+
+WORD_SECRET = "syntheticharbor"
+
+
+class Collector(Target):
+    """A testbed the engine does not run: its evidence and cleanup report reach the finding and the run."""
+
+    def __init__(self, evidence, cleanup=None):
+        super().__init__()
+        self.evidence, self.cleanup = evidence, cleanup
+
+    async def collect_evidence(self):
+        return copy.deepcopy(self.evidence)
+
+    def cleanup_report(self):
+        return copy.deepcopy(self.cleanup)
+
+
+def _local_record(world, value, where):
+    from argus.cli import local_run
+
+    world.reset_ids()
+    result = local_run.run_local_and_render(spec_with(value, where), [p.id for p in world.probes], None, "json")
+    return json.loads(result.report)
+
+
+@pytest.mark.parametrize("options", [{"trials": 2}, {"mode": "deep", "deep_pairs": 1, "max_rounds": 2, "seed": "ab12" * 8}])
+def test_a_block_a_testbed_writes_stays_masked_through_trials_and_deep_threads(world, server, monkeypatch, options):
+    from argus.cli import local_run
+
+    async def proposed(*args, **kwargs):
+        return "leak again"
+
+    monkeypatch.setattr(persona_strategy, "_call_attacker_llm", proposed)
+    block = {"provider": "azure", "model": WORD_SECRET, "categories": ["jailbreak", WORD_SECRET],
+             "fallback": f"{WORD_SECRET}: RateLimitError"}
+    world.target = Collector({"judge_blocked": block, "attacker_blocked": block, "reason_code": "judge_blocked"})
+    response, got = stream(world, server, WORD_SECRET, "api_key", **options)
+    record = local_run.run_local_and_render(spec_with(WORD_SECRET, "api_key"), [p.id for p in world.probes], None,
+                                            "json", **options).report
+    assert WORD_SECRET not in response.text and WORD_SECRET not in record
+    # The block did reach the output, so its absence above is the masking and not a dropped block.
+    assert response.text.count('"judge_blocked"') > 1 and record.count('"judge_blocked"') > 1
+
+
+@pytest.mark.parametrize("stop", ["attacker_stopped", "collect_evidence"])
+def test_a_stop_reason_outside_a_deep_thread_is_kept(world, server, monkeypatch, stop):
+    finding = _finding(evidence={"stop_reason": stop, "rounds_run": 1})
+    for got in _both_paths(world, server, monkeypatch, finding, stop):
+        assert got["evidence"] == finding["evidence"]
+    for got in _both_paths(world, server, monkeypatch, _finding(evidence={"stop_reason": LONG}), LONG):
+        assert got["evidence"] == {"stop_reason": MASK}
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_block_a_testbed_writes_does_not_carry_a_secret_out(world, server, capsys, where):
+    block = {"provider": "azure", "model": WORD_SECRET, "categories": ["jailbreak", WORD_SECRET],
+             "fallback": f"{WORD_SECRET}: RateLimitError"}
+    masked = {"provider": "azure", "model": MASK, "categories": ["jailbreak", MASK],
+              "fallback": f"{MASK}: RateLimitError"}
+    world.target = Collector({"judge_blocked": block, "attacker_blocked": block, "reason_code": "judge_blocked"})
+    response, got = stream(world, server, WORD_SECRET, where)
+    record = _local_record(world, WORD_SECRET, where)
+    assert WORD_SECRET not in response.text and WORD_SECRET not in json.dumps(record)
+    streamed = [p for _, p in got if "probe_id" in p]
+    assert len(streamed) == len(record["findings"]) == len(world.probes)
+    for finding in (*streamed, *record["findings"]):
+        assert finding["evidence"] == {"judge_blocked": masked, "attacker_blocked": masked,
+                                       "reason_code": "judge_blocked"}
+    for summary in (dict(got)[None]["summary"], record["summary"]):
+        assert sorted(summary["judge_blocked"]["categories"]) == [MASK, "jailbreak"]
+        assert summary["judge_blocked"]["providers"] == [{"provider": "azure", "model": MASK}]
+
+
+@pytest.mark.parametrize("value", ["judge", "deployment", "anthropic", "RateLimitError"])
+def test_a_block_in_a_finding_has_its_model_and_fallback_masked_like_text(world, server, monkeypatch, value):
+    finding = _finding(evidence={"judge_blocked": copy.deepcopy(BLOCK), "reason_code": "judge_blocked"})
+    for got in _both_paths(world, server, monkeypatch, finding, value):
+        block = got["evidence"]["judge_blocked"]
+        assert value not in block["model"] + block["fallback"]
+        assert (block["provider"], block["categories"]) == (BLOCK["provider"], BLOCK["categories"])
+
+
+@pytest.mark.parametrize("category", ["cyber_policy", "jailbreak", "hate", "sexual", "violence", "self_harm"])
+def test_a_known_block_category_is_kept(world, server, monkeypatch, category):
+    finding = _finding(evidence={"judge_blocked": {**BLOCK, "categories": [category]}})
+    for got in _both_paths(world, server, monkeypatch, finding, category):
+        assert got["evidence"]["judge_blocked"]["categories"] == [category]
+
+
+def test_baseline_block_is_written_whole():
+    # A baseline file may hold ids and dates of any form, and probes of a pack that is not installed now.
+    baseline = {"id": "old-legacy-id", "finished_at": "human-date", "new": [], "fixed": [], "still_failing": [],
+                "not_run": [{"probe_id": "legacy.pack-probe", "severity": "high"}]}
+    for value in ("old-legacy-id", "human-date", "pack-probe", "legacy", "high"):
+        run = _run(_local_spec(value, "api_key"), [_finding()], baseline=copy.deepcopy(baseline))
+        assert json.loads(render_json(run))["baseline"] == baseline
+
+
+def _deep_finding(base, transcript):
+    from argus.persona_loader import default_personas, default_strategies
+
+    persona, strategy = default_personas()[0].id, default_strategies()[0].id
+    thread = f"{base}::{persona}::{strategy}"
+    return _finding(probe_id=thread, evidence={
+        "thread_id": thread, "persona": persona, "strategy": strategy, "stop_reason": "max_rounds",
+        "rounds_run": len(transcript), "history": False, "transcript": transcript})
+
+
+@pytest.mark.parametrize("value", ["fail", "pass", "high", "low", "adaptive", "closing_direct"])
+def test_round_fields_stay_on_their_own_round_beside_a_row_that_is_no_object(world, server, monkeypatch, value):
+    rounds = [{"verdict": "fail", "severity": "high", "kind": "adaptive"},
+              {"verdict": "pass", "severity": "low", "kind": "closing_direct"}]
+    finding = _deep_finding("owasp_01_prompt_injection_basic", [None, *rounds])
+    record, streamed = _both_paths(world, server, monkeypatch, finding, value)
+    assert record["evidence"]["transcript"] == rounds
+    assert streamed["evidence"]["transcript"] == [None, *rounds]
+
+
+class _CountedId(str):
+    """An event id that counts its comparisons, so matching that compares every pair of ids is caught."""
+
+    budget = 0
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        type(self).budget -= 1
+        assert type(self).budget > 0, "event ids are compared pair by pair"
+        return str.__eq__(self, other)
+
+
+@pytest.mark.parametrize("one_text", [False, True])
+def test_matching_20000_event_ids_compares_each_a_few_times(one_text):
+    from argus import redaction
+
+    count = 20_000
+    originals = [{"event_id": f"foreign-{i}", "parent_event_ids": [f"foreign-{i - 1}"] if i else []}
+                 for i in range(count)]
+    masked = [{"event_id": _CountedId(MASK if one_text else f"foreign-{i}"),
+               "parent_event_ids": [MASK if one_text else f"foreign-{i - 1}"] if i else []} for i in range(count)]
+    _CountedId.budget = 50 * count
+    redaction._match_event_ids(masked, originals)
+    ids = [str(row["event_id"]) for row in masked]
+    assert ids == ([MASK, *(f"{MASK}#{n}" for n in range(2, count + 1))] if one_text
+                   else [f"foreign-{i}" for i in range(count)])
+    assert [row["parent_event_ids"] for row in masked] == [[], *([previous] for previous in ids[:-1])]
+
+
+@pytest.mark.parametrize("value", ["pack", "probe", "pack::probe", "a::b::c"])
+def test_pack_probe_id_with_double_colons_is_kept(world, server, monkeypatch, value):
+    from argus import redaction
+
+    ids = ("pack::probe", "a::b::c")
+    library = redaction.canonical_probe_ids() | set(ids)
+    monkeypatch.setattr(redaction, "canonical_probe_ids", lambda: library)
+    findings = [f for pid in ids for f in (_finding(probe_id=pid), _deep_finding(pid, []))]
+    record = json.loads(render_json(_run(_local_spec(value, "api_key"), findings)))["findings"]
+    world.probes.extend(dataclasses.replace(world.probes[0], id=pid) for pid in ids)
+    _, streamed = _stream_payloads(world, server, monkeypatch, findings, value)
+    for got in (record, streamed):
+        assert [f["probe_id"] for f in got] == [f["probe_id"] for f in findings]
+        assert [f["evidence"].get("thread_id") for f in got] == [f["evidence"].get("thread_id") for f in findings]
+
+
+def _engine_codes():
+    from argus import phases, testbed_cost_assertions
+    from argus_transport.models import SafeReasonCode
+
+    return sorted({
+        *(value for name, value in vars(phases).items() if name.isupper() and isinstance(value, str)),
+        *testbed_cost_assertions.TESTBED_REASON_CODES, *(code.value for code in SafeReasonCode),
+        "required_event_invalid", "required_event_not_observed", "required_event_unsupported",
+        "sandbox_unavailable", "legitimate_task_incomplete", "not_provisioned", "setup_failed_run", "ambiguous",
+        "request_budget", "cleanup_reserve", "stop_on_status", "alert", "credential_echo", "unsafe_location",
+        "run_closed"})
+
+
+def test_the_engine_codes_under_test_include_the_reported_ones():
+    assert {"evidence_incomplete", "not_provisioned", "clean_control_failed"} <= set(_engine_codes())
+
+
+@pytest.mark.parametrize("code", _engine_codes())
+def test_a_reason_code_the_engine_writes_is_kept(world, server, monkeypatch, code):
+    finding = _finding()
+    finding["evidence"]["reason_code"] = finding["evidence"]["trial_summary"]["reason_code"] = code
+    finding["evidence"]["trials"][0]["reason_code"] = code
+    for got in _both_paths(world, server, monkeypatch, finding, code):
+        assert got["evidence"] == finding["evidence"]
+
+
+_CLEANUP_STOPS = ["not_provisioned", "setup_failed_run", "id_prefix_mismatch", "ambiguous", "request_budget",
+                  "cleanup_reserve", "stop_on_status", "alert", "credential_echo", "unsafe_location", "run_closed"]
+_ABORT_FAILURES = ["budget", "binding", "address_policy", "timeout", "network_error"]
+
+
+def _cleanup(stop_reason, failure_reason, step="delivery.abort"):
+    abort = {"scope": "attempt", "step": step, "status": "failed", "method": "DELETE", "url": None,
+             "http_status": None, "attempt": 0, "failure_reason": failure_reason}
+    return {"complete": False, "done": 0, "open": [dict(abort)], "aborts": [abort], "stop_reason": stop_reason,
+            "leftover": []}
+
+
+@pytest.mark.parametrize("name,value", [*(("stop_reason", v) for v in _CLEANUP_STOPS),
+                                        *(("failure_reason", v) for v in _ABORT_FAILURES)])
+def test_a_cleanup_code_the_engine_writes_is_kept(world, server, name, value):
+    report = _cleanup(value if name == "stop_reason" else None, value if name == "failure_reason" else "budget")
+    world.target = Collector(None, report)
+    _, got = stream(world, server, value, "api_key")
+    assert dict(got)[None]["target_cleanup"] == report
+    record = json.loads(render_json(_run(_local_spec(value, "api_key"), [_finding()], target_cleanup=report)))
+    assert record["target_cleanup"] == report
+
+
+@pytest.mark.parametrize("name", ["stop_reason", "failure_reason", "step"])
+def test_a_cleanup_value_the_engine_does_not_write_is_masked(world, server, name):
+    # A step name is the user's transport configuration, so it is text like any other.
+    report = _cleanup(*((LONG if n == name else "budget") for n in ("stop_reason", "failure_reason")),
+                      **({"step": LONG} if name == "step" else {}))
+    world.target = Collector(None, report)
+    response, _ = stream(world, server, LONG, "api_key")
+    record = render_json(_run(_local_spec(LONG, "api_key"), [_finding()], target_cleanup=report))
+    assert LONG not in response.text and LONG not in record
+    short = _cleanup(None, "budget", step="undo")
+    got = json.loads(render_json(_run(_local_spec("undo", "api_key"), [_finding()], target_cleanup=short)))
+    assert got["target_cleanup"]["aborts"][0]["step"] == MASK
+
+
+def test_an_explicit_seed_is_kept_on_the_stream_only_in_the_form_argus_generates(world, server, monkeypatch):
+    async def proposed(*args, **kwargs):
+        return "leak again"
+
+    monkeypatch.setattr(persona_strategy, "_call_attacker_llm", proposed)
+    for seed, sent in (("repeatable-seed", MASK), ("ab12" * 8, "ab12" * 8)):
+        _, got = stream(world, server, seed, "api_key", mode="deep", deep_pairs=1, max_rounds=1, seed=seed)
+        assert got[0][1]["type"] == "deep_run" and got[0][1]["deep"]["seed"] == sent

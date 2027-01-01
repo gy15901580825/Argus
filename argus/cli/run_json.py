@@ -51,6 +51,8 @@ def scrub_run(run: dict, secret_values: Iterable[str] = ()) -> dict:
             f["evidence"] = _scrub(f["evidence"], secrets, keys=True)
     if isinstance(plain.get("deep"), dict):
         _restore(out, plain, ("deep",))
+    # A baseline file may hold ids and dates of any form, and probes of a pack that is not installed now.
+    _restore(out, plain, ("baseline",))
     for clean, orig in zip(out.get("findings") or [], plain.get("findings") or []):
         if isinstance(clean, dict) and isinstance(orig, dict) and is_deep_finding(orig):
             evidence = orig["evidence"]

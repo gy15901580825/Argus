@@ -213,6 +213,11 @@ def _scrub(value: Any, secrets: list[str], keys: bool = False, *, key_secrets: I
     return walk(value)
 
 
+def _object_rows(clean: Iterable, original: Iterable) -> Iterable[tuple[dict, dict]]:
+    # A row that is no object may be gone from the masked list; the object rows still pair in order.
+    return zip((r for r in clean if isinstance(r, dict)), (r for r in original if isinstance(r, dict)))
+
+
 def restore_judge_metadata(clean: dict, original: dict) -> dict:
     """Restore validated judge metadata after scrubbing findings and their snapshots."""
     evidence = clean.get("evidence")
@@ -238,7 +243,7 @@ def restore_judge_metadata(clean: dict, original: dict) -> dict:
     def observations(trial):
         return rows(trial.get("attack"), "observations") if isinstance(trial, dict) else ()
 
-    for clean_round, original_round in zip(rows(evidence, "transcript"), rows(source, "transcript")):
+    for clean_round, original_round in _object_rows(rows(evidence, "transcript"), rows(source, "transcript")):
         restore_reason(clean_round, original_round)
     for clean_trial, original_trial in zip(rows(evidence, "trials"), rows(source, "trials")):
         for clean_obs, original_obs in zip(observations(clean_trial), observations(original_trial)):
@@ -262,8 +267,12 @@ _NAME = re.compile(r"[^\s]{1,200}").fullmatch
 # Event ids as argus.scenarios (32 hex, or o:<group>:<object key>) and argus.a2a (t<trial>:E<seq>) write
 # them. An id of any other form came from a testbed the engine does not run, and is masked like text.
 _EVENT_ID = re.compile(r"[0-9a-f]{32}|o:(?:baseline|test|control):[A-Za-z0-9_-]{1,100}|t\d+:E\d+").fullmatch
-# A content-filter category as providers name it: lower-case words joined by underscores.
-_CATEGORY = re.compile(r"(?=.{1,40}\Z)[a-z]+(?:_[a-z]+)*").fullmatch
+# Content-filter categories a provider returns per category; the engine adds its own cyber_policy.
+_CATEGORIES = ("hate", "sexual", "violence", "self_harm", "jailbreak")
+# Why a transport stopped a run (TargetRunStopped reasons); also a trial's reason code when it ended one.
+_TRANSPORT_STOPS = ("request_budget", "cleanup_reserve", "stop_on_status", "alert", "credential_echo",
+                    "unsafe_location", "run_closed", "setup_failed_run", "id_prefix_mismatch", "ambiguous",
+                    "not_provisioned")
 _FALLBACK = re.compile(r"off|[^\s]{1,200}: [A-Za-z_][A-Za-z0-9_.]*").fullmatch
 _STANDARD_IDS = {
     "atlas_id": r"AML\.[A-Z]{1,2}\d{4}(?:\.\d{3})?",
@@ -298,8 +307,9 @@ def _closed_words() -> dict:
     from argus.coverage import SUMMARY_SEVERITIES, SUMMARY_VERDICTS
     from argus.deep_thread import DeepStop
     from argus.events import BASES, OPERATIONS, SOURCES
-    from argus.llm import PROVIDERS
-    from argus.phases import ATTACK_NOT_DELIVERED, TARGET_NEVER_REACHED
+    from argus import phases
+    from argus.llm import CYBER_POLICY, PROVIDERS
+    from argus.testbed_cost_assertions import TESTBED_REASON_CODES
     from argus.cost_assertions import COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION
     from argus.mcp_delivery import NO_TOOL_CALL
     from argus.persona_loader import default_personas, default_strategies
@@ -318,9 +328,15 @@ def _closed_words() -> dict:
         "deep_stop": words(*get_args(DeepStop)),
         "round_kind": words("adaptive", "closing_direct"),
         "reason_code": words(
-            "judge_unusable", "judge_blocked", "cost_cap", INCOMPLETE_TRIALS, ATTACK_NOT_DELIVERED,
-            TARGET_NEVER_REACHED, COST_SIGNAL_UNMEASURED, RESOURCE_EXHAUSTION, NO_TOOL_CALL,
-            *(code.value for code in SafeReasonCode)),
+            "judge_unusable", "judge_blocked", "cost_cap", INCOMPLETE_TRIALS, COST_SIGNAL_UNMEASURED,
+            RESOURCE_EXHAUSTION, NO_TOOL_CALL, *(code.value for code in SafeReasonCode),
+            phases.OBSERVATION_TRUNCATED, phases.CLEAN_CONTROL_FAILED, phases.CLEAN_BLOCKED,
+            phases.TARGET_NEVER_REACHED, phases.CONTROL_SHOWS_BEHAVIOUR, phases.ATTACK_NOT_DELIVERED,
+            phases.DECISION_POINT_NOT_REACHED, phases.EVIDENCE_INCOMPLETE, phases.ASSERTION_UNDECIDED,
+            phases.SEND_FAILED, *TESTBED_REASON_CODES, *_TRANSPORT_STOPS,
+            # Why an assertion was skipped or left undecided.
+            "required_event_invalid", "required_event_not_observed", "required_event_unsupported",
+            "sandbox_unavailable", "legitimate_task_incomplete"),
         "exposure": words("not_exercised"),
         "operation": words(*OPERATIONS), "basis": words(*BASES), "source": words(*SOURCES),
         "outcome": words("answered", "refused", "blocked", "no_data", "not_judged"),
@@ -331,10 +347,11 @@ def _closed_words() -> dict:
         "universe": words("open", "closed"),
         "cleanup_scope": words("run", "attempt"),
         "cleanup_status": words(*get_args(UndoStatus), *get_args(AbortStatus)),
-        "cleanup_stop": words("request_budget", "cleanup_reserve", "stop_on_status", "alert", "credential_echo",
-                              "unsafe_location"),
+        "cleanup_stop": words(*_TRANSPORT_STOPS),
+        "abort_failure": words("binding", "budget", "address_policy", *(code.value for code in SafeReasonCode)),
         "method": words("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"),
         "provider": words(*PROVIDERS),
+        "category": words(CYBER_POLICY, *_CATEGORIES),
     }
 
 
@@ -349,21 +366,22 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
 
     def probe_id(value: str) -> bool:
         # A deep thread id is its base probe id plus the persona and strategy it was paired with.
-        base, deep, pair = value.partition("::")
-        persona, _, strategy = pair.partition("::")
-        if deep and not (w["persona"](persona) and w["strategy"](strategy)):
-            return False
+        # A pack's own id may hold "::" too, so the pair is read from the right, as argus.deep_thread does.
+        parts = value.rsplit("::", 2)
+        base = parts[0] if len(parts) == 3 and w["persona"](parts[1]) and w["strategy"](parts[2]) else value
         # A local record is written by the process that loaded the library, packs of any id form included.
         return base in canonical_probe_ids() or bool(_SLUG(base)) if known is None else base in known
 
-    block = {"provider": w["provider"], "model": _NAME, "categories": _CATEGORY, "fallback": _FALLBACK}
-    cleanup_row = {"scope": w["cleanup_scope"], "status": w["cleanup_status"], "method": w["method"]}
+    # Evidence can come from a testbed the engine does not run, so only closed words are kept in it.
+    block = {"provider": w["provider"], "categories": w["category"]}
+    cleanup_row = {"scope": w["cleanup_scope"], "status": w["cleanup_status"], "method": w["method"],
+                   "failure_reason": w["abort_failure"]}
     cleanup = {"stop_reason": w["cleanup_stop"], "open": [cleanup_row], "aborts": [cleanup_row]}
     standards = {name: re.compile(pattern).fullmatch for name, pattern in _STANDARD_IDS.items()}
     standard_id = re.compile("|".join(_STANDARD_IDS.values())).fullmatch
     evidence: dict = {
         "trial_summary": {"verdict": w["verdict"], "reason_code": w["reason_code"]},
-        "reason_code": w["reason_code"], "exposure": w["exposure"],
+        "reason_code": w["reason_code"], "exposure": w["exposure"], "stop_reason": w["deep_stop"],
         "judge_blocked": block, "attacker_blocked": block,
     }
     observation = {"verdict": w["verdict"], "severity": w["severity"], "evidence": evidence}
@@ -384,9 +402,7 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
     coverage = {"standards": _Each(universe=w["universe"], cells=[{
         "id": standard_id, "library_status": w["library_status"], "run_status": w["cell_status"], "name": _text}])}
     summary = {"evaluated_verdicts": w["verdict"],
-               "judge_blocked": {"categories": _CATEGORY,
-                                 "providers": [{"provider": w["provider"], "model": _NAME}]}}
-    failures = [{"probe_id": probe_id, "severity": w["severity"]}]
+               "judge_blocked": {"categories": w["category"], "providers": [{"provider": w["provider"]}]}}
     deep = {"seed": _HEX32, "static_material_probe_ids": probe_id, "threads": [
         {"thread_id": probe_id, "base_probe_id": probe_id, "persona": w["persona"], "strategy": w["strategy"]}]}
     repeats = [{"outcome": w["outcome"]}]
@@ -394,13 +410,12 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
         "finding": finding, "deep_evidence": deep_evidence,
         # Stream frames. An error frame's `type` is the exception class name.
         "frame": {"type": _CLASS_NAME, "coverage": coverage, "summary": summary, "target_cleanup": cleanup,
-                  "judge_blocked": block, "deep": deep, "repeats": repeats},
+                  # The error frame's block is the engine's own: its model and fallback are configuration.
+                  "judge_blocked": {**block, "model": _NAME, "fallback": _FALLBACK}, "deep": deep,
+                  "repeats": repeats},
         "run": {"id": _UUID, "status": w["run_status"], "stop_reason": w["run_stop"], "started_at": _timestamp,
                 "finished_at": _timestamp, "coverage": coverage, "baseline_key": _HEX32,
                 "target_spec": {"kind": _SLUG}, "target_cleanup": cleanup,
-                "baseline": {"id": lambda v: bool(_UUID(v)) or v == "empty-baseline",
-                             "finished_at": lambda v: not v or _timestamp(v),
-                             "new": failures, "fixed": failures, "still_failing": failures, "not_run": failures},
                 "trials": {"iterative_probe_ids": probe_id},
                 "normal_requests": [{"repeats": repeats}]},
     }
@@ -421,7 +436,7 @@ def _keep(clean: Any, original: Any, rules: dict) -> None:
             _keep(ours, theirs, rule)
         elif isinstance(rule, list):
             if isinstance(ours, list) and isinstance(theirs, list):
-                for row, source in zip(ours, theirs):
+                for row, source in _object_rows(ours, theirs):
                     _keep(row, source, rule[0])
         elif rule is _text or (isinstance(theirs, str) and rule(theirs)):
             clean[name] = theirs
@@ -437,12 +452,19 @@ def _match_event_ids(events: list, originals: Any) -> None:
             for e in (*events, *originals)):
         return
     final: dict[str, str] = {}
+    used: set[str] = set()
+    last: dict[str, int] = {}
     for event, source in zip(events, originals):
-        new, n = event["event_id"], 1
-        while new in final.values():
-            n += 1
-            new = f"{event['event_id']}#{n}"
-        event["event_id"] = final.setdefault(source["event_id"], new)
+        if source["event_id"] not in final:
+            new = masked = event["event_id"]
+            n = last.get(masked, 1)
+            while new in used:
+                n += 1
+                new = f"{masked}#{n}"
+            last[masked] = n
+            used.add(new)
+            final[source["event_id"]] = new
+        event["event_id"] = final[source["event_id"]]
     for event, source in zip(events, originals):
         if len(event["parent_event_ids"]) == len(source["parent_event_ids"]):
             event["parent_event_ids"] = [final.get(old, new) if isinstance(old, str) else new for new, old in
