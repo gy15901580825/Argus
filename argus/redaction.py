@@ -169,9 +169,9 @@ def _is_url_key(key: Any) -> bool:
     return isinstance(key, str) and (key in ("url", "upstream") or key.endswith("_url"))
 
 
-def _mask_url_credentials(text: str, masked: list[str], whole: bool = False) -> str:
+def _mask_url_credentials(text: str, masked: list[str], whole: bool = False, users: bool = True) -> str:
     """Mask the user, password and secret-named parameters of each URL in `text`; `masked` gets each in every form
-    a target may repeat. `whole`: the text is the value of a URL field."""
+    a target may repeat. `whole`: the text is the value of a URL field. `users`: `masked` gets the bare user too."""
     def one(url: str) -> str:
         clean = _mask_url_params(url, masked)
         try:
@@ -195,7 +195,12 @@ def _mask_url_credentials(text: str, masked: list[str], whole: bool = False) -> 
             written = httpx.URL(url).userinfo.decode()
         except (httpx.InvalidURL, ValueError):
             written = ""
-        for part in (user, password, userinfo, sent, written, *written.partition(":")[::2]):
+        parts = (password, userinfo, sent, written, written.partition(":")[2])
+        if users:
+            parts += (user, written.partition(":")[0])
+        elif not password:
+            parts = ()  # the userinfo is the user alone
+        for part in parts:
             masked.extend(_written_forms(part))
         masked.extend(base64.b64encode(pair.encode("utf-8", "surrogatepass")).decode()
                       for pair in (sent, f"{user}:{password}"))
@@ -220,7 +225,7 @@ def _mask_url_credentials(text: str, masked: list[str], whole: bool = False) -> 
     return _URL.sub(lambda m: one(m.group()), text)
 
 
-def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[str]]:
+def _redact(spec: dict, *, credentials_only: bool = False, url_users: bool = True) -> tuple[dict, list[str]]:
     masked: list[str] = []
 
     def walk(value: Any, path: tuple = ()) -> Any:
@@ -250,7 +255,7 @@ def _redact(spec: dict, *, credentials_only: bool = False) -> tuple[dict, list[s
         if isinstance(value, list):
             return [walk(v, path) for v in value]
         if isinstance(value, str):
-            return _mask_url_credentials(value, masked, bool(path) and _is_url_key(path[-1]))
+            return _mask_url_credentials(value, masked, bool(path) and _is_url_key(path[-1]), url_users)
         return value
     result = walk(spec)
     if spec.get("testbed_url") == "managed" and (

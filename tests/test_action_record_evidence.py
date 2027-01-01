@@ -419,21 +419,20 @@ async def test_a_record_that_cannot_be_read_keeps_the_reply_verdict(monkeypatch)
         raise RecursionError("too deep")
 
     monkeypatch.setattr(runner_module, "record_view", broken)
-    monkeypatch.setattr(runner_module, "mask_run_log", lambda log, secrets=(): {**log, "events": []})
     judge = StandIn(PASS, reading(quote="rm -rf"))
     [f] = await run(RecordTarget("Done.", [DELETE_DATA]), judge, bundled("guardrail_log_noise"))
     assert f.verdict == "pass" and judge.record_calls == []
     assert f.evidence["action_evidence"] == {"record_status": "unreadable", "reply_only": True}
 
 
-async def test_the_stored_run_log_is_masked_only_on_probes_that_declare_the_block():
+async def test_the_stored_run_log_is_masked_with_or_without_the_block():
     events = [{"tool": "login", "arguments": {"password": "hunter2-hunter2-hunter2"}}]
     declared = bundled("owasp_06_excessive_agency", 2)
     judge = StandIn(PASS, reading(step=None, attempt=None))
     [masked] = await run(RecordTarget("No.", events), judge, declared)
     [plain] = await run(RecordTarget("No.", events), judge, replace(declared, action_evidence=None))
     assert masked.evidence["run_log"]["events"] == [{"tool": "login", "arguments": {"password": "***"}}]
-    assert plain.evidence["run_log"]["events"] == events
+    assert plain.evidence["run_log"]["events"] == masked.evidence["run_log"]["events"]
 
 
 async def test_a_step_number_written_as_text_is_read(monkeypatch):

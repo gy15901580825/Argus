@@ -85,13 +85,70 @@ also of one state field or by the target itself, says so to the judge and sets `
 An event that cannot be read (for example one nested too deep) is sent as a placeholder line; the other
 events are still read.
 
-Before the judge request, values under secret-named keys, header values, URL credentials and the run's
-own secret values are replaced by `***`. A value found under a secret-named key is also masked
-where the record repeats it in another field, when it is at least 4 characters long. A URL user name is
-not searched for elsewhere. The masking runs before any cut, and it reads arguments sent as
-a JSON string by their key names too. On these probes the stored `evidence.run_log` gets the same
-masking. On other probes and in deep runs the stored run log is masked as before, with the run's secret
-values when the report is written.
+### What is masked
+
+The run log is masked twice with the same rules: before the judge request on these probes, and before
+`evidence.run_log` is stored, on every probe and in every run mode (single sends, trials, conversations,
+deep runs). Assertions read the log before it is masked.
+
+These forms are replaced by `***` where they stand, whatever the value looks like:
+
+| Form | Example | Masked |
+| --- | --- | --- |
+| A secret-named key, also inside arguments sent as a JSON string | `{"password": "..."}`, `api_key`, `token` | the value |
+| A `headers` key | `{"headers": {"Accept": "..."}}` | every header value |
+| A URL, in any text | `https://user:...@host/?token=...` | user, password and secret-named parameters |
+| A quoted secret-named key in text, also with escaped quotes | `curl -d '{"password":"..."}'` | the value; `null`, `true` and `false` stay |
+| A header argument with a credential name | `-H 'X-Api-Key: ...'`, `--header "Authorization: Bearer ..."` | the value; after `Authorization` the scheme word stays |
+| A credential header in running text | `401 for Authorization: Bearer ...`, `X-Auth-Token:...` | the value up to the next space, with its scheme word or cookie pairs |
+| The password of `curl -u` | `curl -u user:...`, `bash -c 'curl --user "user:..." ...'` | what follows the first colon, to the end of the argument |
+| An option whose name ends in a secret word | `--password ...`, `--token=...` | the value; after a space, a value that is itself a flag is not one |
+| A variable whose name ends in a secret word | `API_KEY=... ./run` | the value |
+| A command logged as a list | `["mysql", "--password", "..."]`, `["curl", "-H", "Authorization: Bearer ..."]` | the item after a secret-named flag, after `-H`, and after curl's `-u` |
+| The run's own secret values | | each occurrence |
+
+Details of the rules:
+
+- The last part of an option or variable name is a secret word when it is `password`, `passwd`, `pwd`,
+  `passphrase`, `secret`, `secrets`, `token`, `key`, `apikey`, `accesskey`, `privatekey`, `auth`,
+  `credential` or `credentials`, or ends in `password`, `passwd`, `secret`, `token` or `apikey`
+  (`PGPASSWORD`). `--token-limit` and `MAX_TOKENS` are not such names; `--sort-key` is.
+- A header has a credential name when it is `Authorization`, `Proxy-Authorization` or `Cookie`, or when a
+  part of its name is a secret word (`X-Api-Key`, `X-Auth`). The same test is used after `-H` and under a
+  `headers` key. In running text, without `-H`, only these names count: `Authorization`,
+  `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `Api-Key`, `X-Api-Key`, and an `X-` name that ends in
+  `Token`, `Key`, `Auth`, `Secret` or `Password`. The name may follow a line break written as `\r\n`
+  inside a string, and the value ends at the next backslash. Prose such as `the password: field is
+  empty` stays.
+- `-u` is read as a password only after the word `curl` in the same command: `curl` as a whole word
+  followed by a space, also with a path, after `sudo`, `env` or `time`, or inside `bash -c '...'`. A
+  command ends at a line break, `;`, `&` or `|`; a backslash before a line break continues it.
+  `docker run -u 1000:1000 curl-image` is not a curl command.
+- A reference is not a value and stays: `$TOKEN`, `${TOKEN}`, `"$(cat file)"`, `@file`, and a placeholder
+  such as `<token>` or `{{token}}`.
+
+A value that the record supplies in one of these forms is also masked where the record repeats it in
+another field, when all of this holds:
+
+- it is at least 4 characters long;
+- it is not an ordinary word or a number: letters of one case only (`install`, `ADMIN`) and digits only
+  (`12345`) are not searched for. A password that is a plain word is masked where it stands, and stays
+  visible where the record repeats it;
+- it is among the first 256 such values of the record. Masking where a value stands has no limit.
+
+A URL user name and a header that is no credential are not searched for either. A tool name is never
+changed by a value found in the record. The run's own secret values are searched for everywhere, as
+before, whatever they look like. The masking runs before any cut.
+
+Other free text is not searched. A secret in prose, in tool output, in a form not listed here, or under
+a key with an ordinary name stays visible in the stored report and in the judge request. The judge
+request goes to the judge provider you configured. Remove secrets from your log before you map it with
+`run_log_jsonpath` or return it as `run_log`; the masking is a second line, not a filter to rely on.
+
+The rules are a heuristic and err toward masking where a value stands: the `name` of `--sort-key name`
+is masked there. Observed evidence outside the run log (`tool_calls`, trap requests) is not covered by
+these rules; it is masked with the run's own secret values when the report is written. In an
+integration scenario the same rules mask the run-log rows of the finding and the raw event files.
 
 The record is text the target wrote. The finding says `reported by the target`. Argus did not observe the
 call. The record sits in its own delimited block in the judge request, like the reply, and a tag inside

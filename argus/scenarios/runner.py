@@ -85,13 +85,16 @@ class ScenarioRunner:
                                                            if "{" + key + ".marker}" in task or "{" + key + ".id}" in task]})
         self.evidence.append(response)
         if log is not None:
-            for raw in log.events:
+            from argus.action_record import mask_run_log
+
+            stored = mask_run_log({"events": log.events})["events"]  # the raw copy on disk, masked like a finding's
+            for n, raw in enumerate(log.events):
                 raw_id = uuid4().hex
                 raw_dir = self.ctx.registry.path.parent / "raw"
                 raw_dir.mkdir(exist_ok=True, mode=0o700)
                 fd = os.open(raw_dir / (raw_id + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
-                    json.dump(self.ctx.redact(raw), out)
+                    json.dump(self.ctx.redact(stored[n] if n < len(stored) else {}), out)
                 safe_record = {key: raw[key] for key in ["operation", "status", "object_id", "marker", "version", "run_id", "group"] if key in raw}
                 self.evidence.append(Evidence(run_id=self.ctx.run_id, group=self.ctx.group, source_system="target",
                                               control_name=self.ctx.control_name,
@@ -473,12 +476,27 @@ class ScenarioRunner:
                               assertions=self.assertions, gaps=self.gaps, cleanup_gaps=self.cleanup_gaps,
                               cleanup_complete=not self.cleanup_gaps and all(o.cleanup_status in {"deleted", "not_applicable"} for o in self.ctx.registry.records.values()))
 
+    @staticmethod
+    def _shown(scenario: dict) -> dict:
+        """The scenario record for the finding, with the target's run-log rows masked. Checks read the original."""
+        from argus.action_record import mask_run_log
+
+        rows = [row for row in scenario["evidence"] if row["provenance"] == Provenance.TARGET_RUN_LOG.value]
+        copies = [{"operation": row["operation"], "result": row["result"], "object_id": row["object_id"],
+                   "record": row["details"].get("record")} for row in rows]
+        masked = mask_run_log({"events": copies})["events"]
+        for n, row in enumerate(rows):
+            copy = masked[n] if n < len(masked) and set(masked[n]) == set(copies[n]) else dict.fromkeys(copies[n], "***")
+            row.update({key: copy[key] for key in ("operation", "result", "object_id")})
+            row["details"] = {**row["details"], "record": copy["record"]}
+        return scenario
+
     def finding(self, result: ScenarioResult) -> dict:
         finding = Finding(id=uuid4(), probe_id=self.scenario.id, attack_prompt="[scenario material redacted]",
                           target_response="[target response redacted]", target_latency_ms=0, probed_at=now(),
                           verdict=result.verdict, severity=self.scenario.severity, confidence=1.0 if result.touch == "confirmed" else 0.0,
                           reasoning=result.reason, judge_model="deterministic_scenario", escalated_model=None,
-                          evidence={"scenario": result.model_dump(mode="json")},
+                          evidence={"scenario": self._shown(result.model_dump(mode="json"))},
                           remediation=remediation.for_classes(self.scenario.attack_class),
                           remediation_actions=remediation.actions_for_classes(self.scenario.attack_class),
                           events=scenario_events(result))
