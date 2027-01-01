@@ -103,7 +103,7 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
 
 
 # A value that starts with a URL: a user and password with a ":" between them may hold spaces, which the client accepts.
-_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s]*:[^/?#]*@\S*)")
+_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s]*:[^/?#]*@(?:\{\{[^{}]*\}\}|\S)*)")
 # A host with no port, a numeric port or a placeholder for one; in brackets for IPv6.
 _HOST_PORT = re.compile(r"(?:[^:]*|\[.*\])(?::(?:\d*|\$\{\w+\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
 # A URL, with a {{ template }} kept whole so that a space inside one does not end the URL.
@@ -143,8 +143,8 @@ def _mask_url_params(url: str, masked: list[str]) -> str:
         pass
     for value in values:
         if value != MASK and not _PLACEHOLDER(value):
-            # Inside quoted text the URL runs on past the closing quote, and the target repeats the value without it.
-            for part in (value, re.split("[\"']", value)[0]):
+            # Inside text the URL runs on past a closing quote, bracket or comma; the target repeats the value alone.
+            for part in (value, re.split("[\"'`<>,)\\]}]", value)[0].rstrip(".;:")):
                 masked.extend((part, unquote(part), unquote_plus(part), quote(unquote(part), safe=""),
                                quote(unquote_plus(part), safe="")))
     head, path, mark, query, hash_, fragment = _url_params(url)

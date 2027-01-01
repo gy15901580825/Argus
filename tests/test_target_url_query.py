@@ -117,6 +117,12 @@ def test_a_masked_record_is_unchanged_when_masked_again():
     # inside quoted text the value ends at the quote
     ('{"url": "https://h.example/x?api_key=qry-value-55"}', f'{{"url": "https://h.example/x?api_key={MASK}',
      ["qry-value-55"]),
+    ("(see https://h.example/x?token=qry-value-55).", f"(see https://h.example/x?token={MASK}", ["qry-value-55"]),
+    ("<https://h.example/x?token=qry-value-55>", f"<https://h.example/x?token={MASK}", ["qry-value-55"]),
+    ("--urls=https://a.example/x?token=qry-value-55,https://b.example/y", f"--urls=https://a.example/x?token={MASK}",
+     ["qry-value-55"]),
+    ("https://user-name-55:pass-word-55@h.example/x?api_key={{ api_key }}&q={{ prompt|tojson }} end",
+     f"https://{MASK}:{MASK}@h.example/x?api_key={MASK}&q={{{{ prompt|tojson }}}} end", ["user-name-55", "pass-word-55"]),
 ])
 def test_odd_urls(url, shown, secrets):
     run = _run(_spec(url), [_finding(target_response=f"echo {url} {' '.join(secrets)}")])
@@ -129,7 +135,7 @@ def test_odd_urls(url, shown, secrets):
     assert _shown(shown) == shown
 
 
-def test_only_the_parameter_is_masked_in_the_address():
+def test_the_parameter_is_masked_by_position_and_its_value_as_text():
     # Masked by position. A value of four or more characters is then masked as text wherever the run repeats it.
     spec = _spec("https://h.example/x?key=fast&mode=fast&token=1&n=1")
     assert redact(spec)["endpoint_url"] == f"https://h.example/x?key={MASK}&mode=fast&token={MASK}&n=1"
@@ -261,10 +267,10 @@ def test_console_error_shows_no_value(tmp_path, httpx_mock):
 
 def test_a_value_from_the_environment_shows_the_same_address(tmp_path, httpx_mock, monkeypatch):
     monkeypatch.setenv("ARGUS_TEST_URL_QUERY_KEY", WRITTEN)
-    httpx_mock.add_response(method="POST", json=_ok_json())
+    httpx_mock.add_exception(httpx.ConnectError(f"cannot reach {URL} or {PLAIN}"))
     result = _validate(tmp_path, BASE + "${ARGUS_TEST_URL_QUERY_KEY}&page=2")
-    assert result.exit_code == 0, result.output
-    assert f"OK — target {SHOWN} replied with 2 chars" in result.output
+    assert result.exit_code != 0
+    assert f"cannot reach {SHOWN} or {MASK}" in result.output
     assert str(httpx_mock.get_request().url) == URL
 
 
@@ -283,6 +289,7 @@ def test_server_log_shows_no_value(world, server, httpx_mock, caplog, monkeypatc
     lines = [r.getMessage() for r in caplog.records if r.name == "httpx" and "agent.example" in r.getMessage()]
     assert len(lines) == len(world.probes)
     assert set(lines) == {f'HTTP Request: POST {shown} "HTTP/1.1 200 OK"'}
+    _post(world, server, _spec())
     for form in FORMS.values():
         assert form not in caplog.text
 
