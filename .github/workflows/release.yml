@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Publish to an index, or none for an image rehearsal
+        description: Rehearse on TestPyPI, or none to build without publishing
         type: choice
-        options: [testpypi, pypi, none]
+        options: [testpypi, none]
         default: testpypi
 
 permissions:
@@ -145,13 +145,24 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
 
+  approve-release:
+    name: owner approval
+    needs: [build, image-build]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # The environment's required reviewer holds every publish job below until the owner approves.
+    environment: release
+    permissions: {}
+    steps:
+      - run: echo "Release approved."
+
   publish-pypi:
     name: publish to PyPI
-    needs: build
-    # Manual PyPI runs skip the tag check, so only allow them from main.
-    if: github.event_name == 'push' || (inputs.target == 'pypi' && github.ref == 'refs/heads/main')
+    needs: [build, approve-release]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    # Environment name must match the pending publisher registered on pypi.org.
+    # Must match the publisher registered on pypi.org. It asks for approval too: a tag runs its own copy
+    # of this file, so only this environment is out of its reach.
     environment: pypi
     permissions:
       id-token: write
@@ -223,7 +234,7 @@ jobs:
 
   publish-image:
     name: publish CLI image to GHCR
-    needs: [build, image-build]
+    needs: [build, image-build, approve-release]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && vars.GHCR_PUBLISH == 'true'
     runs-on: ubuntu-latest
     permissions:
