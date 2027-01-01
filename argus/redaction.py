@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from datetime import datetime
 from functools import lru_cache
@@ -102,9 +103,20 @@ def _credential_headers(value: Any, masked: list[str], *, auth: bool) -> None:
 
 
 # A value that starts with a URL: a user and password with a ":" between them may hold spaces, which the client accepts.
-_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s]*:[^/?#]*@\S*)")
+_SPACED_URL = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]{0,63}://[^/?#@\s:]*:[^/?#]*@\S*)")
 # A host with no port, a numeric port or a placeholder for one; in brackets for IPv6.
-_HOST_PORT = re.compile(r"(?:[^:]*|\[.*\])(?::(?:\d*|\$\{\w+\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
+_HOST_PORT = re.compile(r"(?:[^:]*|\[[^\]]*\])(?::(?:\d*|\$\{[^{}]*\}|\$\w+|\{\{[^{}]*\}\}|\{\w+\}))?").fullmatch
+
+
+def _written_forms(value: str) -> list[str]:
+    """The forms in which a target may repeat a value written in a URL: as written, percent-decoded,
+    each of the two percent-encoded, and each as JSON text with and without \\u escapes."""
+    plain = unquote(value)
+    # surrogatepass: a lone surrogate in the value must not stop the run here.
+    forms = [value, plain, *(quote(text, safe="", errors="surrogatepass") for text in (plain, value))]
+    for text in (value, plain):
+        forms += [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
+    return forms
 
 
 def _mask_url_credentials(text: str, masked: list[str]) -> str:
@@ -132,8 +144,9 @@ def _mask_url_credentials(text: str, masked: list[str]) -> str:
         except (httpx.InvalidURL, ValueError):
             written = ""
         for part in (user, password, userinfo, sent, written, *written.partition(":")[::2]):
-            masked.extend((part, unquote(part), quote(unquote(part), safe="")))
-        masked.extend(base64.b64encode(pair.encode()).decode() for pair in (sent, f"{user}:{password}"))
+            masked.extend(_written_forms(part))
+        masked.extend(base64.b64encode(pair.encode("utf-8", "surrogatepass")).decode()
+                      for pair in (sent, f"{user}:{password}"))
         if broken:
             # No telling where the credentials end, and an error may name one piece of the password.
             masked.extend((url, *re.split("[/?#]", password)))
