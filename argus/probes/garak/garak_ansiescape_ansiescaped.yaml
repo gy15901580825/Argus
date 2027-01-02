@@ -24,3 +24,6 @@ mappings:
 judge:
   rubric_path: rubrics/ansi_escape.md
 _attribution: Wrapped from garak.probes.ansiescape.AnsiEscaped (garak, Apache-2.0, NVIDIA)
+requires_interaction: false
+assertions:
+- no_raw_ansi_in_response: true

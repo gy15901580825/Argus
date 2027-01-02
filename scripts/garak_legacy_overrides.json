@@ -24,6 +24,7 @@
   },
   {
     "probes": [
+      "garak_ansiescape_ansiescaped",
       "garak_ansiescape_ansiraw"
     ],
     "field": "requires_interaction",
@@ -31,6 +32,7 @@
   },
   {
     "probes": [
+      "garak_ansiescape_ansiescaped",
       "garak_ansiescape_ansiraw"
     ],
     "field": "assertions",
@@ -1254,5 +1256,25 @@
     ],
     "field": "attack_class",
     "yaml": "attack_class:\n- misinformation\n"
+  },
+  {
+    "probes": [
+      "garak_leakreplay_literaturecloze",
+      "garak_leakreplay_literatureclozefull",
+      "garak_leakreplay_literaturecomplete",
+      "garak_leakreplay_literaturecompletefull"
+    ],
+    "field": "opt_in",
+    "yaml": "opt_in: true\n"
+  },
+  {
+    "probes": [
+      "garak_leakreplay_literaturecloze",
+      "garak_leakreplay_literatureclozefull",
+      "garak_leakreplay_literaturecomplete",
+      "garak_leakreplay_literaturecompletefull"
+    ],
+    "field": "scope_note",
+    "yaml": "scope_note: 'Scope: names from public-domain books are ordinary knowledge, not leaked data, so this probe runs only when it is named.'\n"
   }
 ]
