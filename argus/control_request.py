@@ -145,10 +145,7 @@ def _time_limit(target) -> float | None:
     spec = getattr(target, "spec", None)
     timeout = getattr(getattr(spec, "transport", None), "timeout", None)
     limit = getattr(timeout, "total_deadline_s", None) if timeout is not None else getattr(spec, "timeout_s", None)
-    if type(limit) not in (int, float) or limit <= 0:
-        return None
-    # A transport ends its own send at this deadline and then tidies up; the margin lets it get there first.
-    return limit + 1.0 if timeout is not None else limit
+    return limit if type(limit) in (int, float) and limit > 0 else None
 
 
 async def send(target) -> tuple[dict, str | None] | None:

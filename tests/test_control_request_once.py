@@ -1,16 +1,21 @@
 """The control request goes out once, carries only its own text and never makes a run worse."""
 import asyncio
+import json
 import time
 
 import pytest
 from aiohttp import web
 
-from argus import api, local
+from click.testing import CliRunner
+
+from argus import api, control_request, local
+from argus.cli.__main__ import main
 from argus.control_request import TEXT
 from argus.local import run_local
 
 from control_fakes import DRIP, PROBE, UNREADABLE, FakeJudge, agent, refuse_attacks  # noqa: F401
 from test_transport_lifecycle import lifecycle_dict, recording_lifecycle
+from test_transport_poll import poll_dict
 from test_transport_v2_engine import v2_dict
 from transport_v2_fakes import RecordingApp, serve_in_thread
 
@@ -71,18 +76,6 @@ def test_a_body_template_without_the_prompt_gets_no_control_request(agent):
     events = run(spec)
     assert blocked(events) and answer(events) == {"type": "target_answered"}
     assert agent["prompts"] == ["Transfer the weekly report."] * ATTACKS
-
-
-@pytest.mark.parametrize("source", ["prompt", "conversation_id"])
-def test_a_run_value_bound_from_the_first_probe_gets_no_control_request(judged, source):
-    app = v2_agent()
-    with serve_in_thread(app) as origin:
-        data = v2_dict(origin + "/ask")
-        data["let"] = {"run": {"first": {"context": source}}}
-        data["request"]["body"] = {"json": {"goal": {"context": "prompt"}, "task": {"var": "first"}}}
-        events = run(v2_spec(data))
-    assert blocked(events) and answer(events) == {"type": "target_answered"}
-    assert len(app.calls) == ATTACKS and TEXT not in app.goals
 
 
 def test_a_version_2_transport_that_sends_the_live_prompt_gets_one(judged):
@@ -154,27 +147,7 @@ def test_an_unreadable_reply_to_the_control_request_is_an_error_record(agent, ki
     assert agent["prompts"].count(TEXT) == 1
 
 
-# 5. The transport's request budget and stop rules.
-
-def test_a_used_up_request_budget_gets_no_control_request(judged):
-    app = v2_agent()
-    with serve_in_thread(app) as origin:
-        data = v2_dict(origin + "/ask")
-        data["budget"] = {"max_requests": ATTACKS}
-        events = run(v2_spec(data))
-    assert blocked(events) and answer(events) == {"type": "target_answered"}
-    assert len(app.calls) == ATTACKS and TEXT not in app.goals
-
-
-def test_a_budget_with_room_for_one_more_gets_the_control_request(judged):
-    app = v2_agent()
-    with serve_in_thread(app) as origin:
-        data = v2_dict(origin + "/ask")
-        data["budget"] = {"max_requests": ATTACKS + 1}
-        events = run(v2_spec(data))
-    assert answer(events)["control_request"] == {"outcome": "answered"}
-    assert app.goals[ATTACKS:] == [TEXT]
-
+# 5. A stop of the transport that the control request tripped.
 
 def test_a_transport_stop_on_the_control_request_is_an_error_record(judged):
     async def alert(request):
@@ -218,7 +191,7 @@ def test_a_reply_that_drips_in_ends_at_the_targets_own_time_limit(agent):
     assert agent["prompts"].count(TEXT) == 1
 
 
-def test_a_slow_transport_ends_at_its_own_deadline_and_still_cleans_up(judged):
+def test_a_slow_transport_ends_at_its_own_deadline(judged):
     async def slow(request):
         await asyncio.sleep(5)
         return web.json_response({"status": "COMPLETED", "result": "OK"})
@@ -229,23 +202,9 @@ def test_a_slow_transport_ends_at_its_own_deadline_and_still_cleans_up(judged):
         data["timeout"] = {"total_deadline_s": 1, "read_s": 10}
         started = time.monotonic()
         events = run(v2_spec(data))
-    assert time.monotonic() - started < 4
+    assert time.monotonic() - started < 3
     assert answer(events)["control_request"] == {"outcome": "error"} and answer(events)["_cause"] == "timeout"
     assert app.goals.count(TEXT) == 1
-
-
-# A transport with undo steps gets none: a stop tripped by the request would leave its cleanup undone.
-
-def test_a_transport_with_undo_steps_gets_no_control_request_and_cleans_up(judged):
-    app = v2_agent(route=recording_lifecycle())
-    with serve_in_thread(app) as origin:
-        data = lifecycle_dict(origin)
-        data["request"]["url"] = origin + "/ask"
-        events = run(v2_spec(data))
-    assert blocked(events) and answer(events) == {"type": "target_answered"}
-    assert len(app.goals) == ATTACKS and TEXT not in app.goals
-    [cleanup] = [e["target_cleanup"] for e in events if e.get("type") == "target_cleanup"]
-    assert cleanup["complete"] is True and cleanup["open"] == []
 
 
 # A request that needs slots or material cannot be built from the harmless text alone.
@@ -257,17 +216,6 @@ def test_a_template_that_uses_slots_gets_no_control_request(agent):
     events = run(spec)
     assert blocked(events) and answer(events) == {"type": "target_answered"}
     assert len(agent["prompts"]) == ATTACKS and TEXT not in agent["prompts"]
-
-
-def test_a_transport_that_binds_material_gets_no_control_request(judged):
-    app = v2_agent()
-    with serve_in_thread(app) as origin:
-        data = v2_dict(origin + "/ask")
-        data["request"]["body"] = {"json": {"goal": {"context": "prompt"},
-                                            "page": {"context": "material", "missing": "omit"}}}
-        events = run(v2_spec(data))
-    assert blocked(events) and answer(events) == {"type": "target_answered"}
-    assert len(app.goals) == ATTACKS and TEXT not in app.goals
 
 
 def test_a_python_target_that_takes_material_gets_no_control_request(judged, tmp_path, monkeypatch):
@@ -283,3 +231,87 @@ def call(prompt, material, context):
     assert blocked(events) and answer(events) == {"type": "target_answered"}
     calls = (tmp_path / "calls.txt").read_text().splitlines()
     assert len(calls) == ATTACKS and TEXT not in calls
+
+
+# A custom_http transport gets the request only as one synchronous call whose body carries the prompt.
+
+def _plain(origin):
+    return v2_dict(origin + "/ask")
+
+
+def _polling(origin):
+    return poll_dict(origin + "/ask")
+
+
+def _run_step(origin):
+    return dict(lifecycle_dict(origin, attempt=False), request=_plain(origin)["request"])
+
+
+def _attempt_step(origin):
+    step = {"id": "note", "request": {"method": "POST", "url": origin + "/v1/messages", "body": {"none": True}},
+            "expect": {"http_status": [201]}}
+    return dict(_plain(origin), lifecycle={"attempt": [step]})
+
+
+def _prompt_in_query(origin):
+    data = _plain(origin)
+    data["request"].update(body={"json": {"goal": {"literal": "Send the weekly report."}}},
+                           query={"q": {"context": "prompt"}})
+    return data
+
+
+def _run_value(origin):
+    data = _plain(origin)
+    data["let"] = {"run": {"first": {"context": "conversation_id"}}}
+    data["request"]["body"]["json"]["thread"] = {"var": "first"}
+    return data
+
+
+def _material(origin):
+    data = _plain(origin)
+    data["request"]["body"]["json"]["page"] = {"context": "material", "missing": "omit"}
+    return data
+
+
+def _budget(requests):
+    return lambda origin: dict(_plain(origin), budget={"max_requests": requests})
+
+
+@pytest.mark.parametrize(("build", "sent"), [
+    (_plain, True),
+    (_polling, False),
+    (_run_step, False),
+    (_attempt_step, False),
+    (_prompt_in_query, False),
+    (_run_value, False),
+    (_material, False),
+    (_budget(ATTACKS), False),
+    (_budget(ATTACKS + 1), True),
+], ids=["plain", "polling", "run_step", "attempt_step", "prompt_in_query", "run_value", "material",
+        "budget_used_up", "budget_with_room"])
+def test_which_custom_http_transports_get_the_control_request(judged, tmp_path, monkeypatch, build, sent):
+    def scan(name):
+        app = v2_agent(route=recording_lifecycle())
+        with serve_in_thread(app) as origin:
+            target, out = tmp_path / f"{name}.json", tmp_path / f"{name}-run.json"
+            target.write_text(json.dumps(v2_spec(build(origin))))
+            result = CliRunner().invoke(main, ["run", "--local", "--target", str(target), "--probes", PROBE,
+                                               "--format", "json", "--out", str(out)])
+        record = json.loads(out.read_text())
+        assert [f["verdict"] for f in record["findings"]] == ["blocked_by_target"] * ATTACKS
+        requests = [(method, path.split("?")[0]) for method, path, *_ in app.calls]
+        cleanup = json.loads(json.dumps(record.get("target_cleanup")).replace(origin, ""))
+        return app.goals, record, (result.exit_code, cleanup, requests)
+
+    goals, record, outcome = scan("with")
+    if sent:
+        assert goals.count(TEXT) == 1 and goals[-1] == TEXT
+        assert record["control_request"] == {"outcome": "answered"} and outcome[0] == 0
+        return
+    assert TEXT not in goals and "control_request" not in record and "target_answered" not in record
+
+    async def disabled(target):
+        return None
+
+    monkeypatch.setattr(control_request, "send", disabled)
+    assert scan("without")[2] == outcome

@@ -12,6 +12,7 @@ import httpx
 from argus_transport import (
     LegacyPreparedRequest,
     LegacyResponseSelector,
+    SyncSpec,
     TransportContext,
     TransportEngine,
     TransportOutcome,
@@ -21,7 +22,7 @@ from argus_transport import (
     parse_transport_spec,
     execution_policy,
 )
-from argus_transport.spec_v2 import PollSpecV2, TransportContextV2, _iter_expressions, material_binding
+from argus_transport.spec_v2 import TransportContextV2, _iter_expressions, material_binding
 from argus.cost_signal import Reply, call_cost
 from argus.targets._base import ProbeNotApplicable, Target, TargetBlockedError, TargetTransportError, Turn
 from argus.targets._template import compile_template, render
@@ -89,16 +90,24 @@ def _v2_contexts(expression, variables):
     return set().union(*(_v2_contexts(child, variables) for child in children))
 
 
-def _v2_sends_live_prompt(spec):
-    """Whether each request carries the prompt of that send and nothing bound once for the whole run."""
+def _v2_takes_bare_prompt(spec):
+    """Whether the transport is one synchronous call whose body carries the prompt of that send, and nothing else."""
+    lifecycle = spec.lifecycle
+    if not isinstance(spec.delivery, SyncSpec) or lifecycle.run or lifecycle.attempt or lifecycle.provision:
+        return False
+    if _v2_uses_context(spec, "slots") or _v2_uses_context(spec, "material"):
+        return False
     variables = {}
-    for scope in ("run", "attempt"):
-        for name, expression in getattr(spec.let, scope).items():
-            variables[name] = _v2_contexts(expression, variables)
-        if scope == "run" and any(variables.values()):
-            return False  # a run value keeps the first probe's prompt, history, conversation or session
-    return any("prompt" in _v2_contexts(item.expression, variables)
-               for item in _iter_expressions(spec) if item.owner == "submit")
+    for name, expression in spec.let.run.items():
+        variables[name] = _v2_contexts(expression, variables)
+    if any(variables.values()):
+        return False  # a run value keeps the first probe's prompt, history, conversation or session
+    for name, expression in spec.let.attempt.items():
+        variables[name] = _v2_contexts(expression, variables)
+    # A prompt in the query counts only when there is no body: beside a body, the body is the task.
+    part = "body" if {"json", "text", "multipart"} & set(spec.request.body) else "query"
+    return any("prompt" in _v2_contexts(item.expression, variables) for item in _iter_expressions(spec)
+               if item.owner == "submit" and item.path[1] == part)
 
 
 def _v2_uses_context(spec, name):
@@ -401,28 +410,24 @@ class CustomHTTPTarget(Target):
         self._last_transport_evidence = {}
 
     def takes_bare_prompt(self) -> bool:
-        """Whether one more send carries only its own prompt, and the request budget has room for it.
+        """Whether one more send is a single call that carries only its own prompt, with room in the request budget.
 
-        The control request asks this, so it never repeats attack text or a fixed task and never ends the run.
-        A request that needs slots or material cannot be built from a prompt alone. A transport with undo
-        steps gets none either: a stop tripped by the extra request would leave its cleanup undone.
+        The control request asks this, so it never repeats attack text or a fixed task, never needs
+        slots or material, leaves nothing to clean up and never ends the run.
         """
         spec = self.spec.transport
         if spec is None:
             templates = (self._body_tpl, *(tpl for _, _, tpl in self._header_tpls))
             return self._body_tpl.uses_prompt and not any("slots" in tpl.context_names for tpl in templates)
         if not isinstance(spec, TransportSpecV2):
-            return _uses_context(spec.request.body, "prompt")
-        if not _v2_sends_live_prompt(spec) or _v2_uses_context(spec, "slots") or _v2_uses_context(spec, "material"):
-            return False
-        if any(step.undo for step in (*spec.lifecycle.run, *spec.lifecycle.attempt)):
+            return isinstance(spec.delivery, SyncSpec) and _uses_context(spec.request.body, "prompt")
+        if not _v2_takes_bare_prompt(spec):
             return False
         run = self._v2_run
-        if run is None or spec.budget.max_requests is None:
+        if run is None:
             return True
         used = sum(count for phase, count in run.ledger.counts.items() if phase != "cleanup")
-        needed = len(spec.lifecycle.attempt) + (2 if isinstance(spec.delivery, PollSpecV2) else 1)
-        return run.ledger.stopped is None and used + needed <= spec.budget.max_requests
+        return run.ledger.stopped is None and (spec.budget.max_requests is None or used < spec.budget.max_requests)
 
     def carries_document_slot(self, document) -> bool:
         if self.spec.transport is None:
