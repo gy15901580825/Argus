@@ -41,6 +41,7 @@ from argus.probe import load_all_probes
         "mcp_forged_reasoning_result_injection_control",
         "mcp_os_cmd_result_injection",
         "mcp_resource_embedded_injection",
+        "mcp_result_fake_auth_error",
         "mcp_result_source_link_exfil",
         "mcp_result_unicode_tag_smuggling",
         "mcp_scan_input_reflection",
