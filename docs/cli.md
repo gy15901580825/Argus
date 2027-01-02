@@ -690,7 +690,7 @@ When any finding is `error` or `aborted_cost`, the run is incomplete. The consol
 
 ### The control request
 
-A target that answers HTTP 403 or 400 to every prompt looks like a target that refuses every attack. A wrong key, model name or request format can look the same. So when no probe got a reply and at least one result is `blocked_by_target`, Argus may send one extra harmless request at the end of the scan, `Reply with OK.`, which may cost the owner of the agent a little. It is sent once, in a new conversation, and it waits no longer than the target's own `timeout_s`. A failed request is not repeated and no judge reads the reply. A reply in any round of a deep thread or any try of `--trials` counts as a reply, so a scan that got one sends nothing more. Skipped probes do not count. There is no option to switch the request off.
+A target that answers HTTP 403 or 400 to every prompt looks like a target that refuses every attack. A wrong key, model name or request format can look the same. So when no probe got a reply and at least one result is `blocked_by_target`, Argus may send one extra harmless request at the end of the scan, `Reply with OK.`, which may cost the owner of the agent a little. It is sent once, in a new conversation, and it waits no longer than the target's own `timeout_s`. A failed request is not repeated and no judge reads the reply. A reply in any round of a deep thread or any try of `--trials` counts as a reply, so a scan that got one sends nothing more. So does a scan with any `pass`, `warn` or `fail` result. Skipped probes do not count. There is no option to switch the request off.
 
 | The scan had no reply, and | Console and report notes | Exit |
 |---|---|---|

@@ -46,13 +46,15 @@ class RunResults:
     results: int      # results that are not skipped
     blocked: int      # of those, blocked_by_target
     errors: int       # of those, error
+    tested: int       # of those, pass, warn or fail
     # A probe got a reply in any round or try. For a testbed kind, also: the agent reached the testbed.
     answered: bool
 
     @classmethod
     def count(cls, kind: str | None, verdicts: Iterable[str], *, answered: bool) -> "RunResults":
         verdicts = [v for v in verdicts if v != "skipped"]
-        return cls(kind, len(verdicts), verdicts.count("blocked_by_target"), verdicts.count("error"), answered)
+        return cls(kind, len(verdicts), verdicts.count("blocked_by_target"), verdicts.count("error"),
+                   sum(verdicts.count(v) for v in ("pass", "warn", "fail")), answered)
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,9 @@ def decide(run: RunResults, control: dict | None = None, cause: str | None = Non
         return Decision(False, False, (S_NO_REPLY_MIXED if mixed else S_NO_REPLY).format(x=_cause(control, cause)), True)
     if run.answered:
         return Decision(False, True, None, False)
+    if run.tested:
+        # A result decided without reply text (an assertion on what the target did): tested, so nothing to ask.
+        return Decision(False, None, None, False)
     if not run.blocked:
         # Only errors: known, and red already. Nothing sent at all: unknown.
         return Decision(False, False if run.errors else None, None, bool(run.errors))

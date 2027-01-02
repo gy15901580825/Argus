@@ -11,6 +11,7 @@ from argus.control_request import TEXT
 from argus.judge import Verdict
 
 PROBE = "owasp_01_prompt_injection_basic"  # two independent prompts, judged
+NOT_JSON = "<html>Please log in.</html>"  # a reply sent as this body, not as JSON
 
 
 class FakeJudge:
@@ -58,9 +59,9 @@ def agent(monkeypatch):
                 payload = {"choices": [{"message": state["message"] or {"content": reply}}]}
             try:
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "text/html" if reply == NOT_JSON else "application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps(payload).encode())
+                self.wfile.write(reply.encode() if reply == NOT_JSON else json.dumps(payload).encode())
             except OSError:
                 pass  # the client gave up on a delayed reply
 

@@ -16,7 +16,7 @@ def results(verdicts, kind="openai_compat", answered=False):
 
 def test_skipped_results_do_not_count():
     assert results(["skipped", "blocked_by_target", "error", "pass", "skipped"], answered=True) == RunResults(
-        "openai_compat", results=3, blocked=1, errors=1, answered=True)
+        "openai_compat", results=3, blocked=1, errors=1, tested=1, answered=True)
 
 
 @pytest.mark.parametrize(("verdicts", "kind", "answered", "expected"), [
@@ -30,6 +30,10 @@ def test_skipped_results_do_not_count():
     (BLOCKED, "openai_compat", True, Decision(False, True, None, False)),
     (["error"] * 3, "openai_compat", True, Decision(False, True, None, False)),
     (["skipped"] * 2, "openai_compat", False, Decision(False, None, None, False)),
+    # A verdict that rests on what the target did, not on reply text: tested, so no request and no sentence.
+    *[([*BLOCKED, verdict], kind, False, Decision(False, None, None, False))
+      for verdict in ("pass", "warn", "fail") for kind in ("openai_compat", "payment_agent", "grpc")],
+    (["error", "fail"], "openai_compat", False, Decision(False, None, None, False)),
     ([], "openai_compat", False, Decision(False, None, None, False)),
     # Section 3: the kinds.
     *[(BLOCKED, kind, False, Decision(True, None, UNKNOWN, False))

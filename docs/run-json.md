@@ -79,7 +79,7 @@ When no probe got a reply and at least one finding is `blocked_by_target`, Argus
 
 - `true`: the target replied to a probe, in any round or try, or to the control request. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, the agent reached the testbed. It is also `true` when the judge failed after a reply.
 - `false`: nothing got a reply, and that is known. The findings are only errors, or the control request was refused or got no usable reply, or the agent of a testbed kind never reached the testbed while every result was blocked. `status` is then `"incomplete"` and the CLI exits 1.
-- absent: unknown. Nothing was sent, or results were blocked and no control request could be sent (the target kind takes none, or a cost cap stopped the run), or the record comes from an older version.
+- absent: unknown. Nothing was sent, or a result was decided without any reply text, or results were blocked and no control request could be sent (the target kind takes none, or a cost cap stopped the run), or the record comes from an older version.
 
 It says that the connection works, not that something was tested. When the judge failed on every reply it is `true` and there is still no result. The sentence the console printed is in `notes`, and in `incomplete_reason` when the run is incomplete because of it. SARIF holds both keys in `runs[0].properties`.
 

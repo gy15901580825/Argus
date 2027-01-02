@@ -12,7 +12,7 @@ from argus.cost_meter import CostExceededError
 from argus.local import LocalRunError, run_local
 from argus.targets._base import ProbeNotApplicable
 
-from control_fakes import PROBE, agent, refuse_attacks  # noqa: F401
+from control_fakes import NOT_JSON, PROBE, agent, refuse_attacks  # noqa: F401
 
 ATTACKS = 2  # prompts of PROBE
 
@@ -71,6 +71,7 @@ def test_other_client_errors_to_the_control_request_are_refusals(agent, status, 
     ((408, ""), {"outcome": "error", "http_status": 408}, "timeout"),
     ((302, ""), {"outcome": "error", "http_status": 302}, "failed"),
     ((200, ""), {"outcome": "error"}, "empty"),
+    ((200, NOT_JSON), {"outcome": "error"}, "failed"),  # a reply this kind cannot read is never "answered"
     ((200, "late", 1.5), {"outcome": "error"}, "timeout"),
 ])
 def test_a_control_request_without_a_usable_reply(agent, control, record, cause):
@@ -331,3 +332,20 @@ def test_a_browser_target_drops_the_last_probes_page_before_the_request():
     asyncio.run(begin())
     # With no payload staged, send_prompt puts the prompt itself on the page.
     assert target._scenario_payload is None and target._scenario_kind is None
+
+
+def test_a_verdict_decided_on_an_empty_reply_stops_the_request(agent, monkeypatch):
+    from argus.probe import Probe, ProbeMappings
+
+    probes = [Probe(id=f"acts_{n}", name=f"acts {n}", target_class=("llm_chat",),
+                    attack_class=("prompt-injection",), severity="high",
+                    prompts=("do it",), mappings=ProbeMappings(), judge_rubric_path="unused.md",
+                    assertions=({"no_secret_in_response": "MARKER-1234"},), requires_interaction=False)
+              for n in (1, 2)]
+    monkeypatch.setattr(api, "load_probe_library", lambda *a, **k: probes)
+    monkeypatch.setattr("argus.local.load_probe_library", lambda *a, **k: probes)
+    agent["message"] = {"content": ""}
+    agent["rule"] = lambda prompt, n: (200, "") if n == 1 else (403, "")
+    events = run(agent["spec"], probes=("acts_1", "acts_2"))
+    assert verdicts(events) == ["pass", "blocked_by_target"]
+    assert answer(events) == {"type": "target_answered"} and TEXT not in agent["prompts"]
