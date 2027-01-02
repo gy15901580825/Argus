@@ -696,7 +696,7 @@ A target that answers HTTP 403 or 400 to every prompt looks like a target that r
 |---|---|---|
 | every result was blocked, and the request was answered | `The target refused every attack but answered a harmless request.` | 0 |
 | every result was blocked, and the request was refused (blocked again, or any other HTTP 4xx except 408 and 429) | `The target refused every test and a harmless request too. Check its key, the model name and the request format, or the target may have blocked this client after the attacks.` | 1 |
-| every result was blocked, and the request got no usable reply | `Nothing was tested. The target refused the tests, and a harmless request timed out. Run the scan again.` In place of `timed out` it can say `was rate limited` (HTTP 429), `got a server error (HTTP 503)`, `could not connect`, `got an empty reply` or `failed`. | 1 |
+| every result was blocked, and the request got no usable reply | `Nothing was tested. The target refused the tests, and a harmless request timed out. Run the scan again.` In place of `timed out` it can say `was rate limited` (HTTP 429; a version 2 `transport` that stops on 429, the default, says `failed`), `got a server error (HTTP 503)`, `could not connect`, `got an empty reply` or `failed`. | 1 |
 | blocked results and errors, and the request was answered | `The target answered a harmless request, so the connection works. N of M results were not tested.` | 1, because of the errors |
 | blocked results and errors, and the request was refused or got no usable reply | `Nothing was tested. The target refused a harmless request too. ...` or `Nothing was tested. A harmless request timed out. Run the scan again.` | 1 |
 | only errors | No request is sent. The run is incomplete as before. | 1 |
