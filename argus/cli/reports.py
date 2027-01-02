@@ -350,6 +350,10 @@ def render_sarif(run: dict, *, target_path: str | None = None) -> str:
     coverage = run.get("coverage")
     if coverage:
         sarif_run["properties"]["coverage"] = coverage
+    # Whether the target answered at all, and the one harmless request that may have been sent to find out.
+    for key in ("control_request", "target_answered"):
+        if key in run:
+            sarif_run["properties"][key] = run[key]
     # Channel observations and other facts remain useful when a probe is not an alert.
     non_alert_notes = [
         {"probe_id": f["probe_id"], "verdict": f.get("verdict"), "notes": notes}

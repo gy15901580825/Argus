@@ -232,6 +232,8 @@ async def run_local(
     normal_requests: ordinary prompts sent after the probes; each yields one
     {"type": "normal_request", "index": int, "request": str, "repeats": list} event, which is not a finding.
 
+    A run that finishes ends with a {"type": "target_answered"} event before coverage (argus/control_request.py).
+
     secret_values: values the caller masks in its report; an action record is masked with them before the judge reads it.
     """
     req, cfg, anthropic_api_key, skipped, warnings, judged, estimate, judge_normal = _prepare(
@@ -306,7 +308,13 @@ async def run_local(
             if finding.get("type") == "browser_network":
                 browser_network = finding["browser_network"]
                 continue
-            if finding.get("type") not in {"target_cleanup", "deep_run", "normal_request"}:
+            if finding.get("type") == "target_answered":
+                # It closes the findings, so the pairs held back until now go out first.
+                annotate_pairs(paired_findings)
+                for held in paired_findings:
+                    yield held
+                paired_findings.clear()
+            if finding.get("type") not in {"target_cleanup", "deep_run", "normal_request", "target_answered"}:
                 emitted.append(finding)
             if finding.get("probe_id", "").split("::", 1)[0] in paired_ids:
                 paired_findings.append(finding)

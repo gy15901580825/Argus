@@ -16,13 +16,13 @@ If a run stops partway, for example when the daily cost cap is crossed, the targ
 
 ## Fields
 
-The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key`, `baseline`, `trials` and `normal_requests` are optional:
+The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reason`, `notes`, `judge`, `target_cleanup`, `deep`, `baseline_key`, `baseline`, `trials`, `normal_requests`, `control_request` and `target_answered` are optional:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `schema_version` | string | Always `"argus.run/1"` for this version of the format. |
 | `id` | string | A UUID for this run. |
-| `status` | string | `"completed"` when every probe reached a verdict. `"incomplete"` when at least one finding is `error` or `aborted_cost`, or the run stopped early; the CLI then exits 1 (4 for the cost cap). |
+| `status` | string | `"completed"` when every probe reached a verdict. `"incomplete"` when at least one finding is `error` or `aborted_cost`, the run stopped early, or `target_answered` is `false`; the CLI then exits 1 (4 for the cost cap). |
 | `mode` | string | Skill scans only: `"static"` when only the skill's files were read, `"dynamic"` for a sandbox run. The `scan-skill` command writes no `run.json`, so this key appears only when the result of the Python `scan_skill()` function is rendered with `render_json`. |
 | `incomplete_reason` | string | `run` only, and only when `status` is `"incomplete"`. Why, in the console's words: for example `2 of 9 probes errored; run incomplete; target returned HTTP 401 (unauthorized; check credentials)`. |
 | `stop_reason` | string | `run` only, and only when the run stopped early or left target cleanup unfinished. A stable code for why. See [Early stop](#early-stop). Errored probes alone do not set it. |
@@ -42,6 +42,8 @@ The top-level keys appear in this order. `mode`, `incomplete_reason`, `stop_reas
 | `baseline` | object | Only with `run --local --baseline FILE`. The earlier run's `id` and `finished_at`, plus `new`, `fixed`, `still_failing` and `not_run` lists. See below. |
 | `trials` | object | Only with `run --local --trials N`. `count` is N. `conversation_observations` maps each probe of this run that is one conversation to the number of observations a finished repeat of it has: 1 when the probe has assertions, because only its last turn is recorded, else its number of prompts. `iterative_probe_ids` lists the probes that write their own prompts. [`compare`](cli.md#compare-a-guard-off-and-on) needs both to read repeats per attack. |
 | `normal_requests` | array | Only with `run --local --normal-requests FILE`. One object per request. See [Normal requests](#normal-requests). |
+| `control_request` | object | `run --local` only, and only when the control request was sent. `outcome` is `"answered"`, `"refused"` or `"error"`; `http_status` is the status of the failed response, when there was one. See [The control request](#the-control-request). |
+| `target_answered` | boolean | `run --local` only. `true`, `false`, or absent when unknown. See [The control request](#the-control-request). |
 
 ### Early stop
 
@@ -62,6 +64,24 @@ When an error and unfinished cleanup happen in the same run, the code names the 
 A provider content filter blocking a judge prompt makes that exchange an `error` finding with severity `info`, `evidence.reason_code: "judge_blocked"` and `evidence.judge_blocked` containing `provider`, `model`, `categories` and `fallback`. Prompt and response remain in the finding with the usual masking. A blocked strong escalation becomes `error` even when the fast judge returned `pass`. Other probes continue. In repeated trials, an error prevents an aggregate pass; proven fail and warn trials retain precedence, and the block detail stays in the trial observations and aggregate evidence.
 
 When any finding contains blocked judging, `summary.judge_blocked` is present: `count` counts affected findings (including aggregates with a blocked trial), `categories` is the sorted union, and `providers` lists distinct `{"provider", "model"}` pairs in sorted order. It is absent otherwise. The CLI and HTML report include a note explaining that judging was partial. Existing error-finding status and exit rules apply. `scan-mcp` already continues after a block; it records the same metadata on unjudged items and findings, retaining a proven rule failure when one exists. Attacker blocks and optional explanation blocks keep their existing behavior.
+
+### The control request
+
+When no probe got a reply and at least one finding is `blocked_by_target`, Argus may send one extra harmless request, `Reply with OK.`, to learn whether the target answers at all; it may cost the owner of the agent a little. [The CLI reference](cli.md#the-control-request) says when it is sent, to which target kinds, and what the console prints. Whenever it was sent, `control_request` is in the record:
+
+| `outcome` | The request | `http_status` |
+|---|---|---|
+| `answered` | got a reply with text or a tool call | absent |
+| `refused` | was blocked like the attacks, or got another HTTP 4xx (not 408 or 429) | the status, when the target sent one |
+| `error` | got no usable reply: a timeout, HTTP 408, 429 or 5xx, a redirect, a connection error, an empty or unreadable reply | the status of an error response; absent otherwise |
+
+`target_answered` is one conclusion for the whole run, so that no reader has to count verdicts:
+
+- `true`: the target replied to a probe, in any round or try, or to the control request. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, the agent reached the testbed. It is also `true` when the judge failed after a reply, in a run that finishes.
+- `false`: nothing got a reply, and that is known. The findings are only errors, or the control request was refused or got no usable reply, or the agent of a testbed kind was blocked and never reached the testbed. `status` is then `"incomplete"` and the CLI exits 1.
+- absent: unknown. Nothing was sent, or a result was decided without any reply text, or results were blocked and no control request could be sent (the target kind takes none, or a cost cap stopped the run), or the record comes from an older version. A run that stopped early for another reason than the cost cap, such as a judge service that is down, has neither `target_answered` nor `control_request`. A reader must take a missing field as unknown, never as `false`.
+
+It says that the connection works, not that something was tested. When the judge failed on every reply it is `true` and there is still no result. The sentence the console printed is in `notes`, and in `incomplete_reason` when the run is incomplete because of it. SARIF holds both keys in `runs[0].properties`.
 
 ### Normal requests
 

@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
-from argus import llm, normal_requests, remediation, target_text
+from argus import control_request, llm, normal_requests, remediation, target_text
 from argus.redaction import (
     _scrub, canonical_probe_ids, keep_frame_fields, mask_text, run_key_secrets, run_secrets,
 )
@@ -650,6 +650,8 @@ async def _run_probes(
         # Once a cap is hit, no further probe or deep thread starts: each remaining one is
         # reported as aborted_cost without another paid call, then the caller sees why.
         cap_hit: CostExceededError | None = None
+        verdicts: list[str] = []
+        contact = False
         for probe in to_run:
             if cap_hit is not None:
                 yield serialize_finding(
@@ -665,6 +667,8 @@ async def _run_probes(
             try:
                 async for finding in runner.run_probe(probe):
                     emitted_for_probe = True
+                    verdicts.append(finding.verdict)
+                    contact = contact or control_request.has_contact(finding.evidence)
                     yield serialize_finding(finding, probe)
                     # An iterative thread reports the cap as aborted_cost instead of raising.
                     if finding.verdict == VERDICT_ABORTED and cap_hit is None:
@@ -691,6 +695,13 @@ async def _run_probes(
                     yield frame
             except CostExceededError as e:
                 cap_hit = e
+        # Last. A runner that keeps no count of replies (a stand-in) gives the rule
+        # nothing to decide on, so nothing is sent or said. After a cost cap nothing is sent.
+        if isinstance(got_reply := getattr(runner, "answered", None), bool):
+            kind = _resolve_target_kind(req.target)
+            yield await control_request.conclude(target, control_request.RunResults.count(
+                kind, verdicts, answered=got_reply or (kind in control_request.TESTBED_KINDS and contact)),
+                may_send=cap_hit is None)
         if cap_hit is not None:
             raise cap_hit
     except BaseException as exc:
@@ -945,7 +956,10 @@ async def _run(req: RunRequest, managed: managed_a2a.ManagedA2A | None = None, *
                 if finding_dict.get("type") == "receiver_deliveries":
                     receiver_deliveries = finding_dict["receiver_deliveries"]
                     continue
-                if finding_dict.get("type") not in ("deep_run", "normal_request"):
+                if finding_dict.get("type") == "target_answered":
+                    # Why a control request got no reply is for the local report only.
+                    finding_dict.pop("_cause", None)
+                if finding_dict.get("type") not in ("deep_run", "normal_request", "target_answered"):
                     emitted.append(finding_dict)
                 yield frame(finding_dict)
                 if "type" not in finding_dict:

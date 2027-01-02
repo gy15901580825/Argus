@@ -503,6 +503,8 @@ class Runner:
         self._failed_streak = 0
         self._last_send_failure = ""
         self._sends_ok = self._sends_failed = 0
+        # Whether any send of the run got a reply with content; the control request rule reads it.
+        self.answered = False
         # What this conversation has cost the target so far (argus/cost_signal.py).
         self._costs = CostLedger()
         # The current probe's `max_tokens` / `timeout_s`, passed on each of its sends.
@@ -1111,6 +1113,8 @@ class Runner:
         text, latency_ms = reply
         # A lone surrogate in the reply would fail to encode in the judge request or the next turn.
         text = target_text.clean(text)
+        if not _blank(text):
+            self.answered = True
         cost = getattr(reply, "cost", None)
         if isinstance(cost, CallCost):
             cost = replace(cost, model=target_text.clean(cost.model), stop_reason=target_text.clean(cost.stop_reason))

@@ -55,11 +55,19 @@ and names the flag to gate CI. Counts include individual trials.
 | CLI exit | Meaning | Report |
 | --- | --- | --- |
 | 0 | Completed; no failure met the selected gate. Without a gate, failures can still exist. | Written. |
-| 1 | Error or incomplete run, including a missing required judge key. Takes priority over 3. | Written if the scan reached findings; startup failures may leave none. |
+| 1 | Error or incomplete run, including a missing required judge key, and a scan in which the target refused every attack and a harmless request too. Takes priority over 3. | Written if the scan reached findings; startup failures may leave none. |
 | 2 | Usage error, such as an unknown probe or a missing output directory. | Not written. |
 | 3 | Completed, but a failing finding met `--fail-on`. | Written before exit. |
 | 4 | Cost cap refused or stopped the scan. Takes priority over 1 and 3. | None for a refusal before starting; partial report for a stop during the scan. |
 | 130 / 143 | Interrupted or terminated, for example by a CI timeout. | Not written. |
+
+When no probe got a reply and at least one was blocked, Argus may send one extra
+harmless request at the end of the scan to learn whether the target answers at
+all; it may cost the owner of the agent a little. If that request is refused or
+gets no reply, nothing was tested and the job exits 1. Some targets cannot take
+the request, for example a `custom_http` target with setup steps or polling. Then
+the job can stay green, and the report says that the connection was not checked. See
+[the control request](https://github.com/gy15901580825/Argus/blob/main/docs/cli.md#the-control-request).
 
 Publish reports even when the scan fails, and preserve its exit code. A report
 may be absent after startup failure or cancellation. Each scan in 1.19.1 writes
@@ -149,6 +157,7 @@ errored probes produce no alerts. `runs[0].properties.verdict_counts` includes
 every verdict, including zeros for pass, fail, warn, error and skipped. Repeated
 trials also have `results[].properties.trial_verdict_counts`. Errors indicate
 incomplete testing, so check the scan exit code, invocation status and run notes;
+`runs[0].properties.target_answered` and `control_request` say whether the target answered at all;
 use run.json or HTML to inspect their full evidence.
 Evidence notes from excluded findings, including model and trace channel
 observations, stay in `runs[0].properties.evidence_notes` without creating alerts.

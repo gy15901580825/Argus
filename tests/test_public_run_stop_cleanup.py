@@ -160,12 +160,13 @@ def test_real_http_cleanup_in_existing_payloads_and_secret_bytes(engine, server,
     assert (target.closes, target.reads) == (1, 1)
     if mode == 'normal':
         assert [(event, payload.get('type', 'finding')) for event, payload in stream] == [
-            *[(None, 'finding'), (None, 'cost')] * 5, (None, 'coverage'), ('end', 'finding')]
+            *[(None, 'finding'), (None, 'cost')] * 5, (None, 'target_answered'), (None, 'coverage'), ('end', 'finding')]
         payload = stream[-2][1]
         assert payload['summary']['total'] == 5
     else:
         count = 1 if mode == 'quota' else 5
-        assert [event for event, _ in stream] == [None] * 2 * count + ['error']
+        # The probes of close_stop all finish, so its stream has the target answered frame; quota stops before.
+        assert [event for event, _ in stream] == [None] * (2 * count + (mode == 'close_stop')) + ['error']
         payload = stream[-1][1]
         assert payload['type'] == 'TargetRunStopped'
         assert ('quota' if mode == 'quota' else 'close_limit') in payload['detail']
@@ -362,6 +363,7 @@ async def test_close_after_final_cleanup_yield_does_not_read_again(engine):
     generator = api._run_probes(req, '')
     for _ in range(5):
         assert (await generator.__anext__())['verdict'] == 'pass'
+    assert (await generator.__anext__())['type'] == 'target_answered'
     assert (await generator.__anext__())['type'] == 'target_cleanup'
     await generator.aclose()
     await generator.aclose()

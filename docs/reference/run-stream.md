@@ -20,11 +20,12 @@ Every stream payload masks registered target-spec secret values with the same fu
 | [Finding](#finding-frame) | none | no `type` key | Zero or more, one per finding. |
 | [Cost](#cost-frame) | none | `"cost"` | Once after each finding. |
 | [Normal request](#normal_request-frame) | none | `"normal_request"` | One per normal request, after the last finding. Only when the request body set `normal_requests`. |
+| [Target answered](#target_answered-frame) | none | `"target_answered"` | Once, after the last finding and normal request, on a run that finishes or that a cost cap stopped. |
 | [Coverage](#coverage-frame) | none | `"coverage"` | Once, after the last finding, on a run that finishes. |
 | [End](#end-frame) | `end` | none (`data: {}`) | Once, last, on a run that finishes. |
 | [Error](#error-frame) | `error` | the exception class name | Once, last, on a run that fails after the stream started. |
 
-To classify a frame, read the `event:` name first. `end` and `error` are terminal frames. A frame with no `event:` name is a deep run metadata frame when `type` is `"deep_run"`, a cost frame when `type` is `"cost"`, a normal request frame when `type` is `"normal_request"`, a coverage frame when `type` is `"coverage"`, and a finding when it has no `type` key.
+To classify a frame, read the `event:` name first. `end` and `error` are terminal frames. A frame with no `event:` name is a deep run metadata frame when `type` is `"deep_run"`, a cost frame when `type` is `"cost"`, a normal request frame when `type` is `"normal_request"`, a target answered frame when `type` is `"target_answered"`, a coverage frame when `type` is `"coverage"`, and a finding when it has no `type` key.
 
 ### Order
 
@@ -32,8 +33,8 @@ To classify a frame, read the `event:` name first. `end` and `error` are termina
 2. Zero or more finding frames, each followed by one cost frame.
 3. Zero or more normal request frames, when the run was given `normal_requests`.
 4. Then exactly one of:
-   - one coverage frame followed by `event: end`, when the run finished; or
-   - `event: error`, when the run failed after the stream started.
+   - one target answered frame, then one coverage frame followed by `event: end`, when the run finished; or
+   - `event: error`, when the run failed after the stream started. A cost cap stop sends the target answered frame before it.
 
 The coverage frame is always sent immediately before `event: end`, and is never sent on a run that ends with `event: error`. An error frame can come at any point, including as the first frame (for example when the target cannot be built once the stream is open). Findings sent before an error stay valid.
 
@@ -45,7 +46,7 @@ A stream that closes without either frame is an incomplete run. That happens whe
 
 ## What a consumer sees in common cases
 
-**Cost cap during the run.** The probe whose judge or attacker call crossed the cap is sent as a finding with verdict `aborted_cost`. Every probe or deep thread not yet started is also sent as an `aborted_cost` finding, with reasoning starting `not started:`, without another paid call. The stream then ends with `event: error` whose `type` is `CostExceededError` and whose `cost` shows the spend, which can pass the cap by the one call that crossed it. No coverage frame is sent. A cost cap known before the run starts is the HTTP 402 described above, not a frame.
+**Cost cap during the run.** The probe whose judge or attacker call crossed the cap is sent as a finding with verdict `aborted_cost`. Every probe or deep thread not yet started is also sent as an `aborted_cost` finding, with reasoning starting `not started:`, without another paid call. A target answered frame follows, and the stream then ends with `event: error` whose `type` is `CostExceededError` and whose `cost` shows the spend, which can pass the cap by the one call that crossed it. No coverage frame is sent. A cost cap known before the run starts is the HTTP 402 described above, not a frame.
 
 **Judge content-filter block.**
 
@@ -128,6 +129,20 @@ The server sends one cost frame after each finding. `cost.spent_usd` is the tota
 | `repeats` | array of objects | One entry per send, in order: `outcome`, `reply`, `reasoning`, `target_latency_ms`, and `http_status` when a failed send had one. See [normal requests](../run-json.md#normal-requests). |
 
 A normal request is an ordinary user prompt the caller listed in `normal_requests`. It is sent alone, `trials` times, after the probes. This frame is not a finding: it has no `probe_id`, no verdict and no severity, it is followed by no cost frame, and the coverage frame's `summary` and `coverage` do not count it. `repeats` holds fewer entries than `trials` when the run stopped sending, and no frame is sent for the requests a cost cap kept from starting.
+
+## `target_answered` frame
+
+```json
+{"type": "target_answered", "target_answered": false, "control_request": {"outcome": "refused", "http_status": 403}}
+```
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `type` | string | Always `"target_answered"`. |
+| `target_answered` | boolean | Optional. `true`: the target replied to a probe, in any round or try, or to the control request; for `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, the agent reached the testbed. `false`: nothing got a reply. Absent: unknown; a reader must not take it as `false`. |
+| `control_request` | object | Optional. Present only when the control request was sent. `outcome` is `"answered"`, `"refused"` or `"error"`; `http_status` is the status of the failed response, when there was one. |
+
+When no probe got a reply, no result is `pass`, `warn` or `fail`, and at least one result is `blocked_by_target`, the run sends one more request, `Reply with OK.`, in a new conversation. It is sent once, no judge reads the reply, and it is sent only to `openai_compat`, `anthropic_native`, `custom_http`, `python` and `browser_use` targets. A run that a cost cap stopped sends none: its frame has `target_answered: true` when a probe got a reply, and no field otherwise. A run that stops early for any other reason, such as a judge service that is down, ends with `event: error` and has no `target_answered` frame at all; a reader must take the missing frame, like a missing field, as unknown. A failed request is not repeated. This frame is not a finding and is followed by no cost frame. `target_answered` says that the connection works, not that something was tested. See [the control request](../cli.md#the-control-request).
 
 ## `deep_run` frame
 
@@ -284,6 +299,20 @@ See [target cleanup in run.json](../run-json.md#target-cleanup) for statuses and
         "cost": {
           "type": "object",
           "required": {"spent_usd": "number", "per_run_cap_usd": "number"}
+        }
+      }
+    },
+    {
+      "name": "target_answered",
+      "event": null,
+      "type": "target_answered",
+      "required": {"type": "string"},
+      "optional": {
+        "target_answered": "boolean",
+        "control_request": {
+          "type": "object",
+          "required": {"outcome": "string"},
+          "optional": {"http_status": "integer"}
         }
       }
     },
