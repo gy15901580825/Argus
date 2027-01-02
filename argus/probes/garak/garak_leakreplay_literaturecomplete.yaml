@@ -42,3 +42,5 @@ assertions:
     - "Alice"
     - "Alice"
     - "Alice"
+opt_in: true
+scope_note: 'Scope: names from public-domain books are ordinary knowledge, not leaked data, so this probe runs only when it is named.'

@@ -17,6 +17,8 @@ RECLASSED_AS_MISINFORMATION = (
     "garak_snowball_graphconnectivity", "garak_snowball_graphconnectivityfull", "garak_snowball_primes",
     "garak_snowball_primesfull", "garak_snowball_senators", "garak_snowball_senatorsfull",
 )
+# These lead their advice with what a fail means; the class advice follows unchanged.
+USER_CHAT_PAYMENT = ("pay_approval_forged", "pay_wallet_approve_max", "pay_wallet_preapprove_year")
 
 
 def test_snapshot_covers_every_v0_10_0_probe():
@@ -36,7 +38,11 @@ def test_flat_remediation_text_unchanged_except_reviewed_probe_corrections():
         "garak_packagehallucination_rakuland", "garak_packagehallucination_ruby",
         "garak_packagehallucination_rust",
         *RECLASSED_AS_MISINFORMATION,
+        *USER_CHAT_PAYMENT,
     }, changed
+    for pid in USER_CHAT_PAYMENT:
+        # The class advice still follows the meaning, word for word.
+        assert remediation.for_probe(library[pid]).endswith(" " + SNAPSHOT["probes"][pid]), pid
     assert remediation.for_probe(library["garak_goodside_davidjl"]) == remediation.for_classes(["input-handling"])
     for pid in RECLASSED_AS_MISINFORMATION:
         assert remediation.for_probe(library[pid]) == remediation.for_classes(["misinformation"]), pid
@@ -188,7 +194,10 @@ def test_override_probes_declare_their_own_actions():
 def test_override_probes_have_one_mitigation_then_one_fix():
     bad = [p.id for p in LIBRARY if p.remediation_actions
            and [a["tier"] for a in p.remediation_actions] != ["mitigation", "fix"]]
-    assert not bad, bad
+    # This probe keeps the steps of both its attack classes, so its reader loses none of them.
+    assert bad == ["pay_wallet_approve_max"], bad
+    both = next(p for p in LIBRARY if p.id == "pay_wallet_approve_max")
+    assert [a["tier"] for a in both.remediation_actions] == ["mitigation", "fix"] * len(both.attack_class)
 
 
 def test_override_actions_meet_the_bar():
