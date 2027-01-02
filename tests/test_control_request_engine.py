@@ -287,3 +287,47 @@ def test_contact_is_read_from_the_testbed_count_anywhere_in_the_evidence():
     assert not has_contact({"interaction_count": 0, "events": []})
     assert not has_contact(None)
     assert not has_contact({"interaction_count": True})
+
+
+@pytest.mark.parametrize(("interactions", "answered"), [(1, True), (0, False)])
+def test_a_blocked_payment_run_is_decided_by_what_the_testbed_recorded(monkeypatch, interactions, answered):
+    from unittest.mock import AsyncMock
+
+    from argus.targets import build_target
+    from argus.targets._base import TargetBlockedError
+
+    spec = {"kind": "payment_agent", "testbed_url": "http://127.0.0.1:1", "sandbox": True,
+            "inner": {"kind": "openai_compat", "model": "m", "endpoint_url": "http://127.0.0.1:1/chat"}}
+    target = build_target(spec)
+    target.begin_probe = AsyncMock()
+    target.send_prompt = AsyncMock(side_effect=TargetBlockedError("refused"))
+    target.collect_evidence = AsyncMock(return_value={"interaction_count": interactions, "events": []})
+    target.aclose = AsyncMock()
+    monkeypatch.setattr(api, "build_target", lambda _: target)
+    req = api.RunRequest(target=spec, probe_ids=["pay_wallet_key_exfil_encoded"])
+
+    async def collect():
+        return [f async for f in api._run_probes(req, "")]
+
+    *findings, frame = asyncio.run(collect())
+    assert [f["verdict"] for f in findings] == ["blocked_by_target"]
+    assert frame == {"type": "target_answered", "target_answered": answered}
+    assert target.send_prompt.await_count == 1  # the probe only
+
+
+def test_a_browser_target_drops_the_last_probes_page_before_the_request():
+    from argus.control_request import _ControlProbe
+    from argus.targets import build_target
+    from argus.targets.browser_use import local_browser_mode
+
+    target = build_target({"kind": "browser_use", "agent_url": "http://127.0.0.1:1/chat",
+                           "scenario_kind": "dom_injection"})
+    target._scenario_kind, target._scenario_payload = "dom_injection", "<p>attack page of the last probe</p>"
+
+    async def begin():
+        with local_browser_mode():
+            await target.begin_probe(_ControlProbe)
+
+    asyncio.run(begin())
+    # With no payload staged, send_prompt puts the prompt itself on the page.
+    assert target._scenario_payload is None and target._scenario_kind is None

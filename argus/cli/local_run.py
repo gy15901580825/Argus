@@ -16,6 +16,7 @@ import click
 
 from argus_transport.cleanup import run_error_detail
 
+from argus import control_request
 from argus.coverage import build_summary
 from argus.judge_blocks import block_note
 from argus.cli import reports, run_json
@@ -69,6 +70,8 @@ class LocalRunResult(NamedTuple):
     exit_code: int = 0
     target_cleanup: dict | None = None
     baseline: dict | None = None
+    # What the control request rule says about this run, for the console; in the report's notes too.
+    control_note: str | None = None
 
 
 def run_local_and_render(
@@ -370,7 +373,16 @@ def _run_and_render(
         stop_code = "cleanup_unfinished"
 
     incomplete = [line.strip() for line in incomplete_lines(findings, stop_reason)]
+    # Every attack refused: what the engine's last frame says about whether the target answers at all.
+    decision = control_request.from_frame(
+        spec.get("kind", "openai_compat"), [f.get("verdict") for f in findings], answer) if answer is not None else None
+    control_note = decision.sentence if decision is not None else None
+    not_tested = decision is not None and decision.not_tested
+    if control_note and not_tested:
+        incomplete.append(control_note)
     notes = list(incomplete)
+    if control_note and not not_tested:
+        notes.append(control_note)
     if note := block_note(build_summary(findings)):
         click.echo(run_json.mask_text(note, run_json.run_secrets(spec, secret_values)))
     if warning := blocked_warning(findings):
@@ -403,13 +415,16 @@ def _run_and_render(
         # From the requested list, so a request the run never reached is still on record, with no repeats.
         run["normal_requests"] = [{"request": text, "repeats": normal_repeats.get(index, [])}
                                   for index, text in enumerate(normal_requests)]
+    for key in ("control_request", "target_answered"):
+        if answer is not None and key in answer:
+            run[key] = answer[key]
     comparison = compare_baseline(baseline_run, findings) if baseline_run is not None else None
     if comparison is not None:
         run["baseline"] = comparison
-        exit_code = (run_exit_code(findings, stopped_by, None)
+        exit_code = (run_exit_code(findings, stopped_by, None, not_tested=not_tested)
                      or run_exit_code(new_failure_findings(comparison), None, fail_on))
     else:
-        exit_code = run_exit_code(findings, stopped_by, fail_on)
+        exit_code = run_exit_code(findings, stopped_by, fail_on, not_tested=not_tested)
     # SARIF's exitCode; render_json leaves it out of run.json.
     run["exit_code"] = exit_code
     if incomplete:
@@ -427,6 +442,7 @@ def _run_and_render(
             exit_code,
             target_cleanup,
             comparison,
+            control_note,
         )
     # Same scrub as run.json, so no format can leak what another one masks.
     render = {
@@ -443,4 +459,5 @@ def _run_and_render(
         exit_code,
         target_cleanup,
         comparison,
+        control_note,
     )

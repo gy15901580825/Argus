@@ -112,14 +112,17 @@ def blocked_warning(findings: list[dict]) -> str | None:
     return f"{every} probe was blocked with HTTP {code}; check the request format"
 
 
-def run_exit_code(findings: list[dict], stopped_by: Exception | None, fail_on: str | None) -> int:
+def run_exit_code(findings: list[dict], stopped_by: Exception | None, fail_on: str | None,
+                  *, not_tested: bool = False) -> int:
     """The exit code of `run --local`: 4 cost cap, 1 incomplete, 3 --fail-on hit, else 0.
 
     One function for sys.exit and the SARIF exitCode, so the two cannot disagree.
+    `not_tested`: every attack was refused and nothing shows the target answers at all
+    (argus/control_request.py); such a run is incomplete.
     """
     if getattr(stopped_by, "code", None) == "cost" or hit_cost_cap(findings):
         return 4
-    if incomplete_lines(findings, "stopped" if stopped_by is not None else None):
+    if not_tested or incomplete_lines(findings, "stopped" if stopped_by is not None else None):
         return 1
     if fail_on is not None and findings_at_or_above(findings, fail_on):
         return 3

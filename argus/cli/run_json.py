@@ -105,5 +105,7 @@ def render_json(run: dict, secret_values: Iterable[str] = (), include_notes: boo
         **({"baseline": plain["baseline"]} if "baseline" in plain else {}),
         **({"trials": plain["trials"]} if "trials" in plain else {}),
         **({"normal_requests": plain["normal_requests"]} if "normal_requests" in plain else {}),
+        **({"control_request": plain["control_request"]} if "control_request" in plain else {}),
+        **({"target_answered": plain["target_answered"]} if "target_answered" in plain else {}),
     }
     return json.dumps(record, indent=2, ensure_ascii=False)

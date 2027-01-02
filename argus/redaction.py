@@ -550,7 +550,8 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
                 "finished_at": _timestamp, "coverage": coverage, "baseline_key": _HEX32,
                 "target_spec": {"kind": _SLUG}, "target_cleanup": cleanup,
                 "trials": {"iterative_probe_ids": probe_id},
-                "normal_requests": [{"repeats": repeats}]},
+                "normal_requests": [{"repeats": repeats}],
+                "control_request": {"outcome": w["control_outcome"]}},
     }
 
 

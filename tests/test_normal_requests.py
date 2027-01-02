@@ -160,12 +160,12 @@ def test_a_run_without_the_new_options_writes_the_same_keys_as_before(tmp_path, 
     _, out = scan(tmp_path, agent, "plain", requests=(), trials=None)
     record = json.loads(out.read_text())
     assert list(record) == ["schema_version", "id", "status", "started_at", "finished_at", "argus_version",
-                            "target_spec", "coverage", "summary", "findings", "notes", "judge", "baseline_key"]
+                            "target_spec", "coverage", "summary", "findings", "notes", "judge", "baseline_key", "target_answered"]
     assert not any(c["probe_name"] == "normal request" for c in FakeJudge.calls)
     assert all("normal" not in line for line in agent["prompts"])
     # --trials alone adds the one key `compare` needs, after every existing key.
     _, out = scan(tmp_path, agent, "trials", requests=(), trials=2)
-    assert list(json.loads(out.read_text()))[-2:] == ["baseline_key", "trials"]
+    assert list(json.loads(out.read_text()))[-3:] == ["baseline_key", "trials", "target_answered"]
 
 
 def test_secrets_in_a_normal_request_and_its_reply_are_masked(tmp_path, agent, monkeypatch):

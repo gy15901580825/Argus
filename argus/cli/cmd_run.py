@@ -439,6 +439,8 @@ def _run_locally(spec, tokens, per_run_cap, report_format, out_file, fail_on, se
             _echo_masked(getattr(result.stopped_by, "checklist", ()), spec, secret_values)
     incomplete = incomplete_lines(result.findings, result.stop_reason)
     _echo_masked(incomplete, spec, secret_values)
+    if result.control_note:
+        _echo_masked([result.control_note], spec, secret_values)
     _echo_masked(skip_reason_lines(result.findings), spec, secret_values)
     if result.target_cleanup is not None:
         _echo_masked(cleanup_lines(result.target_cleanup), spec, secret_values)

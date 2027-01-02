@@ -121,7 +121,7 @@ def test_single_trial_existing_probe_golden(tmp_path, library, trials):
     record = json.loads(out.read_text())
     if trials is not None:
         # An explicit count is recorded for `compare`; nothing else differs from a run without the flag.
-        assert list(record)[-1] == 'trials'
+        assert list(record)[-2:] == ['trials', 'target_answered']
         assert record.pop('trials') == {'count': 1, 'conversation_observations': {}, 'iterative_probe_ids': []}
     assert normalized(json.dumps(record, indent=2, ensure_ascii=False)).encode() == (Path(__file__).parent / 'fixtures/static-trials-one-run.json').read_bytes()
     assert 'trial_summary' not in json.loads(out.read_text())['findings'][0]['evidence']
