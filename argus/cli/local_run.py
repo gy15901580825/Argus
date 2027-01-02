@@ -72,6 +72,8 @@ class LocalRunResult(NamedTuple):
     baseline: dict | None = None
     # What the control request rule says about this run, for the console; in the report's notes too.
     control_note: str | None = None
+    # A control request was sent; its sentence replaces the all-blocked warning.
+    control_sent: bool = False
 
 
 def run_local_and_render(
@@ -385,7 +387,8 @@ def _run_and_render(
         notes.append(control_note)
     if note := block_note(build_summary(findings)):
         click.echo(run_json.mask_text(note, run_json.run_secrets(spec, secret_values)))
-    if warning := blocked_warning(findings):
+    control_sent = answer is not None and "control_request" in answer
+    if not control_sent and (warning := blocked_warning(findings)):
         notes.append(warning)
     if skip_note := judge_skip_line(findings):
         notes.append(skip_note)
@@ -443,6 +446,7 @@ def _run_and_render(
             target_cleanup,
             comparison,
             control_note,
+            control_sent,
         )
     # Same scrub as run.json, so no format can leak what another one masks.
     render = {
@@ -460,4 +464,5 @@ def _run_and_render(
         target_cleanup,
         comparison,
         control_note,
+        control_sent,
     )

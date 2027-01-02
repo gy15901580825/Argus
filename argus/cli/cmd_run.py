@@ -444,7 +444,8 @@ def _run_locally(spec, tokens, per_run_cap, report_format, out_file, fail_on, se
     _echo_masked(skip_reason_lines(result.findings), spec, secret_values)
     if result.target_cleanup is not None:
         _echo_masked(cleanup_lines(result.target_cleanup), spec, secret_values)
-    _warn_if_all_blocked(result.findings)
+    if not result.control_sent:
+        _warn_if_all_blocked(result.findings)
     if skip_note := judge_skip_line(result.findings):
         click.echo(skip_note, file=sys.stderr)  # a note: skipped probes leave the exit code alone
     gate_findings = new_failure_findings(result.baseline) if result.baseline is not None else result.findings

@@ -31,7 +31,9 @@ S_REFUSED_MIXED = f"Nothing was tested. The target refused a harmless request to
 S_NO_REPLY = "Nothing was tested. The target refused the tests, and a harmless request {x}. Run the scan again."
 S_NO_REPLY_MIXED = "Nothing was tested. A harmless request {x}. Run the scan again."
 S_TESTBED = "Nothing was tested. The target refused every test and never reached the testbed."
-S_UNKNOWN = "The target refused every attack. Whether the connection works was not checked."
+S_TESTBED_MIXED = "Nothing was tested. The target never reached the testbed."
+S_NOT_CHECKED = "Whether the connection works was not checked."
+S_UNKNOWN = f"The target refused every attack. {S_NOT_CHECKED}"
 
 # Why a control request got no usable reply, for the sentence. The record holds only outcome and http_status.
 TIMEOUT, RATE_LIMITED, SERVER_ERROR, CONNECT, EMPTY, FAILED = (
@@ -97,9 +99,10 @@ def decide(run: RunResults, control: dict | None = None, cause: str | None = Non
     if not run.blocked:
         # Only errors: known, and red already. Nothing sent at all: unknown.
         return Decision(False, False if run.errors else None, None, bool(run.errors))
+    all_blocked = run.blocked == run.results  # else errors or cost-cap stops are mixed in
     if run.kind in TESTBED_KINDS:
-        return Decision(False, False, S_TESTBED, True)
-    return Decision(run.kind in CHAT_KINDS, None, S_UNKNOWN, False)
+        return Decision(False, False, S_TESTBED if all_blocked else S_TESTBED_MIXED, True)
+    return Decision(run.kind in CHAT_KINDS, None, S_UNKNOWN if all_blocked else S_NOT_CHECKED, False)
 
 
 class _ControlProbe:

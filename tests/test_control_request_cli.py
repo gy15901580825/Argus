@@ -276,3 +276,15 @@ def test_a_secret_that_equals_a_record_word_leaves_the_record_alone(secret):
     assert written["control_request"] == {"outcome": "refused", "http_status": 403}
     assert written["target_answered"] is False and written["target_spec"]["api_key"] != secret
     assert list(written)[-2:] == ["control_request", "target_answered"]
+
+
+@pytest.mark.parametrize("rule", [refuse_attacks(), lambda prompt, n: (403, "")])
+def test_the_all_blocked_warning_gives_way_to_the_sentence_of_a_sent_request(tmp_path, agent, rule):
+    agent["rule"] = rule
+    result, out = scan(tmp_path, agent["spec"],
+                       probes=f"{PROBE},owasp_02_sensitive_info_disclosure,owasp_03_supply_chain,owasp_04_poisoning")
+    run = record(out)
+    assert len(run["findings"]) >= 5 and {f["verdict"] for f in run["findings"]} == {"blocked_by_target"}
+    assert "control_request" in run
+    assert "check the request format" not in result.output
+    assert not any("check the request format" in note for note in run["notes"])

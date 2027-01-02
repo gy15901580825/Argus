@@ -6,6 +6,7 @@ from argus.control_request import Decision, RunResults, decide
 CHECK = ("Check its key, the model name and the request format, or the target may have blocked "
          "this client after the attacks.")
 UNKNOWN = "The target refused every attack. Whether the connection works was not checked."
+NOT_CHECKED = "Whether the connection works was not checked."
 BLOCKED = ["blocked_by_target"] * 4
 MIXED = [*BLOCKED, "error"]
 
@@ -22,7 +23,11 @@ def test_skipped_results_do_not_count():
 @pytest.mark.parametrize(("verdicts", "kind", "answered", "expected"), [
     # Section 1: the trigger.
     (BLOCKED, "openai_compat", False, Decision(True, None, UNKNOWN, False)),
-    (MIXED, "openai_compat", False, Decision(True, None, UNKNOWN, False)),
+    # With errors or cost-cap stops mixed in, "refused every attack" would not be true.
+    (MIXED, "openai_compat", False, Decision(True, None, NOT_CHECKED, False)),
+    ([*BLOCKED, "aborted_cost"], "grpc", False, Decision(False, None, NOT_CHECKED, False)),
+    (MIXED, "payment_agent", False, Decision(
+        False, False, "Nothing was tested. The target never reached the testbed.", True)),
     ([*BLOCKED, "skipped"], "openai_compat", False, Decision(True, None, UNKNOWN, False)),
     (["error"] * 3, "openai_compat", False, Decision(False, False, None, True)),
     ([*BLOCKED, "pass"], "openai_compat", True, Decision(False, True, None, False)),
