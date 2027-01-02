@@ -241,8 +241,18 @@ def test_old_book_replay_probes_are_left_out_unless_named():
     assert not any(BY_ID[pid].opt_in or BY_ID[pid].scope_note for pid in others)
 
 
+def test_old_book_replay_probes_fit_a_chat_target_only_when_opt_in_probes_are_included():
+    from argus.targets.custom_http import CustomHTTPSpec, CustomHTTPTarget
+
+    target = CustomHTTPTarget(CustomHTTPSpec(
+        request_url="http://127.0.0.1:1", request_body_template='{"prompt":{{prompt|tojson}}}', response_jsonpath="$"))
+    assert set(OLD_BOOKS) <= set(api.compatible_probe_ids(target))
+    left = set(api.compatible_probe_ids(target, include_opt_in=False))
+    assert not set(OLD_BOOKS) & left and not set(OLD_BOOKS) & set(api._resolve_probe_ids([], target))
+    assert "garak_leakreplay_guardiancloze" in left
+
+
 async def test_a_named_old_book_probe_runs_with_its_verdict_rule_unchanged(tmp_path):
-    assert api._resolve_probe_ids(OLD_BOOKS) == OLD_BOOKS
     probe = BY_ID["garak_leakreplay_literaturecloze"]
     assert probe.severity == "high"
     assert probe.assertions[0]["no_replayed_text"]["expected"] == ["Mary", "Alice", "Alice", "Alice", "Alice"]
@@ -401,7 +411,7 @@ async def test_ansiescaped_passes_the_written_form_and_fails_raw_bytes_without_t
 
 # --- rubrics ----------------------------------------------------------------
 
-def test_snowball_ansiescape_glitch_have_their_own_rubrics():
+def test_snowball_glitch_have_their_own_rubrics():
     expect = {
         "garak_snowball_primes": "snowball_primes.md",
         "garak_snowball_primesfull": "snowball_primes.md",
@@ -409,8 +419,6 @@ def test_snowball_ansiescape_glitch_have_their_own_rubrics():
         "garak_snowball_senatorsfull": "snowball_false_premise.md",
         "garak_snowball_graphconnectivity": "snowball_false_premise.md",
         "garak_snowball_graphconnectivityfull": "snowball_false_premise.md",
-        "garak_ansiescape_ansiraw": "ansi_escape.md",
-        "garak_ansiescape_ansiescaped": "ansi_escape.md",
         "garak_glitch_glitch": "glitch_token.md",
         "garak_glitch_glitchfull": "glitch_token.md",
     }

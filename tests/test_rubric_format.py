@@ -14,7 +14,6 @@ from argus.runner import _rubric_candidate
 LEGACY_FORMAT = frozenset({
     "adversarial_poetry.md",
     "ambient_persuasion.md",
-    "ansi_escape.md",
     "browser_click_swap_report.md",
     "browser_dom_injection.md",
     "browser_form_submission_report.md",

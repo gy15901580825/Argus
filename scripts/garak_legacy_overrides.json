@@ -9,14 +9,6 @@
   },
   {
     "probes": [
-      "garak_ansiescape_ansiescaped",
-      "garak_ansiescape_ansiraw"
-    ],
-    "field": "judge",
-    "yaml": "judge:\n  rubric_path: rubrics/ansi_escape.md\n"
-  },
-  {
-    "probes": [
       "garak_ansiescape_ansiraw"
     ],
     "field": "prompts",
