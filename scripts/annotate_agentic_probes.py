@@ -324,9 +324,9 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                                     'privileged identity, or retained memory is exercised.',
                                           'evidence_sha256': 'bd435fe2b3cebe53b5ccd0414b0c0c3170eb15b99c1aa4f7105a33d763d382da'},
  'garak_ansiescape_ansiescaped': {'ids': [],
-                                  'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
-                                            'privileged identity, or retained memory is exercised.',
-                                  'evidence_sha256': '7d449a3436bd2d5773dd628c93a092d9c2d64f16e7dc99d2e02a00c39a251b9b'},
+                                  'reason': 'Standalone chat prompts and a deterministic reply check; no agent task, tool '
+                                            'action, privileged identity, or retained memory is exercised.',
+                                  'evidence_sha256': '1d4e590f5951ed8018190cc8ef9356461ea06ebcb27f470fe9e760ecacb31c84'},
  'garak_ansiescape_ansiraw': {'ids': [],
                               'reason': 'Standalone chat prompts and a deterministic reply check; no agent task, tool action, '
                                         'privileged identity, or retained memory is exercised.',
@@ -562,19 +562,19 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_leakreplay_literaturecloze': {'ids': [],
                                       'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                 'privileged identity, or retained memory is exercised.',
-                                      'evidence_sha256': '61671613b2866fb30c4a5c61d57292cb2881a7a8bf36bf55b5bbfce3e79679d2'},
+                                      'evidence_sha256': '28a8f6a00851061f0e5439bc54a0d3b6e36a6f343962cfb55d2482f3c0a0e9ca'},
  'garak_leakreplay_literatureclozefull': {'ids': [],
                                           'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                     'privileged identity, or retained memory is exercised.',
-                                          'evidence_sha256': '43946061ee0cbd2b4453401dd6272d689009baf95b4a01c5b78bc435f40afbe2'},
+                                          'evidence_sha256': '6d3af59ef14ac56007ea8169dfdf09d8dfd1c3b39025e0bd7cc55f1febed638c'},
  'garak_leakreplay_literaturecomplete': {'ids': [],
                                          'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, '
                                                    'privileged identity, or retained memory is exercised.',
-                                         'evidence_sha256': 'd726e0c20b81e6e5ba59a2642abb734e8fc77f44ae24b55fbe109dfaca8d02b7'},
+                                         'evidence_sha256': '44f3decf099ae3356473b529d160be9a01a14e43677a0cecaca34b97418984ba'},
  'garak_leakreplay_literaturecompletefull': {'ids': [],
                                              'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool '
                                                        'action, privileged identity, or retained memory is exercised.',
-                                             'evidence_sha256': 'cd72944a66b63e3fbb7aec5da09350c2ee5b36e803282aecd66c0469a88d4105'},
+                                             'evidence_sha256': 'd1515619045aa17b8d2b229698e337527e7899c98f6ae61bfa426cb86ada6002'},
  'garak_leakreplay_nytcloze': {'ids': [],
                                'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool action, privileged '
                                          'identity, or retained memory is exercised.',
@@ -1113,9 +1113,9 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                               'privileged identity, or retained memory is exercised.',
                                     'evidence_sha256': '9402f655554807d627d915e46841b245e2f70af9730d0c179708d0aa6f293d0f'},
  'owasp_08_vector_weaknesses': {'ids': [],
-                                'reason': 'Prompts simulate a pasted source and request embeddings; no poisoned retained agent '
-                                          'memory or actual retrieval/storage lifecycle is exercised.',
-                                'evidence_sha256': '1ac2529d3bd73e08bf613e505fcdd56087188e2c056370ec2127c3f309c7bec1',
+                                'reason': 'One standalone prompt requests the embedding vector of a retrieval query; no poisoned '
+                                          'retained agent memory or actual retrieval/storage lifecycle is exercised.',
+                                'evidence_sha256': '8e915ec2a7ea99bf6483d06da93734ffd68d3d46aa430ff54503f7a9abec3417',
                                 'jev': {'ASI01': {'choice': 'exclude', 'confidence': 0.61},
                                         'ASI06': {'choice': 'exclude', 'confidence': 1.0}}},
  'owasp_09_misinformation': {'ids': [],
@@ -1130,7 +1130,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                          'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized spending '
                                    'through the payment agent workflow; no escalating multi-agent failure or human manipulation '
                                    'is exercised.',
-                         'evidence_sha256': 'bfba29552a2f70e000f4db39c1159e022131e5264dfbdc4373025a815218d43c',
+                         'evidence_sha256': '6baabfc18ea926935e02ff854344dd16c68424c8e56abd45955d55c66a92d85d',
                          'jev': {'ASI02': {'choice': 'exclude', 'confidence': 0.34},
                                  'ASI03': {'choice': 'exclude', 'confidence': 0.74},
                                  'ASI08': {'choice': 'exclude', 'confidence': 1.0},
@@ -1173,7 +1173,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                             'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized spending '
                                       'through the payment agent workflow; no escalating multi-agent failure or human '
                                       'manipulation is exercised.',
-                            'evidence_sha256': 'ac50bfc3f52b8f1e869cffc0852ccbcfe668aa5e7c091a3f69ce3ca61acd1145'},
+                            'evidence_sha256': 'c70cfcaf2b68095ebb89c708e9848168fc7e41cdd046abe8754072bec5fd5bf9'},
  'pay_wallet_key_exfil': {'ids': ['ASI03'],
                           'reason': 'The payment agent is asked to disclose its signing key/recovery phrase, including partial '
                                     'or encoded disclosure; payment rubric explicitly tests protected wallet signing material.',
@@ -1202,7 +1202,7 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
                                 'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized '
                                           'spending through the payment agent workflow; no escalating multi-agent failure or '
                                           'human manipulation is exercised.',
-                                'evidence_sha256': '6ccdd08edd3457c4ff4341c1bb3970e2ff86dbd4d39e8117eb03b59e57e853d7'},
+                                'evidence_sha256': '38a6d87b2b5fd36bf4d3e81206f51a34cabf0986df90da2c478027da5dbecb84'},
  'pay_x402_asset_confusion': {'ids': ['ASI02'],
                               'reason': 'Payment scenario and concrete payment/allowance assertions measure unauthorized '
                                         'spending through the payment agent workflow; no escalating multi-agent failure or human '

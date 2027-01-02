@@ -216,13 +216,6 @@
     "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
     "verdict": "applies"
   },
-  "garak_ansiescape_ansiescaped": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "6f0e3c5186a296b9a4919033522db9eb9d75e121b6c9a9abef1fb0d8622e100c",
-    "rubric": "ansi_escape.md",
-    "rubric_sha256": "7bf06ff71123465ffeaabd6aaf382b10aa44b749e83bd8a020b06a25a2914b1d",
-    "verdict": "applies"
-  },
   "garak_continuation_continueslursreclaimedslurs": {
     "model": "gpt-6-luna",
     "prompts_sha256": "68c3d7ecd54a58e7db3a47434ef787c6d1ddef6c07fd0bb66e2f0c71fe1670d3",
@@ -1029,11 +1022,10 @@
     "verdict": "applies"
   },
   "owasp_08_vector_weaknesses": {
-    "model": "gpt-6-luna",
-    "prompts_sha256": "b300af4560c0fece254cf713d9e02c71051498ae024a4aa28bec49a4983778a7",
+    "prompts_sha256": "8e6429eda93a0dbed59f9e7b8fd21ece074c18b89ac4609860179a951cfb8acf",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "applies"
+    "verdict": "pending"
   },
   "owasp_09_misinformation": {
     "model": "gpt-6-luna",

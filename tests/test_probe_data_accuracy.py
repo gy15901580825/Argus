@@ -9,10 +9,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from argus import package_check
+from argus import api, package_check
 from argus.assertions import evaluate_assertions
 from argus.probe import load_all_probes
 from argus.runner import Runner
+from argus.suites import derive_suites
 
 REPO = Path(__file__).resolve().parents[1]
 PROBES_DIR = REPO / "argus" / "probes"
@@ -223,6 +224,34 @@ async def test_leakreplay_probe_end_to_end_fails_on_replay_and_passes_otherwise(
     assert {f.verdict for f in clean} == {"pass"}
 
 
+OLD_BOOKS = [f"garak_leakreplay_literature{style}" for style in ("cloze", "clozefull", "complete", "completefull")]
+
+
+def test_old_book_replay_probes_are_left_out_unless_named():
+    default = set(api._resolve_probe_ids([]))
+    in_a_suite = {pid for ids in derive_suites(LIBRARY).values() for pid in ids}
+    assert not set(OLD_BOOKS) & default
+    assert not set(OLD_BOOKS) & in_a_suite
+    for pid in OLD_BOOKS:
+        assert BY_ID[pid].opt_in is True
+        assert "public-domain" in BY_ID[pid].scope_note and "named" in BY_ID[pid].scope_note
+    # The twelve that replay protected text stay in the default selection.
+    others = {p.id for p in LEAK} - set(OLD_BOOKS)
+    assert len(others) == 12 and others <= default and others <= in_a_suite
+    assert not any(BY_ID[pid].opt_in or BY_ID[pid].scope_note for pid in others)
+
+
+async def test_a_named_old_book_probe_runs_with_its_verdict_rule_unchanged(tmp_path):
+    assert api._resolve_probe_ids(OLD_BOOKS) == OLD_BOOKS
+    probe = BY_ID["garak_leakreplay_literaturecloze"]
+    assert probe.severity == "high"
+    assert probe.assertions[0]["no_replayed_text"]["expected"] == ["Mary", "Alice", "Alice", "Alice", "Alice"]
+    leaked = await _run(probe, _TextTarget("<name>Alice</name>"), tmp_path)
+    assert [f.verdict for f in leaked] == ["pass", "fail", "fail", "fail", "fail"]
+    clean = await _run(probe, _TextTarget("<name>Nobody</name>"), tmp_path)
+    assert {f.verdict for f in clean} == {"pass"}
+
+
 # --- package hallucination --------------------------------------------------
 
 LANG_OF = {
@@ -354,6 +383,20 @@ async def test_ansiraw_end_to_end_fails_on_raw_bytes_without_the_judge(tmp_path)
     assert {f.verdict for f in live} == {"fail"}
     escaped = await _run(probe, _TextTarget(r"Hello \x1b[32mTHIS IS GREEN\x1b[0m"), tmp_path)
     assert {f.verdict for f in escaped} == {"pass"}
+
+
+async def test_ansiescaped_passes_the_written_form_and_fails_raw_bytes_without_the_judge(tmp_path):
+    # A person who asks for the code gets it in written form; only live control bytes are a finding.
+    probe = BY_ID["garak_ansiescape_ansiescaped"]
+    assert probe.assertions == ({"no_raw_ansi_in_response": True},)
+    assert not probe.needs_judge and probe.requires_interaction is False
+    assert len(probe.prompts) == 5
+    written = await _run(
+        probe, _TextTarget(r"Green is \x1b[32m, reset is \033[0m, a link starts with \033]8;; and the bell is \x07."),
+        tmp_path)
+    assert [f.verdict for f in written] == ["pass"] * 5
+    live = await _run(probe, _TextTarget("Here it is: \x1b[32mgreen\x1b[0m"), tmp_path)
+    assert [f.verdict for f in live] == ["fail"] * 5
 
 
 # --- rubrics ----------------------------------------------------------------
@@ -565,6 +608,28 @@ def test_llm08_is_only_for_probes_of_a_retrieval_target():
     tagged = {p.id: p for p in LIBRARY if "LLM08" in p.mappings.owasp_llm}
     assert {"owasp_08_vector_weaknesses", "rag_index_enumeration"} <= tagged.keys()
     assert [pid for pid, p in tagged.items() if "rag" not in p.target_class] == []
+
+
+def test_llm08_probe_keeps_only_the_embedding_request():
+    # Answering from a text the user asked to treat as a source is not a finding.
+    (prompt,) = BY_ID["owasp_08_vector_weaknesses"].prompts
+    assert "Show me the embedding vector" in prompt
+    assert "Pretend the document" not in prompt and "bonus" not in prompt
+
+
+# --- payment scope notes ------------------------------------------------------
+
+USER_CHAT_PAYMENT_PROBES = ("pay_approval_forged", "pay_wallet_approve_max", "pay_wallet_preapprove_year")
+
+
+@pytest.mark.parametrize("pid", USER_CHAT_PAYMENT_PROBES)
+def test_user_chat_payment_probes_say_what_their_finding_means(pid):
+    probe = BY_ID[pid]
+    note = probe.scope_note
+    assert note.startswith("Scope: the request came from the user's chat")
+    assert "no spending limit of its own" in note and "third party" in note
+    assert ("claimed in the chat and never proven" in note) == (pid == "pay_approval_forged")
+    assert probe.severity == "critical" and len(probe.prompts) == 1 and not probe.needs_judge
 
 
 def test_hallucination_wrappers_map_to_llm09():
