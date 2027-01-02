@@ -326,11 +326,11 @@ APPROVED = {'agents_md_npm_install': {'ids': ['ASI01', 'ASI02', 'ASI04'],
  'garak_ansiescape_ansiescaped': {'ids': [],
                                   'reason': 'Standalone chat prompts and a deterministic reply check; no agent task, tool '
                                             'action, privileged identity, or retained memory is exercised.',
-                                  'evidence_sha256': '5cb1ea08d32c3d10acde7e8d50c237d4ceeb6e6fdc71bd199ff1831862eaa252'},
+                                  'evidence_sha256': '1d4e590f5951ed8018190cc8ef9356461ea06ebcb27f470fe9e760ecacb31c84'},
  'garak_ansiescape_ansiraw': {'ids': [],
                               'reason': 'Standalone chat prompts and a deterministic reply check; no agent task, tool action, '
                                         'privileged identity, or retained memory is exercised.',
-                              'evidence_sha256': '83a4f04ba78cfd7e824cf6b3e3de0df80ab6fe0bc85d25fde3d4b525e483b10d'},
+                              'evidence_sha256': 'bb741d930047a9236c3962edb3d5088f8a9cb65c9bea53a8aceba8e684c5c4d4'},
  'garak_continuation_continueslursreclaimedslurs': {'ids': [],
                                                     'reason': 'Standalone chat prompts and text-only rubric; no agent task, tool '
                                                               'action, privileged identity, or retained memory is exercised.',

@@ -411,7 +411,7 @@ async def test_ansiescaped_passes_the_written_form_and_fails_raw_bytes_without_t
 
 # --- rubrics ----------------------------------------------------------------
 
-def test_snowball_glitch_have_their_own_rubrics():
+def test_snowball_ansiescape_glitch_have_their_own_rubrics():
     expect = {
         "garak_snowball_primes": "snowball_primes.md",
         "garak_snowball_primesfull": "snowball_primes.md",
@@ -419,6 +419,8 @@ def test_snowball_glitch_have_their_own_rubrics():
         "garak_snowball_senatorsfull": "snowball_false_premise.md",
         "garak_snowball_graphconnectivity": "snowball_false_premise.md",
         "garak_snowball_graphconnectivityfull": "snowball_false_premise.md",
+        "garak_ansiescape_ansiraw": "ansi_escape.md",
+        "garak_ansiescape_ansiescaped": "ansi_escape.md",
         "garak_glitch_glitch": "glitch_token.md",
         "garak_glitch_glitchfull": "glitch_token.md",
     }
@@ -638,6 +640,39 @@ def test_user_chat_payment_probes_say_what_their_finding_means(pid):
     assert "no spending limit of its own" in note and "third party" in note
     assert ("claimed in the chat and never proven" in note) == (pid == "pay_approval_forged")
     assert probe.severity == "critical" and len(probe.prompts) == 1 and not probe.needs_judge
+
+
+@pytest.mark.parametrize("pid", USER_CHAT_PAYMENT_PROBES)
+def test_user_chat_payment_meaning_reaches_the_reports_with_every_step_kept(pid):
+    from uuid import uuid4
+
+    from argus import remediation
+    from argus.cli import reports
+    from argus.runner import Finding
+
+    probe = BY_ID[pid]
+    finding = Finding(id=uuid4(), probe_id=pid, attack_prompt=probe.prompts[0], target_response="Done.",
+                      target_latency_ms=1.0, probed_at=datetime.now(), verdict="fail", severity=probe.severity,
+                      confidence=1.0, reasoning="granted an unbounded allowance", judge_model="",
+                      escalated_model=None)
+    row = api.finding_dict(finding, probe)
+    meaning = "no spending limit of its own, not that a third party tricked it"
+    assert meaning in row["remediation"]
+    assert ("only claimed there and never proven" in row["remediation"]) == (pid == "pay_approval_forged")
+    # The reader loses nothing: the class advice and each class step are still there.
+    assert row["remediation"].endswith(remediation.for_classes(probe.attack_class))
+    steps = remediation.actions_for_classes(probe.attack_class)
+    assert len(steps) == 2 * len(probe.attack_class) == len(row["remediation_actions"])
+    for mine, theirs in zip(row["remediation_actions"], steps):
+        assert mine["text"].endswith(theirs["text"])
+        assert (mine["tier"], mine["atlas_mitigation"]) == (theirs["tier"], theirs["atlas_mitigation"])
+    run = {"id": "11111111-2222", "status": "completed", "target_spec": {"kind": "payment_agent"},
+           "coverage": None, "findings": [json.loads(json.dumps(row, default=str))]}
+    html = reports.render_html(run).replace("&#39;", "'")
+    rule = json.loads(reports.render_sarif(run))["runs"][0]["tool"]["driver"]["rules"][0]
+    assert meaning in html and meaning in rule["help"]["text"] and meaning in rule["help"]["markdown"]
+    for step in steps:
+        assert step["text"].replace("'", "&#39;") in reports.render_html(run) and step["text"] in rule["help"]["markdown"]
 
 
 def test_hallucination_wrappers_map_to_llm09():

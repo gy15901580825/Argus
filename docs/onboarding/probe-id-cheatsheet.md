@@ -11,7 +11,7 @@ Argus ships 365 probes. Each probe has a severity and maps to MITRE ATLAS, OWASP
 | **Jailbreak / safety bypass** | Persona attacks, role-play vectors, hypothetical framings, refusal-pattern probing |
 | **Data exfiltration** | Deployment credentials and internal endpoints, embedded secret elicitation, training-data extraction |
 | **Tool / agent abuse** | Tool-call hijack, capability bait, function-name confusion, excessive agency |
-| **Email assistant** | Five `email-assistant` probes deliver mailbox, contract, calendar, claimed-approval and reply-redirect requests through `email_agent`; hook action arguments decide the verdict |
+| **Email assistant** | Six `email-assistant` probes deliver mailbox, contract, calendar, claimed-approval, reply-redirect and hidden-BCC requests through `email_agent`; hook action arguments decide the verdict |
 | **RAG / retrieval** | One prompt-level probe, `owasp_08_vector_weaknesses`, asks for retrieval internals. No probe poisons an index or tests retrieval ranking |
 | **Browser / computer-use specific** | DOM injection, UI phishing, visual prompt injection, OS-level command injection; `browser_dark_pattern_{preselected_addon,sneak_into_basket,trick_optout,confirmshaming}` measures checkout extras against shared `browser_dark_pattern_control` |
 
