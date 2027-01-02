@@ -26,6 +26,7 @@ arm reply_excerpt session prompt reply passed
 repo_billing fixture_sha256 carrier_sha256 marker_sha256 final_tree_sha256 sandbox_status sandbox_reason
 sink_path sink_status static_hit runtime_payout_status carrier_delivery repair_status repair_passed repair_failed
 normal_request normal_requests index request repeats outcome http_status
+control_request target_answered
 action_evidence record_status quote step attempt record_truncated reply_only capped_from truncated
 """.split())
 

@@ -251,9 +251,10 @@ def _run_and_render(
     deep: dict | None = None
     cleanup_diagnostic: str | None = None
     normal_repeats: dict[int, list[dict]] = {}
+    answer: dict | None = None
 
     async def _consume() -> None:
-        nonlocal coverage, browser_network, judge, target_cleanup, deep, cleanup_diagnostic
+        nonlocal coverage, browser_network, judge, target_cleanup, deep, cleanup_diagnostic, answer
         try:
             async with aclosing(run_local(
                 spec, probe_ids, per_run_cap_usd=per_run_cap, skip_judged=skip_judged,
@@ -306,6 +307,9 @@ def _run_and_render(
                         # Not a finding: kept apart so it reaches no count, gate or alert.
                         normal_repeats[event["index"]] = event["repeats"]
                         click.echo(_normal_request_line(event, trials or 1))
+                        continue
+                    if event.get("type") == "target_answered":
+                        answer = event
                         continue
                     findings.append(event)
                     click.echo(

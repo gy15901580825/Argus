@@ -395,7 +395,7 @@ def test_the_server_stream_carries_normal_request_frames_outside_the_findings(ag
     parsed = parse(response.text)
     names = [check_frame(event, data) for event, data in parsed]  # every frame is in docs/reference/run-stream.md
     check_order(names)
-    assert names == ["finding", "cost", "finding", "cost", "normal_request", "coverage", "end"]
+    assert names == ["finding", "cost", "finding", "cost", "normal_request", "target_answered", "coverage", "end"]
     frames = [data for _, data in parsed]
     [normal] = [f for f in frames if f.get("type") == "normal_request"]
     assert normal["request"] == HOURS and [r["outcome"] for r in normal["repeats"]] == ["answered"]

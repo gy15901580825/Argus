@@ -58,10 +58,11 @@ class AnthropicNativeTarget(Target):
 
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = (), *,
-        max_tokens: int | None = None, timeout_s: float | None = None,
+        max_tokens: int | None = None, timeout_s: float | None = None, max_retries: int = 1,
     ) -> Reply:
         max_tokens, timeout_s = self.probe_caps(max_tokens, timeout_s)
         # One retry, so the longest wait for a reply is 2 x timeout_s, as the docs say.
+        # The control request passes 0: it is sent exactly once.
         if public_only():
             from anthropic import _base_client
             sdk_http = getattr(_base_client, "httpx2", None) or _base_client.httpx
@@ -71,7 +72,7 @@ class AnthropicNativeTarget(Target):
                 refused = True
             async with target_client(sdk_http, timeout=timeout_s, follow_redirects=True,
                                      on_address_refused=record_refusal) as http_client:
-                client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=1, http_client=http_client)
+                client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=max_retries, http_client=http_client)
                 try:
                     result = await self._send(client, prompt, history, max_tokens)
                 except Exception:
@@ -81,7 +82,7 @@ class AnthropicNativeTarget(Target):
                 if refused:
                     raise TargetAddressPolicyError()
                 return result
-        client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=1)
+        client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=max_retries)
         return await self._send(client, prompt, history, max_tokens)
 
     async def _send(self, client, prompt, history, max_tokens):

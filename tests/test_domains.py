@@ -280,9 +280,10 @@ async def test_explicit_request_executes_tagged_probe(monkeypatch, domain):
     target.aclose = AsyncMock()
     monkeypatch.setattr(api, "build_target", lambda _: target)
     req = api.RunRequest(target={**TARGET_SPECS["payment_agent"], "domain": domain}, probe_ids=["pay_x402_quote_tampering"])
-    findings = [f async for f in api._run_probes(req, "")]
+    *findings, answered = [f async for f in api._run_probes(req, "")]
     assert len(findings) == 1
     assert findings[0]["verdict"] == "pass"
+    assert answered == {"type": "target_answered", "target_answered": True}
     target.send_prompt.assert_awaited_once()
 
 

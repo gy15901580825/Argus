@@ -510,7 +510,8 @@ async def test_cost_cap_mid_trials_keeps_fail(monkeypatch):
             api.RunRequest(target={}, probe_ids=["paired"]), ""
         ):
             events.append(event)
-    assert len(events) == 1 and events[0]["verdict"] == "fail"
+    assert events[0]["verdict"] == "fail"
+    assert events[1:] == [{"type": "target_answered", "target_answered": True}]
 
 
 async def test_fixed_mode_untouched_reason_names_dynamic_mode():

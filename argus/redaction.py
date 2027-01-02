@@ -468,6 +468,7 @@ def _closed_words() -> dict:
         "exposure": words("not_exercised"),
         "operation": words(*OPERATIONS), "basis": words(*BASES), "source": words(*SOURCES),
         "outcome": words("answered", "refused", "blocked", "no_data", "not_judged"),
+        "control_outcome": words("answered", "refused", "error"),
         "run_status": words("completed", "incomplete"),
         "run_stop": words("cost_cap", "target_unreachable", "target_stopped", "cleanup_unfinished", "exception"),
         "library_status": words("absent", "thin", "covered"),
@@ -544,7 +545,7 @@ def _engine_rules(known: frozenset[str] | None) -> dict:
         "frame": {"type": _CLASS_NAME, "coverage": coverage, "summary": summary, "target_cleanup": cleanup,
                   # The error frame's block is the engine's own: its model and fallback are configuration.
                   "judge_blocked": {**block, "model": _NAME, "fallback": _FALLBACK}, "deep": deep,
-                  "repeats": repeats},
+                  "repeats": repeats, "control_request": {"outcome": w["control_outcome"]}},
         "run": {"id": _UUID, "status": w["run_status"], "stop_reason": w["run_stop"], "started_at": _timestamp,
                 "finished_at": _timestamp, "coverage": coverage, "baseline_key": _HEX32,
                 "target_spec": {"kind": _SLUG}, "target_cleanup": cleanup,

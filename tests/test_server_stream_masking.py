@@ -70,7 +70,7 @@ def test_every_real_http_payload_masks_secrets_and_keeps_main_frame_shapes(
     stream = frames(response)
 
     emitted = [item for item in raw if item.get('type') != 'target_cleanup']
-    findings = [item for item in emitted if item.get('type') != 'deep_run']
+    findings = [item for item in emitted if item.get('type') not in ('deep_run', 'target_answered')]
     cap = 5.0 if mode == 'deep' else 0.5
     sent = [frame for item in emitted for frame in ([(None, item)] if 'type' in item else [
         (None, item), (None, {'type': 'cost', 'cost': {'spent_usd': 0.0, 'per_run_cap_usd': cap}})])]

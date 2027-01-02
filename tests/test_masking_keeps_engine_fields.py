@@ -114,7 +114,7 @@ def test_stream_is_the_same_as_with_a_harmless_value(world, server, value, where
     assert [f["severity"] for f in findings][:2] == ["critical", "high"]
     assert [f["id"] for f in findings] == [f"12342024-0000-4000-8000-{n:012d}" for n in range(1, 5)]
     assert [(e, p.get("type")) for e, p in got] == [
-        *[(None, None), (None, "cost")] * 4, (None, "coverage"), ("end", None)]
+        *[(None, None), (None, "cost")] * 4, (None, "target_answered"), (None, "coverage"), ("end", None)]
     assert got[-2][1]["summary"]["by_verdict"]["fail"] == 2
     assert got[-2][1]["summary"]["failed_by_severity"] == {"info": 0, "low": 0, "medium": 0, "high": 1, "critical": 1}
     assert comparable(got) == comparable(expected)

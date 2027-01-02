@@ -99,7 +99,7 @@ Request errors on `/redteam/run` and `/redteam/run/preflight` use FastAPI's `{"d
 
 ### Stream contract: `POST /redteam/run`
 
-A 200 response is a Server-Sent Events stream. [The `/redteam/run` event stream](run-stream.md) lists every frame, its fields, the frame order, which frames end the stream, and the rules API consumers follow for frames and fields they do not know. In short: deep mode sends a `deep_run` frame first, then come zero or more finding frames, then a `normal_request` frame for each normal request the run was given, then either a `coverage` frame and `event: end`, or `event: error`.
+A 200 response is a Server-Sent Events stream. [The `/redteam/run` event stream](run-stream.md) lists every frame, its fields, the frame order, which frames end the stream, and the rules API consumers follow for frames and fields they do not know. In short: deep mode sends a `deep_run` frame first, then come zero or more finding frames, then a `normal_request` frame for each normal request the run was given, then either a `target_answered` frame, a `coverage` frame and `event: end`, or `event: error`.
 
 #### Stability policy
 

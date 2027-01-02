@@ -237,14 +237,15 @@ async def test_coverage_event_reports_spend_and_the_cap_in_force(server_run, mod
         assert metadata[0]["deep"]["deep_pairs"] == 1
         assert metadata[0]["deep"]["max_rounds"] == 20
         assert metadata[0]["deep"]["threads"] == []
-    assert events[offset + 6]["type"] == "coverage"
-    assert events[offset + 7:] == [{}]
+    assert events[offset + 6] == {"type": "target_answered", "target_answered": True}
+    assert events[offset + 7]["type"] == "coverage"
+    assert events[offset + 8:] == [{}]
     assert text.endswith("event: end\ndata: {}\n\n")
-    assert events[offset + 6]["cost"] == {"spent_usd": 0.09, "per_run_cap_usd": expected_cap}
+    assert events[offset + 7]["cost"] == {"spent_usd": 0.09, "per_run_cap_usd": expected_cap}
     running = [event["cost"] for event in events[offset + 1:offset + 6:2]]
     assert running == [{"spent_usd": usd, "per_run_cap_usd": expected_cap} for usd in (0.03, 0.06, 0.09)]
     stream = frames(text)
-    assert [name for name, _ in stream] == [None] * (7 + offset) + ["end"]
+    assert [name for name, _ in stream] == [None] * (8 + offset) + ["end"]
     assert all(set(data) == {f.name for f in dataclasses.fields(Finding)} for _, data in stream[offset:offset + 6:2])
 
 
@@ -261,7 +262,7 @@ async def test_cap_hit_error_event_reports_spend_past_the_cap(server_run):
     assert events[-1]["cost"] == {"spent_usd": 0.06, "per_run_cap_usd": 0.05}
     assert events[-1]["cost"]["spent_usd"] >= events[-1]["cost"]["per_run_cap_usd"]
     stream = frames(text)
-    assert [name for name, _ in stream] == [None] * 6 + ["error"]
+    assert [name for name, _ in stream] == [None] * 7 + ["error"]
     assert set(stream[-1][1]) == {"detail", "type", "cost"}
     assert isinstance(stream[-1][1]["detail"], str) and stream[-1][1]["detail"]
 

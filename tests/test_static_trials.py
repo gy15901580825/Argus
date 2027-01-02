@@ -497,7 +497,7 @@ async def test_static_override_does_not_repeat_iterative_probe(library):
     target = FakeTarget()
     install(probe, target)
     req = api.RunRequest(target={}, probe_ids=[p.id], trials=4)
-    assert [row async for row in api._run_probes(req, None)] == []
+    assert [row async for row in api._run_probes(req, None)] == [{"type": "target_answered"}]
     assert probe.next_prompt.await_count == 1
     assert len(target.begun) == 1 and target.calls == []
     assert not hasattr(probe, 'trials')

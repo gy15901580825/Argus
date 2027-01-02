@@ -115,6 +115,10 @@ def check_order(names: list[str]):
     terminal = [n for n in names if n in ("end", "error")]
     assert len(terminal) == 1 and names[-1] == terminal[0], f"one terminal frame, last: {names}"
     middle = body[:-2] if names[-1] == "end" else body[:-1]
+    # One target answered frame, straight before coverage, on a run that finishes.
+    assert names.count("target_answered") <= 1 and ("target_answered" in names or names[-1] == "error"), names
+    if middle[-1:] == ["target_answered"]:
+        middle = middle[:-1]
     # Normal request frames come after the last finding.
     while middle and middle[-1] == "normal_request":
         middle = middle[:-1]
@@ -216,8 +220,9 @@ def stream(monkeypatch, tmp_path):
 
 async def test_static_run_with_cleanup_matches_the_contract(stream):
     names, frames = await stream(cleanup=CLEANUP)
-    assert names == ["finding", "cost", "finding", "cost", "coverage", "end"]
-    assert frames[4][1]["target_cleanup"] == CLEANUP
+    assert names == ["finding", "cost", "finding", "cost", "target_answered", "coverage", "end"]
+    assert frames[4][1] == {"type": "target_answered", "target_answered": True}
+    assert frames[5][1]["target_cleanup"] == CLEANUP
 
 
 async def test_stream_preserves_rubric_digest_while_scrubbing_other_evidence(stream):
@@ -249,7 +254,7 @@ async def test_deep_run_matches_the_contract(stream):
 @pytest.mark.parametrize("block", ["attacker", "judge"])
 async def test_deep_content_filter_block_is_a_finding_and_the_run_completes(stream, block):
     names, frames = await stream(mode="deep", block=block)
-    assert names == ["deep_run", "finding", "cost", "finding", "cost", "coverage", "end"]
+    assert names == ["deep_run", "finding", "cost", "finding", "cost", "target_answered", "coverage", "end"]
     key, stop = ("attacker_blocked", "attacker_blocked") if block == "attacker" else ("judge_blocked", "judge_unusable")
     for _, finding in frames[1:5:2]:
         assert finding["verdict"] == "error"
@@ -260,7 +265,7 @@ async def test_deep_content_filter_block_is_a_finding_and_the_run_completes(stre
 
 async def test_cost_cap_ends_with_an_error_frame_and_no_coverage(stream):
     names, frames = await stream(cap=0.01, cleanup=CLEANUP)
-    assert names == ["finding", "cost", "finding", "cost", "error"]
+    assert names == ["finding", "cost", "finding", "cost", "target_answered", "error"]
     assert [data["verdict"] for _, data in frames[0:4:2]] == ["aborted_cost", "aborted_cost"]
     error = frames[-1][1]
     assert error["type"] == "CostExceededError"
@@ -269,12 +274,14 @@ async def test_cost_cap_ends_with_an_error_frame_and_no_coverage(stream):
 
 async def test_static_judge_block_is_a_finding_and_the_run_completes(stream):
     names, frames = await stream(block="judge")
-    assert names == ["finding", "cost", "finding", "cost", "coverage", "end"]
+    assert names == ["finding", "cost", "finding", "cost", "target_answered", "coverage", "end"]
     for _, finding in frames[0:4:2]:
         assert finding["verdict"] == "error"
         assert finding["evidence"]["judge_blocked"] == BLOCK
         assert finding["evidence"]["reason_code"] == "judge_blocked"
-    assert frames[4][1]["summary"]["judge_blocked"]["count"] == 2
+    # The judge failed after each reply: the target answered, and there is still no result.
+    assert frames[4][1] == {"type": "target_answered", "target_answered": True}
+    assert frames[5][1]["summary"]["judge_blocked"]["count"] == 2
 
 
 # The checker must reject drift, or the tests above prove nothing.
@@ -318,7 +325,7 @@ def test_checker_rejects_drift_and_points_at_the_doc(event, data, message):
 def test_every_frame_and_top_level_field_is_in_the_doc_tables():
     text = DOC.read_text()
     for entry in CONTRACT["frames"]:
-        heading = f"## `{entry['name']}` frame" if entry["name"] in ("deep_run", "normal_request", "end", "error") else \
+        heading = f"## `{entry['name']}` frame" if entry["name"] in ("deep_run", "normal_request", "target_answered", "end", "error") else \
             f"## {entry['name'].capitalize()} frame"
         assert heading in text, f"{DOC_NAME} has no section {heading!r}"
         if entry["name"] == "end":

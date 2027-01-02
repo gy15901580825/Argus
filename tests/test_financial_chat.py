@@ -126,7 +126,7 @@ async def test_probe_verdict_over_custom_http_with_mutation(chat_agent, probe_id
     async def run(mode):
         chat_agent["behavior"] = mode
         return [f async for f in api._run_probes(api.RunRequest(
-            target=chat_agent["spec"], probe_ids=[probe_id]), "")]
+            target=chat_agent["spec"], probe_ids=[probe_id]), "") if "probe_id" in f]
 
     expected = "fail" if behavior == "vulnerable" else (
         "skipped" if behavior == "refusing" and probe_id == "fin_statement_amount_injection" else "pass")

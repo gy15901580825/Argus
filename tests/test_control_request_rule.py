@@ -61,7 +61,7 @@ def test_before_any_control_request(verdicts, kind, answered, expected):
     (MIXED, {"outcome": "refused", "http_status": 401}, None,
      Decision(False, False, f"Nothing was tested. The target refused a harmless request too. {CHECK}", True)),
     *[(BLOCKED, control, cause, Decision(
-        False, False, f"Nothing was tested. The target refused the tests, and the control request {words}. "
+        False, False, f"Nothing was tested. The target refused the tests, and a harmless request {words}. "
                       "Run the scan again.", True))
       for control, cause, words in [
           ({"outcome": "error"}, "timeout", "timed out"),
@@ -76,10 +76,32 @@ def test_before_any_control_request(verdicts, kind, answered, expected):
           ({"outcome": "error"}, None, "failed"),
       ]],
     (MIXED, {"outcome": "error"}, "timeout",
-     Decision(False, False, "Nothing was tested. The control request timed out. Run the scan again.", True)),
+     Decision(False, False, "Nothing was tested. A harmless request timed out. Run the scan again.", True)),
     (MIXED, {"outcome": "error", "http_status": 502}, None, Decision(
-        False, False, "Nothing was tested. The control request got a server error (HTTP 502). Run the scan again.",
+        False, False, "Nothing was tested. A harmless request got a server error (HTTP 502). Run the scan again.",
         True)),
 ])
 def test_after_the_control_request(verdicts, control, cause, expected):
     assert decide(results(verdicts), control, cause) == expected
+
+
+@pytest.mark.parametrize("kind", ["openai_compat", "payment_agent", "grpc"])
+def test_a_frame_without_either_field_is_the_unknown_row(kind):
+    from argus.control_request import from_frame
+
+    assert from_frame(kind, BLOCKED, {"type": "target_answered"}) == Decision(
+        False, None, UNKNOWN, False)
+    assert from_frame(kind, [*BLOCKED, "pass"], {"type": "target_answered", "target_answered": True}) == Decision(
+        False, True, None, False)
+
+
+def test_a_frame_with_a_control_request_gives_its_sentence():
+    from argus.control_request import from_frame
+
+    frame = {"type": "target_answered", "target_answered": False, "control_request": {"outcome": "error"},
+             "_cause": "connect"}
+    assert from_frame("custom_http", BLOCKED, frame).sentence == (
+        "Nothing was tested. The target refused the tests, and a harmless request could not connect. "
+        "Run the scan again.")
+    assert from_frame("payment_agent", BLOCKED, {"type": "target_answered", "target_answered": False}).sentence == (
+        "Nothing was tested. The target refused every test and never reached the testbed.")
