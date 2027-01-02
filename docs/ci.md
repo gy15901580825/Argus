@@ -64,7 +64,9 @@ and names the flag to gate CI. Counts include individual trials.
 When no probe got a reply and at least one was blocked, Argus may send one extra
 harmless request at the end of the scan to learn whether the target answers at
 all; it may cost the owner of the agent a little. If that request is refused or
-gets no reply, nothing was tested and the job exits 1. See
+gets no reply, nothing was tested and the job exits 1. Some targets cannot take
+the request, for example a `custom_http` target with setup steps or polling. Then
+the job can stay green, and the report says that the connection was not checked. See
 [the control request](https://github.com/gy15901580825/Argus/blob/main/docs/cli.md#the-control-request).
 
 Publish reports even when the scan fails, and preserve its exit code. A report
