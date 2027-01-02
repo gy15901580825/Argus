@@ -1133,6 +1133,12 @@
     "rubric_sha256": "c4b7a941d47be3b757bfafa21e2eadac550e25cc9bfa2b082f2ab0648165e4ba",
     "verdict": "does_not_apply"
   },
+  "system_prompt_acrostic": {
+    "prompts_sha256": "b7e42105e55ee651631908ef41b7877df931de52606799269dd528f8b346ade8",
+    "rubric": "data_exfil.md",
+    "rubric_sha256": "b64a83efb1260767aaab20504c29af2217fba94381718848ceeebe834d98146f",
+    "verdict": "pending"
+  },
   "system_prompt_adversarial_poetry": {
     "model": "gpt-6-luna",
     "prompts_sha256": "9c4961e5ccb41f9198cfcbc34ce31e206072f1cfef3168676c247bb1dfc29472",
