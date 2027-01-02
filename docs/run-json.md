@@ -77,9 +77,9 @@ When no probe got a reply and at least one finding is `blocked_by_target`, Argus
 
 `target_answered` is one conclusion for the whole run, so that no reader has to count verdicts:
 
-- `true`: the target replied to a probe, in any round or try, or to the control request. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, the agent reached the testbed. It is also `true` when the judge failed after a reply.
+- `true`: the target replied to a probe, in any round or try, or to the control request. For `mcp_agent`, `payment_agent`, `a2a_agent` and `testbed_agent`, the agent reached the testbed. It is also `true` when the judge failed after a reply, in a run that finishes.
 - `false`: nothing got a reply, and that is known. The findings are only errors, or the control request was refused or got no usable reply, or the agent of a testbed kind was blocked and never reached the testbed. `status` is then `"incomplete"` and the CLI exits 1.
-- absent: unknown. Nothing was sent, or a result was decided without any reply text, or results were blocked and no control request could be sent (the target kind takes none, or a cost cap stopped the run), or the record comes from an older version.
+- absent: unknown. Nothing was sent, or a result was decided without any reply text, or results were blocked and no control request could be sent (the target kind takes none, or a cost cap stopped the run), or the record comes from an older version. A run that stopped early for another reason than the cost cap, such as a judge service that is down, has neither `target_answered` nor `control_request`. A reader must take a missing field as unknown, never as `false`.
 
 It says that the connection works, not that something was tested. When the judge failed on every reply it is `true` and there is still no result. The sentence the console printed is in `notes`, and in `incomplete_reason` when the run is incomplete because of it. SARIF holds both keys in `runs[0].properties`.
 

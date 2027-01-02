@@ -6,6 +6,7 @@ blocked, the run sends one fixed request and records whether the target answered
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 from dataclasses import dataclass
 from typing import Iterable
@@ -139,36 +140,68 @@ def _why(exc: Exception) -> str:
     return CONNECT if code == "network_error" or isinstance(exc, connect) else FAILED
 
 
+def _time_limit(target) -> float | None:
+    """The target's own limit for one send, as the total limit for the control request."""
+    spec = getattr(target, "spec", None)
+    timeout = getattr(getattr(spec, "transport", None), "timeout", None)
+    limit = getattr(timeout, "total_deadline_s", None) if timeout is not None else getattr(spec, "timeout_s", None)
+    if type(limit) not in (int, float) or limit <= 0:
+        return None
+    # A transport ends its own send at this deadline and then tidies up; the margin lets it get there first.
+    return limit + 1.0 if timeout is not None else limit
+
+
 async def send(target) -> tuple[dict, str | None] | None:
     """Send the control request once, in a new conversation, and return (record, why it got no reply).
 
     None when this target cannot take a bare request; nothing was sent then.
-    No judge reads the reply and a failed send is not repeated.
+    No judge reads the reply, a failed send is not repeated, no redirect is followed,
+    and the whole request has one time limit.
     """
     from argus.normal_requests import _http_status
     from argus.runner import VERDICT_BLOCKED_BY_TARGET, _blank, _send_failure
     from argus.targets._base import ProbeNotApplicable
 
-    try:
-        # Clears what the last probe staged, so the request carries none of its attack.
-        begin = getattr(target, "begin_probe", None)
-        if inspect.iscoroutinefunction(begin):
-            await begin(_ControlProbe)
-        # An adapter that repeats a failed call on its own is told not to.
-        once = {"max_retries": 0} if "max_retries" in inspect.signature(target.send_prompt).parameters else {}
-        reply, _ = await target.send_prompt(TEXT, **once)
-    except ProbeNotApplicable:
+    # A target whose request would repeat an earlier probe's text, or has no request left to spend, gets none.
+    ready = getattr(target, "takes_bare_prompt", None)
+    if ready is not None and not ready():
         return None
-    except Exception as exc:
-        failure = _send_failure(exc)
-        if failure is None:
-            raise
-        status = _http_status(exc)
-        record = {"http_status": status} if status is not None else {}
-        if failure[0] == VERDICT_BLOCKED_BY_TARGET or (
-                status is not None and 400 <= status < 500 and status not in (408, 429)):
-            return {"outcome": REFUSED, **record}, None
-        return {"outcome": ERROR, **record}, _why(exc)
+    # What the close and cleanup hooks of a python target read: they get the last probe's, as without this request.
+    kept = {name: getattr(target, name) for name in ("_context", "_entry_stop") if name in vars(target)}
+    send_prompt = target.send_prompt
+    # An adapter that repeats a failed call or follows a redirect on its own is told not to.
+    accepted = inspect.signature(send_prompt).parameters
+    once = {name: value for name, value in (("max_retries", 0), ("follow_redirects", False)) if name in accepted}
+    sent = False
+    try:
+        async with asyncio.timeout(_time_limit(target)) as limit:
+            try:
+                # Clears what the last probe staged, so the request carries none of its attack.
+                begin = getattr(target, "begin_probe", None)
+                if inspect.iscoroutinefunction(begin):
+                    await begin(_ControlProbe)
+                sent = True
+                reply, _ = await send_prompt(TEXT, **once)
+            except ProbeNotApplicable:
+                return None
+            except Exception as exc:
+                if limit.expired():
+                    raise TimeoutError from None
+                if not sent:
+                    return None
+                # Whatever went wrong, the record holds fixed words only, never the exception's text.
+                failure = _send_failure(exc)
+                status = _http_status(exc)
+                record = {"http_status": status} if status is not None else {}
+                if failure is not None and (failure[0] == VERDICT_BLOCKED_BY_TARGET or (
+                        status is not None and 400 <= status < 500 and status not in (408, 429))):
+                    return {"outcome": REFUSED, **record}, None
+                return {"outcome": ERROR, **record}, _why(exc) if failure is not None else FAILED
+    except TimeoutError:
+        return {"outcome": ERROR}, TIMEOUT
+    finally:
+        for name, value in kept.items():
+            setattr(target, name, value)
     if _blank(reply):
         return {"outcome": ERROR}, EMPTY
     return {"outcome": ANSWERED}, None

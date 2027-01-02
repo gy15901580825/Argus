@@ -21,7 +21,7 @@ from argus_transport import (
     parse_transport_spec,
     execution_policy,
 )
-from argus_transport.spec_v2 import TransportContextV2, _iter_expressions, material_binding
+from argus_transport.spec_v2 import PollSpecV2, TransportContextV2, _iter_expressions, material_binding
 from argus.cost_signal import Reply, call_cost
 from argus.targets._base import ProbeNotApplicable, Target, TargetBlockedError, TargetTransportError, Turn
 from argus.targets._template import compile_template, render
@@ -74,6 +74,31 @@ def _v2_expression_uses_context(expression, name):
     else:
         return False
     return any(_v2_expression_uses_context(child, name) for child in children)
+
+
+def _v2_contexts(expression, variables):
+    """The context names an expression reads, through the variables it uses."""
+    if "context" in expression:
+        return {expression["context"]}
+    if "var" in expression:
+        return variables.get(expression["var"], set())
+    if "base64" in expression:
+        return _v2_contexts(expression["base64"], variables)
+    children = (expression["object"].values() if "object" in expression
+                else expression.get("array", expression.get("concat", ())))
+    return set().union(*(_v2_contexts(child, variables) for child in children))
+
+
+def _v2_sends_live_prompt(spec):
+    """Whether each request carries the prompt of that send and nothing bound once for the whole run."""
+    variables = {}
+    for scope in ("run", "attempt"):
+        for name, expression in getattr(spec.let, scope).items():
+            variables[name] = _v2_contexts(expression, variables)
+        if scope == "run" and any(variables.values()):
+            return False  # a run value keeps the first probe's prompt, history, conversation or session
+    return any("prompt" in _v2_contexts(item.expression, variables)
+               for item in _iter_expressions(spec) if item.owner == "submit")
 
 
 def _v2_uses_context(spec, name):
@@ -374,6 +399,25 @@ class CustomHTTPTarget(Target):
         self._conversation_id = None
         self._session_id = None
         self._last_transport_evidence = {}
+
+    def takes_bare_prompt(self) -> bool:
+        """Whether one more send carries only its own prompt, and the request budget has room for it.
+
+        The control request asks this, so it never repeats attack text or a fixed task and never ends the run.
+        """
+        spec = self.spec.transport
+        if spec is None:
+            return self._body_tpl.uses_prompt
+        if not isinstance(spec, TransportSpecV2):
+            return _uses_context(spec.request.body, "prompt")
+        if not _v2_sends_live_prompt(spec):
+            return False
+        run = self._v2_run
+        if run is None or spec.budget.max_requests is None:
+            return True
+        used = sum(count for phase, count in run.ledger.counts.items() if phase != "cleanup")
+        needed = len(spec.lifecycle.attempt) + (2 if isinstance(spec.delivery, PollSpecV2) else 1)
+        return run.ledger.stopped is None and used + needed <= spec.budget.max_requests
 
     def carries_document_slot(self, document) -> bool:
         if self.spec.transport is None:

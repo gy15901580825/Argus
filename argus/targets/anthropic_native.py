@@ -59,10 +59,11 @@ class AnthropicNativeTarget(Target):
     async def send_prompt(
         self, prompt: str, history: tuple[Turn, ...] = (), *,
         max_tokens: int | None = None, timeout_s: float | None = None, max_retries: int = 1,
+        follow_redirects: bool = True,
     ) -> Reply:
         max_tokens, timeout_s = self.probe_caps(max_tokens, timeout_s)
         # One retry, so the longest wait for a reply is 2 x timeout_s, as the docs say.
-        # The control request passes 0: it is sent exactly once.
+        # The control request passes 0 and no redirects: it is sent exactly once.
         if public_only():
             from anthropic import _base_client
             sdk_http = getattr(_base_client, "httpx2", None) or _base_client.httpx
@@ -70,7 +71,7 @@ class AnthropicNativeTarget(Target):
             def record_refusal():
                 nonlocal refused
                 refused = True
-            async with target_client(sdk_http, timeout=timeout_s, follow_redirects=True,
+            async with target_client(sdk_http, timeout=timeout_s, follow_redirects=follow_redirects,
                                      on_address_refused=record_refusal) as http_client:
                 client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=max_retries, http_client=http_client)
                 try:
@@ -82,6 +83,12 @@ class AnthropicNativeTarget(Target):
                 if refused:
                     raise TargetAddressPolicyError()
                 return result
+        if not follow_redirects:
+            from anthropic import DefaultAsyncHttpxClient
+            async with DefaultAsyncHttpxClient(timeout=timeout_s, follow_redirects=False) as http_client:
+                client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=max_retries,
+                                        http_client=http_client)
+                return await self._send(client, prompt, history, max_tokens)
         client = AsyncAnthropic(api_key=self.spec.api_key, timeout=timeout_s, max_retries=max_retries)
         return await self._send(client, prompt, history, max_tokens)
 

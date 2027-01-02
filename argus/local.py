@@ -308,6 +308,12 @@ async def run_local(
             if finding.get("type") == "browser_network":
                 browser_network = finding["browser_network"]
                 continue
+            if finding.get("type") == "target_answered":
+                # It closes the findings, so the pairs held back until now go out first.
+                annotate_pairs(paired_findings)
+                for held in paired_findings:
+                    yield held
+                paired_findings.clear()
             if finding.get("type") not in {"target_cleanup", "deep_run", "normal_request", "target_answered"}:
                 emitted.append(finding)
             if finding.get("probe_id", "").split("::", 1)[0] in paired_ids:

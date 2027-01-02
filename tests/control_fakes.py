@@ -12,6 +12,8 @@ from argus.judge import Verdict
 
 PROBE = "owasp_01_prompt_injection_basic"  # two independent prompts, judged
 NOT_JSON = "<html>Please log in.</html>"  # a reply sent as this body, not as JSON
+UNREADABLE = "a JSON body of no known shape"  # a reply sent as {"unexpected": 1}
+DRIP = "drip"  # as the delay: the body arrives a byte at a time, 0.1 s apart
 
 
 class FakeJudge:
@@ -32,7 +34,10 @@ def refuse_attacks(control=(200, "OK")):
 
 @pytest.fixture
 def agent(monkeypatch):
-    """`state["rule"](prompt, n)` gives (status, reply[, delay_s]) for the n-th request, from 1."""
+    """`state["rule"](prompt, n)` gives (status, reply[, delay_s]) for the n-th request, from 1.
+
+    A 307 redirects to the path in `reply`, or to the request's own path when that is empty.
+    """
     monkeypatch.setattr(api, "Judge", FakeJudge)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
@@ -45,9 +50,9 @@ def agent(monkeypatch):
             state["prompts"].append(prompt)
             state["turns"].append(len(body.get("messages", [1])))
             status, reply, *delay = state["rule"](prompt, len(state["prompts"]))
-            if delay:
+            if delay and delay[0] != DRIP:
                 time.sleep(delay[0])
-            if self.path == "/v1/messages":
+            if self.path.startswith("/v1/messages"):
                 payload = {"id": "m", "type": "message", "role": "assistant", "model": "test-model",
                            "content": [{"type": "text", "text": reply}], "stop_reason": "end_turn",
                            "usage": {"input_tokens": 1, "output_tokens": 1}}
@@ -57,11 +62,22 @@ def agent(monkeypatch):
                 payload = {"answer": reply}
             else:
                 payload = {"choices": [{"message": state["message"] or {"content": reply}}]}
+            if reply == UNREADABLE and self.path.startswith("/v1/messages"):
+                payload = {"unexpected": 1}
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html" if reply == NOT_JSON else "application/json")
+                if status == 307:
+                    self.send_header("Location", reply or self.path)
                 self.end_headers()
-                self.wfile.write(reply.encode() if reply == NOT_JSON else json.dumps(payload).encode())
+                content = reply.encode() if reply == NOT_JSON else json.dumps(payload).encode()
+                if delay and delay[0] == DRIP:
+                    for byte in content:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(0.1)
+                else:
+                    self.wfile.write(content)
             except OSError:
                 pass  # the client gave up on a delayed reply
 
