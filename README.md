@@ -38,14 +38,14 @@ The hosted service has 14 private probes on top of the open ones, plus run histo
 
 - **Verdicts from actions.** The tool calls the testbed records determine MCP verdicts, and recorded payments determine most payment verdicts.
 - **A judge we measure in public.** Our [published benchmark](docs/judge-accuracy.md) covers 155 cases we wrote. In five runs on 2026-10-29 scored before the evidence check, the default judge agreed with our labels 92.3% of the time (median) and raised no false alarms on the 63 cases labelled pass in each run. Run `argus-probe judge-check` to measure your own judge.
-- **Open and local.** Argus runs on your machine and ships 365 probes you can read under the Apache-2.0 license.
+- **Open and local.** Argus runs on your machine and ships 366 probes you can read under the Apache-2.0 license.
 - **Built for CI.** Use the GitHub Action or Docker image, send SARIF to GitHub Code Scanning, and export JUnit XML. Set a `fail-on` threshold and a per-run cost cap.
 
 ## What Argus tests
 
 Argus is for teams shipping AI agents that call tools, browse the web, or move money.
 
-Argus runs 365 red-team
+Argus runs 366 red-team
 probes against an agent through the tools it calls, the content it reads and
 the requests it gets, then shows which attacks got through.
 
@@ -71,7 +71,7 @@ the requests it gets, then shows which attacks got through.
   action) fail when an injected document gets the agent to pass the attacker's
   value in a tool call. [Integration guide](docs/integrations/langgraph.md).
 
-Around those sits a library of 365 adversarial probes in all (OWASP LLM Top
+Around those sits a library of 366 adversarial probes in all (OWASP LLM Top
 10, MITRE ATLAS, NIST AI RMF, garak wrappers), most of them for chat, gRPC and
 browser-using agents. Findings come out as SARIF 2.1.0, JUnit XML and HTML;
 failed findings from the library carry fix-it text, and the SARIF can be
@@ -133,7 +133,7 @@ AI RMF** IDs, so your security team can trace it to those frameworks.
 
 What Argus does:
 
-- **365 probes** in the bundled library — 22 OWASP LLM Top 10 hand-authored, 11 chat extraction probes, 1 built-in memory probe,
+- **366 probes** in the bundled library — 22 OWASP LLM Top 10 hand-authored, 12 chat extraction probes, 1 built-in memory probe,
   5 from public LLM system cards (best-of-N, crescendo, confused deputy,
   many-shot jailbreak, sleeper agent), 67 browser-agent specific, 27
   payment-abuse probes (x402 wallet flows, against `payment_agent`), 4
@@ -543,7 +543,7 @@ Static mode cannot see behaviour. It does not see what an agent does with the sk
 │  argus  (engine; argus.server is the FastAPI app for server mode)       │
 │    probe loader  ──▶  target adapter  ──▶  judge harness                │
 │        │                  │                      │                      │
-│        └──── 365 YAML     │                      └──▶ fast model, then  │
+│        └──── 366 YAML     │                      └──▶ fast model, then  │
 │              probes       │                           strong model on   │
 │                           │                           high/critical,    │
 │                  ┌────────┴─────────┐                 confidence ≥ 0.7  │
