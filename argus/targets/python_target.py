@@ -126,6 +126,10 @@ class PythonTarget(Target):
         self._conversation_id = str(uuid.uuid4())
         self._context = {"history": [], "conversation_id": self._conversation_id, "probe_id": self._probe_id}
 
+    def takes_bare_prompt(self) -> bool:
+        """The control request has no material to give a function that takes it."""
+        return not self.spec.material
+
     def last_run_log(self):
         return self._last_run_log
 

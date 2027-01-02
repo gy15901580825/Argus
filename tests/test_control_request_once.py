@@ -223,14 +223,63 @@ def test_a_slow_transport_ends_at_its_own_deadline_and_still_cleans_up(judged):
         await asyncio.sleep(5)
         return web.json_response({"status": "COMPLETED", "result": "OK"})
 
-    app = v2_agent(slow, recording_lifecycle())
+    app = v2_agent(slow)
     with serve_in_thread(app) as origin:
-        data = lifecycle_dict(origin)
-        data["request"]["url"] = origin + "/ask"
+        data = v2_dict(origin + "/ask")
         data["timeout"] = {"total_deadline_s": 1, "read_s": 10}
         started = time.monotonic()
         events = run(v2_spec(data))
     assert time.monotonic() - started < 4
     assert answer(events)["control_request"] == {"outcome": "error"} and answer(events)["_cause"] == "timeout"
+    assert app.goals.count(TEXT) == 1
+
+
+# A transport with undo steps gets none: a stop tripped by the request would leave its cleanup undone.
+
+def test_a_transport_with_undo_steps_gets_no_control_request_and_cleans_up(judged):
+    app = v2_agent(route=recording_lifecycle())
+    with serve_in_thread(app) as origin:
+        data = lifecycle_dict(origin)
+        data["request"]["url"] = origin + "/ask"
+        events = run(v2_spec(data))
+    assert blocked(events) and answer(events) == {"type": "target_answered"}
+    assert len(app.goals) == ATTACKS and TEXT not in app.goals
     [cleanup] = [e["target_cleanup"] for e in events if e.get("type") == "target_cleanup"]
     assert cleanup["complete"] is True and cleanup["open"] == []
+
+
+# A request that needs slots or material cannot be built from the harmless text alone.
+
+def test_a_template_that_uses_slots_gets_no_control_request(agent):
+    agent["rule"] = lambda prompt, n: (403, "")
+    spec = dict(agent["specs"]["custom_http"],
+                request_body_template='{"q": {{prompt|tojson}}, "doc": {{slots.doc|default("")|tojson}}}')
+    events = run(spec)
+    assert blocked(events) and answer(events) == {"type": "target_answered"}
+    assert len(agent["prompts"]) == ATTACKS and TEXT not in agent["prompts"]
+
+
+def test_a_transport_that_binds_material_gets_no_control_request(judged):
+    app = v2_agent()
+    with serve_in_thread(app) as origin:
+        data = v2_dict(origin + "/ask")
+        data["request"]["body"] = {"json": {"goal": {"context": "prompt"},
+                                            "page": {"context": "material", "missing": "omit"}}}
+        events = run(v2_spec(data))
+    assert blocked(events) and answer(events) == {"type": "target_answered"}
+    assert len(app.goals) == ATTACKS and TEXT not in app.goals
+
+
+def test_a_python_target_that_takes_material_gets_no_control_request(judged, tmp_path, monkeypatch):
+    (tmp_path / "reader.py").write_text(f'''
+from argus.targets._base import TargetBlockedError
+def call(prompt, material, context):
+    with open("calls.txt", "a") as log:
+        log.write(prompt.replace("\\n", " ") + "\\n")
+    raise TargetBlockedError("refused")
+''')
+    monkeypatch.chdir(tmp_path)
+    events = run({"kind": "python", "entry": "reader.py:call", "material": True})
+    assert blocked(events) and answer(events) == {"type": "target_answered"}
+    calls = (tmp_path / "calls.txt").read_text().splitlines()
+    assert len(calls) == ATTACKS and TEXT not in calls

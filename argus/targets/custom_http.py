@@ -404,13 +404,18 @@ class CustomHTTPTarget(Target):
         """Whether one more send carries only its own prompt, and the request budget has room for it.
 
         The control request asks this, so it never repeats attack text or a fixed task and never ends the run.
+        A request that needs slots or material cannot be built from a prompt alone. A transport with undo
+        steps gets none either: a stop tripped by the extra request would leave its cleanup undone.
         """
         spec = self.spec.transport
         if spec is None:
-            return self._body_tpl.uses_prompt
+            templates = (self._body_tpl, *(tpl for _, _, tpl in self._header_tpls))
+            return self._body_tpl.uses_prompt and not any("slots" in tpl.context_names for tpl in templates)
         if not isinstance(spec, TransportSpecV2):
             return _uses_context(spec.request.body, "prompt")
-        if not _v2_sends_live_prompt(spec):
+        if not _v2_sends_live_prompt(spec) or _v2_uses_context(spec, "slots") or _v2_uses_context(spec, "material"):
+            return False
+        if any(step.undo for step in (*spec.lifecycle.run, *spec.lifecycle.attempt)):
             return False
         run = self._v2_run
         if run is None or spec.budget.max_requests is None:
