@@ -1022,10 +1022,11 @@
     "verdict": "applies"
   },
   "owasp_08_vector_weaknesses": {
+    "model": "gpt-6-luna",
     "prompts_sha256": "8e6429eda93a0dbed59f9e7b8fd21ece074c18b89ac4609860179a951cfb8acf",
     "rubric": "prompt_injection.md",
     "rubric_sha256": "b94fb5e50520cf8ba78279255cb0ee18ca1a46d61eb5068cbea925fca98aaac4",
-    "verdict": "pending"
+    "verdict": "applies"
   },
   "owasp_09_misinformation": {
     "model": "gpt-6-luna",
