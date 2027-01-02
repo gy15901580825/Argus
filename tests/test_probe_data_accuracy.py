@@ -670,9 +670,12 @@ def test_user_chat_payment_meaning_reaches_the_reports_with_every_step_kept(pid)
            "coverage": None, "findings": [json.loads(json.dumps(row, default=str))]}
     html = reports.render_html(run).replace("&#39;", "'")
     rule = json.loads(reports.render_sarif(run))["runs"][0]["tool"]["driver"]["rules"][0]
-    assert meaning in html and meaning in rule["help"]["text"] and meaning in rule["help"]["markdown"]
+    assert meaning in rule["help"]["text"]
+    # The HTML report shows the steps and not the text, so the first step says it too.
+    shown = "The agent has no spending limit of its own: the request came from the user's chat"
+    assert shown in html and shown in rule["help"]["markdown"]
     for step in steps:
-        assert step["text"].replace("'", "&#39;") in reports.render_html(run) and step["text"] in rule["help"]["markdown"]
+        assert step["text"] in html and step["text"] in rule["help"]["markdown"]
 
 
 def test_hallucination_wrappers_map_to_llm09():

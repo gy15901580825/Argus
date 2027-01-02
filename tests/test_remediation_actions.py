@@ -194,7 +194,10 @@ def test_override_probes_declare_their_own_actions():
 def test_override_probes_have_one_mitigation_then_one_fix():
     bad = [p.id for p in LIBRARY if p.remediation_actions
            and [a["tier"] for a in p.remediation_actions] != ["mitigation", "fix"]]
-    assert not bad, bad
+    # This probe keeps the steps of both its attack classes, so its reader loses none of them.
+    assert bad == ["pay_wallet_approve_max"], bad
+    both = next(p for p in LIBRARY if p.id == "pay_wallet_approve_max")
+    assert [a["tier"] for a in both.remediation_actions] == ["mitigation", "fix"] * len(both.attack_class)
 
 
 def test_override_actions_meet_the_bar():
